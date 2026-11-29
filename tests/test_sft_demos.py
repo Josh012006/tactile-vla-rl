@@ -258,8 +258,7 @@ def test_the_sft_experiments_are_the_three_pi05_runs_and_the_three_pi0_fast_runs
         model, rest = f.stem.split("_lora_")
         demos_type = rest.split("_")[0]                                                                    # scripted | noisy | teleop
         assert exp["model"] == model and exp["full"] is False and exp["task"] == "configs/task/peg_insert_forge.yaml"
-        same_recipe = f.stem == "pi05_lora_noisy"                                                         # the only run whose statistics did not change: it keeps its name, the others got `_demostats`
-        assert exp["name"] == f"peg_insert_{f.stem}" + ("" if same_recipe else "_demostats") and exp["name"] not in names   # clear, and one folder per run
+        assert exp["name"] == f"peg_insert_{f.stem}_seed{exp['set']['seed']}" and exp["name"] not in names   # the convention <task>_<model>_lora_<demonstrations>_seed<N>, one folder per run
         names.add(exp["name"])
         assert exp["demos"] == [f"demos/isaaclab/ForgePegInsert_Robotiq_{demos_type}"]
         assert exp["set"] == {"output_root": "runs/sft/peg_insert", "num_demos": 50, "seed": 42}          # said in the file: expo-ft's 50 demonstrations and openpi's default seed
@@ -307,13 +306,28 @@ def test_an_experiment_gives_the_run_folder_and_the_command_line_wins(folder, ca
     stats = ["--model-set", f"norm_stats.dir={folder.parent / 'stats'}"]                                # the command line wins over the file here too
     assert cli.main(["--experiment", str(file), "--demos", str(folder), "--dry-run", *stats, "--set", "steps=20", "--set", "batch_size=4", "--set", "micro_batch_size=2"]) == 0
     out = capsys.readouterr().out
-    assert "runs/sft/peg_insert/peg_insert_pi05_lora_scripted_demostats" in out and "EXISTS" not in out and "pi05_scripted/norm_stats.json" in out
+    assert "runs/sft/peg_insert/peg_insert_pi05_lora_scripted_seed42" in out and "EXISTS" not in out and "pi05_scripted/norm_stats.json" in out
     cli.main(["--experiment", str(file), "--demos", str(folder), "--dry-run", *stats, "--run-name", "other", "--set", "output_root=runs/sft/probing",
               "--set", "steps=20", "--set", "batch_size=4", "--set", "micro_batch_size=2"])
     assert "runs/sft/probing/other" in capsys.readouterr().out                                          # --run-name and --set win over the file
     cli.main(["--model", "pi0_fast", "--demos", str(folder), "--dry-run", "--set", "steps=20", "--set", "batch_size=4", "--set", "micro_batch_size=2"])
     out = capsys.readouterr().out
     assert "runs/sft/probing/pi0_fast_" in out and "the checkpoint's own (DROID)" in out                                      # without an experiment: a probe
+
+
+def test_the_experiment_name_follows_the_seed(folder, capsys):
+    from scripts import sft as cli
+    assert cli.name_for_seed("peg_insert_pi05_lora_teleop_seed42", 43) == "peg_insert_pi05_lora_teleop_seed43"
+    assert cli.name_for_seed("peg_insert_pi05_lora_teleop_seed42", 42) == "peg_insert_pi05_lora_teleop_seed42"
+    assert cli.name_for_seed("a_name", 7) == "a_name"                                                    # no `_seed<N>` at the end: kept as it is
+    file = next(f for f in experiment_files() if f.parent.name == "peg_insert" and f.stem == "pi05_lora_scripted")
+    (folder.parent / "stats" / "pi05_scripted").mkdir(parents=True)                                       # the experiment's statistics file: a stand-in, as in the test above
+    (folder.parent / "stats" / "pi05_scripted" / "norm_stats.json").write_text("{}")
+    small = ["--model-set", f"norm_stats.dir={folder.parent / 'stats'}", "--set", "steps=20", "--set", "batch_size=4", "--set", "micro_batch_size=2"]
+    for extra, wanted in (([], "peg_insert_pi05_lora_scripted_seed42"), (["--set", "seed=43"], "peg_insert_pi05_lora_scripted_seed43"),
+                          (["--set", "seed=43", "--run-name", "mine_seed42"], "mine_seed42")):                      # an explicit --run-name is used as it is
+        cli.main(["--experiment", str(file), "--demos", str(folder), "--dry-run", *small, *extra])
+        assert f"runs/sft/peg_insert/{wanted}" in capsys.readouterr().out
 
 
 def test_a_wrong_experiment_is_refused(tmp_path):

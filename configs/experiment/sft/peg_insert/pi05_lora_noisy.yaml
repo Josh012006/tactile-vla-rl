@@ -6,9 +6,9 @@
 # Everything else (steps, batch, learning rate, checkpoints every 200 steps, resume snapshots, wandb) is configs/algo/sft.yaml; the model is configs/model/pi05.yaml (LoRA).
 #
 #   sbatch jobs/job_sft_lora.sh --experiment configs/experiment/sft/peg_insert/pi05_lora_noisy.yaml
-#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/peg_insert/peg_insert_pi05_lora_noisy
-# Output: runs/sft/peg_insert/peg_insert_pi05_lora_noisy/
-name: peg_insert_pi05_lora_noisy
+#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/peg_insert/peg_insert_pi05_lora_noisy_seed42
+# Output: runs/sft/peg_insert/peg_insert_pi05_lora_noisy_seed42/
+name: peg_insert_pi05_lora_noisy_seed42
 description: "pi0.5 LoRA SFT, PegInsert, noisy scripted (35 percent of the demonstrations with noise injection, clean labels) demonstrations, no touch"
 model: pi05
 full: false

@@ -32,25 +32,29 @@ checkpoint the RL starts from. Settings: `configs/algo/sft.yaml`. Code: `src/alg
 
 | experiment file (`configs/experiment/sft/peg_insert/`) | run folder under `runs/sft/peg_insert/` | model | demonstrations | normalisation statistics |
 |---|---|---|---|---|
-| `pi05_lora_scripted.yaml` | `peg_insert_pi05_lora_scripted_demostats` | pi0.5 | `ForgePegInsert_Robotiq_scripted` | scripted demonstrations, 16 steps (`assets/norm_stats/peg_insert/pi05_scripted`) |
-| `pi05_lora_noisy.yaml` | `peg_insert_pi05_lora_noisy` | pi0.5 | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 16 steps (`assets/norm_stats/peg_insert/pi05_noisy`) |
-| `pi05_lora_teleop.yaml` | `peg_insert_pi05_lora_teleop_demostats` | pi0.5 | `ForgePegInsert_Robotiq_teleop` | teleoperated demonstrations, 16 steps (`assets/norm_stats/peg_insert/pi05_teleop`) |
-| `pi0_fast_lora_scripted.yaml` | `peg_insert_pi0_fast_lora_scripted_demostats` | pi0-FAST | `ForgePegInsert_Robotiq_scripted` | scripted demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_scripted`) |
-| `pi0_fast_lora_noisy.yaml` | `peg_insert_pi0_fast_lora_noisy_demostats` | pi0-FAST | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_noisy`) |
-| `pi0_fast_lora_teleop.yaml` | `peg_insert_pi0_fast_lora_teleop_demostats` | pi0-FAST | `ForgePegInsert_Robotiq_teleop` | teleop demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_teleop`) |
+| `pi05_lora_scripted.yaml` | `peg_insert_pi05_lora_scripted_seed42` | pi0.5 | `ForgePegInsert_Robotiq_scripted` | scripted demonstrations, 16 steps (`assets/norm_stats/peg_insert/pi05_scripted`) |
+| `pi05_lora_noisy.yaml` | `peg_insert_pi05_lora_noisy_seed42` | pi0.5 | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 16 steps (`assets/norm_stats/peg_insert/pi05_noisy`) |
+| `pi05_lora_teleop.yaml` | `peg_insert_pi05_lora_teleop_seed42` | pi0.5 | `ForgePegInsert_Robotiq_teleop` | teleoperated demonstrations, 16 steps (`assets/norm_stats/peg_insert/pi05_teleop`) |
+| `pi0_fast_lora_scripted.yaml` | `peg_insert_pi0_fast_lora_scripted_seed42` | pi0-FAST | `ForgePegInsert_Robotiq_scripted` | scripted demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_scripted`) |
+| `pi0_fast_lora_noisy.yaml` | `peg_insert_pi0_fast_lora_noisy_seed42` | pi0-FAST | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_noisy`) |
+| `pi0_fast_lora_teleop.yaml` | `peg_insert_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgePegInsert_Robotiq_teleop` | teleop demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_teleop`) |
 
 GearMesh and NutThread: one experiment per model, on the teleoperated demonstrations (the only ones that can exist for now, `docs/demos.md`); the training length, the number of demonstrations and the learning
 rate are PegInsert's, not tuned for them.
 
 | experiment file | run folder under `runs/sft/<task>/` | model | demonstrations | normalisation statistics |
 |---|---|---|---|---|
-| `gear_mesh/pi05_lora_teleop.yaml` | `gear_mesh_pi05_lora_teleop` | pi0.5 | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi05_teleop`, to compute first (`docs/demos.md`) |
-| `gear_mesh/pi0_fast_lora_teleop.yaml` | `gear_mesh_pi0_fast_lora_teleop` | pi0-FAST | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi0_fast_teleop`, to compute first |
-| `nut_thread/pi05_lora_teleop.yaml` | `nut_thread_pi05_lora_teleop` | pi0.5 | `ForgeNutThread_Robotiq_teleop` | asset `assets/norm_stats/nut_thread/pi05_teleop`, to compute first |
-| `nut_thread/pi0_fast_lora_teleop.yaml` | `nut_thread_pi0_fast_lora_teleop` | pi0-FAST | `ForgeNutThread_Robotiq_teleop` | asset `assets/norm_stats/nut_thread/pi0_fast_teleop`, to compute first |
+| `gear_mesh/pi05_lora_teleop.yaml` | `gear_mesh_pi05_lora_teleop_seed42` | pi0.5 | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi05_teleop`, to compute first (`docs/demos.md`) |
+| `gear_mesh/pi0_fast_lora_teleop.yaml` | `gear_mesh_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi0_fast_teleop`, to compute first |
+| `nut_thread/pi05_lora_teleop.yaml` | `nut_thread_pi05_lora_teleop_seed42` | pi0.5 | `ForgeNutThread_Robotiq_teleop` | asset `assets/norm_stats/nut_thread/pi05_teleop`, to compute first |
+| `nut_thread/pi0_fast_lora_teleop.yaml` | `nut_thread_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgeNutThread_Robotiq_teleop` | asset `assets/norm_stats/nut_thread/pi0_fast_teleop`, to compute first |
 
 Every statistics file is computed on the demonstrations of the run, so the files of these two tasks exist only once their teleoperated demonstrations do (`docs/demos.md`). The runs of PegInsert before this rule
-(pi0.5 with the noisy set's statistics for the three types, pi0-FAST with the checkpoint's) keep their names, without the `_demostats` suffix, and stay as references; they are not comparable one to one with the new ones.
+(pi0.5 scripted and teleop with the noisy set's statistics, pi0-FAST with the checkpoint's own, DROID's) are in `runs/sft/peg_insert/archive/`, under their old names, and stay as references; they are not comparable one to one with the new ones.
+The pi0.5 noisy runs of seeds 42, 43 and 44 used the statistics of their own demonstrations (the same file): they follow the rule and stay in `runs/sft/peg_insert/`.
+
+Run folders are named `<task>_<model>_lora_<demonstrations>_seed<N>`, `N` being the SFT seed. The experiment files carry `seed: 42` and the name that goes with it; another seed is given with
+`--set seed=<N>`: the `_seed<N>` of the experiment's name follows it (`name_for_seed` in `scripts/sft.py`). An explicit `--run-name` is used as it is.
 
 `--set KEY=VALUE` overrides a key of `configs/algo/sft.yaml`; `--model-set KEY=VALUE` a key of the model YAML (`<component>.<key>`, the
 probe's `--set`); `--full` is `use_lora: false` in every component the model has. Before the first job, on the login node:
@@ -293,7 +297,7 @@ as expo-ft did (openpi's `loss`, `grad_norm`, `param_norm`, and the `camera_view
 
 ## 6. Resume
 
-A run can be continued after a time limit, a failure or a preemption: `--resume <run>` (the run's path, e.g. `runs/sft/peg_insert/peg_insert_pi05_lora_scripted`, or a folder name under `output_root`), with the same job script and without `--model`. Nothing else
+A run can be continued after a time limit, a failure or a preemption: `--resume <run>` (the run's path, e.g. `runs/sft/peg_insert/peg_insert_pi05_lora_scripted_seed42`, or a folder name under `output_root`), with the same job script and without `--model`. Nothing else
 has to be repeated: the model, its overrides, the demonstrations and the settings come from the run's `config.json`, so only `--set` is accepted next to `--resume`.
 
 What is written, in `<run>/resume/` (the checkpoints cannot do it: they hold no optimiser state):

@@ -11,10 +11,10 @@
 # Everything else (steps, batch, learning rate, checkpoints every 200 steps, resume snapshots, wandb) is configs/algo/sft.yaml; the model is configs/model/pi05.yaml (LoRA).
 #
 #   sbatch jobs/job_sft_lora.sh --experiment configs/experiment/sft/nut_thread/pi05_lora_teleop.yaml
-#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/nut_thread/nut_thread_pi05_lora_teleop
-#   evaluate it:  sbatch jobs/job_eval_sft.sh --run runs/sft/nut_thread/nut_thread_pi05_lora_teleop --n-episodes 50        (the env YAML is the `task` below: nothing else to give)
-# Output: runs/sft/nut_thread/nut_thread_pi05_lora_teleop/
-name: nut_thread_pi05_lora_teleop
+#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/nut_thread/nut_thread_pi05_lora_teleop_seed42
+#   evaluate it:  sbatch jobs/job_eval_sft.sh --run runs/sft/nut_thread/nut_thread_pi05_lora_teleop_seed42 --n-episodes 50        (the env YAML is the `task` below: nothing else to give)
+# Output: runs/sft/nut_thread/nut_thread_pi05_lora_teleop_seed42/
+name: nut_thread_pi05_lora_teleop_seed42
 description: "pi0.5 LoRA SFT, NutThread, teleoperated demonstrations, no touch"
 model: pi05
 full: false

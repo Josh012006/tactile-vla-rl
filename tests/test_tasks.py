@@ -64,7 +64,7 @@ def test_each_new_task_has_a_pi05_and_a_pi0_fast_experiment_on_its_own_demos_and
         task = f.parent.name                                                                                # the folder says the task
         model = f.stem.removesuffix("_lora_teleop")
         camel = "".join(p.capitalize() for p in task.split("_"))
-        assert exp["name"] == f"{task}_{f.stem}" and exp["model"] == model and exp["full"] is False
+        assert exp["name"] == f"{task}_{f.stem}_seed{exp['set']['seed']}" and exp["model"] == model and exp["full"] is False
         assert exp["task"] == f"configs/task/{task}_forge.yaml" and (REPO / exp["task"]).is_file()
         assert exp["demos"] == [f"demos/isaaclab/Forge{camel}_Robotiq_teleop"]
         assert exp["set"]["output_root"] == f"runs/sft/{task}" and exp["set"]["seed"] == 42
@@ -107,7 +107,7 @@ def test_the_dry_run_of_a_new_task_checks_the_prompt_and_says_the_task_and_the_f
     stats = ["--model-set", f"norm_stats.dir={tmp_path / 'stats'}"]
     assert cli.main(["--experiment", experiment, "--demos", str(good), "--dry-run", *small, *stats]) == 0
     out = capsys.readouterr().out
-    assert "task: configs/task/gear_mesh_forge.yaml" in out and "runs/sft/gear_mesh/gear_mesh_pi0_fast_lora_teleop" in out and PROMPTS["gear_mesh"] in out
+    assert "task: configs/task/gear_mesh_forge.yaml" in out and "runs/sft/gear_mesh/gear_mesh_pi0_fast_lora_teleop_seed42" in out and PROMPTS["gear_mesh"] in out
     with pytest.raises(SystemExit, match="language_instruction"):
         cli.main(["--experiment", experiment, "--demos", str(bad), "--dry-run", *small, *stats])
     assert cli.main(["--model", "pi0_fast", "--demos", str(bad), "--dry-run", *small]) == 0               # a probe without a task: nothing to check, as before

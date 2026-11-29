@@ -8,10 +8,10 @@
 # Everything else (steps, batch, learning rate, checkpoints every 200 steps, resume snapshots, wandb) is configs/algo/sft.yaml; the model is configs/model/pi0_fast.yaml (LoRA).
 #
 #   sbatch jobs/job_sft_lora.sh --experiment configs/experiment/sft/gear_mesh/pi0_fast_lora_teleop.yaml
-#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/gear_mesh/gear_mesh_pi0_fast_lora_teleop
-#   evaluate it:  sbatch jobs/job_eval_sft.sh --run runs/sft/gear_mesh/gear_mesh_pi0_fast_lora_teleop --n-episodes 50        (the env YAML is the `task` below: nothing else to give)
-# Output: runs/sft/gear_mesh/gear_mesh_pi0_fast_lora_teleop/
-name: gear_mesh_pi0_fast_lora_teleop
+#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/gear_mesh/gear_mesh_pi0_fast_lora_teleop_seed42
+#   evaluate it:  sbatch jobs/job_eval_sft.sh --run runs/sft/gear_mesh/gear_mesh_pi0_fast_lora_teleop_seed42 --n-episodes 50        (the env YAML is the `task` below: nothing else to give)
+# Output: runs/sft/gear_mesh/gear_mesh_pi0_fast_lora_teleop_seed42/
+name: gear_mesh_pi0_fast_lora_teleop_seed42
 description: "pi0-FAST LoRA SFT, GearMesh, teleoperated demonstrations, normalisation statistics of its own demonstrations (10 steps), no touch"
 model: pi0_fast
 full: false

@@ -2,14 +2,14 @@
 # Touch is NOT used: this is the SFT of expo-ft (cameras, joints, gripper, prompt), whose checkpoint the RL starts from. The taxels in the demonstrations are ignored.
 # Normalisation statistics: those computed on THE DEMONSTRATIONS OF THIS RUN, over 10-step chunks (assets/norm_stats/peg_insert/pi0_fast_teleop: compute_demo_norm_stats --horizon 10
 # --droid-stats <the PolaRiS checkpoint's norm_stats.json>): a model trained on a set of demonstrations normalises with the statistics of that set (rule of Albert Zhan, docs/algos/sft.md, section 2b).
-# It replaces the checkpoint's own (DROID) statistics of the first runs, kept as references (runs without the `_demostats` suffix). Check the FAST round trip before training:
+# It replaces the checkpoint's own (DROID) statistics of the first runs, kept as references (runs/sft/peg_insert/archive). Check the FAST round trip before training:
 # python -m scripts.fast_roundtrip --demos-dir <demos> --stats assets/norm_stats/peg_insert:pi0_fast_teleop (undecodable chunks: docs/algos/sft.md, section 2b).
 # Everything else (steps, batch, learning rate, checkpoints every 200 steps, resume snapshots, wandb) is configs/algo/sft.yaml; the model is configs/model/pi0_fast.yaml (LoRA).
 #
 #   sbatch jobs/job_sft_lora.sh --experiment configs/experiment/sft/peg_insert/pi0_fast_lora_teleop.yaml
-#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/peg_insert/peg_insert_pi0_fast_lora_teleop_demostats
-# Output: runs/sft/peg_insert/peg_insert_pi0_fast_lora_teleop_demostats/
-name: peg_insert_pi0_fast_lora_teleop_demostats
+#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/peg_insert/peg_insert_pi0_fast_lora_teleop_seed42
+# Output: runs/sft/peg_insert/peg_insert_pi0_fast_lora_teleop_seed42/
+name: peg_insert_pi0_fast_lora_teleop_seed42
 description: "pi0-FAST LoRA SFT, PegInsert, teleoperated demonstrations, normalisation statistics of its own demonstrations (10 steps), no touch"
 model: pi0_fast
 full: false

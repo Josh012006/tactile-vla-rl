@@ -85,8 +85,8 @@ The three demonstration sets (`scripted`, `noisy`, `teleop`, 50 episodes each) a
 ```bash
 python -m scripts.sft --experiment configs/experiment/sft/peg_insert/pi05_lora_teleop.yaml --dry-run      # login node, no GPU
 sbatch jobs/job_sft_lora.sh --experiment configs/experiment/sft/peg_insert/pi05_lora_teleop.yaml          # a main run: runs/sft/peg_insert/<name>/
-sbatch jobs/job_sft_lora.sh --resume runs/sft/peg_insert/peg_insert_pi05_lora_teleop_demostats           # after a stop or a failure
-sbatch jobs/job_eval_sft.sh --run runs/sft/peg_insert/peg_insert_pi05_lora_teleop_demostats --n-episodes 100   # success rate of step 0 and every checkpoint
+sbatch jobs/job_sft_lora.sh --resume runs/sft/peg_insert/peg_insert_pi05_lora_teleop_seed42           # after a stop or a failure
+sbatch jobs/job_eval_sft.sh --run runs/sft/peg_insert/peg_insert_pi05_lora_teleop_seed42 --n-episodes 100   # success rate of step 0 and every checkpoint
 ```
 
 Experiment files are one per task, model and demonstration type: `configs/experiment/sft/<task>/` (PegInsert: pi0.5 and pi0-FAST x three demonstration types; GearMesh, NutThread: teleoperated) and `configs/experiment/rl/<task>/` (six methods each; each file says its `task`). Full fine-tuning: `jobs/job_sft_full.sh`.

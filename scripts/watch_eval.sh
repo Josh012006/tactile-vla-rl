@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Active evaluation: watch SFT runs (or RL runs) and submit an evaluation job for every checkpoint (round) as soon as it is ready.
 #
-#   scripts/watch_eval.sh sft --run peg_insert_pi05_lora_teleop_s43 peg_insert_pi05_lora_noisy_s43 --n-episodes 500
-#   scripts/watch_eval.sh sft --glob 'peg_insert_pi0_fast_lora_*_s4[34]' --n-episodes 500 --eval-subdir eval_500 --every 400
+#   scripts/watch_eval.sh sft --run peg_insert_pi05_lora_teleop_seed43 peg_insert_pi05_lora_noisy_seed43 --n-episodes 500
+#   scripts/watch_eval.sh sft --glob 'peg_insert_pi0_fast_lora_*_seed4[34]' --n-episodes 500 --eval-subdir eval_500 --every 400
 #   scripts/watch_eval.sh rl  --run peg_insert_pi05_best_of_n --n-episodes 500 --eval-subdir eval_rl_500 --extra "--selection vla"
 #   scripts/watch_eval.sh sft --run <run> --dry-run --once                 # what it would submit now, nothing submitted
 # Run it under nohup (or tmux) on the login node; it only reads files and calls squeue/sbatch:
-#   nohup scripts/watch_eval.sh sft --glob 'peg_insert_pi05_lora_*_s4[34]' --n-episodes 500 --eval-subdir eval_500 > logs/watch_eval_nohup.out 2>&1 &
+#   nohup scripts/watch_eval.sh sft --glob 'peg_insert_pi05_lora_*_seed4[34]' --n-episodes 500 --eval-subdir eval_500 > logs/watch_eval_nohup.out 2>&1 &
 #
 # ONE JOB PER CHECKPOINT. Each ready checkpoint that is not evaluated yet gets its own job of jobs/job_eval_sft.sh (or job_eval_rl.sh), named eval_sft (eval_rl) like
 # any other: sbatch --time=... jobs/job_eval_sft.sh --run <run> --steps <step> --n-episodes N --output-dir <run>/<subdir>. The jobs of ONE run are chained

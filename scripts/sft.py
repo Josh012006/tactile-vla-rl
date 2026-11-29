@@ -99,6 +99,12 @@ def run_name_of(model: str, folders, mode: str) -> str:
     return f"{model}_{'+'.join(demos_tag(f) for f in folders)}_{mode}_{time.strftime('%Y%m%d_%H%M%S')}"
 
 
+def name_for_seed(name: str, seed: int) -> str:
+    """An experiment's run name with its trailing `_seed<N>` set to the seed the run really has: `--set seed=43` on the command line gives `..._seed43`, not a folder
+    called `..._seed42` that holds a seed-43 run. A name without that suffix is kept as it is."""
+    return re.sub(r"_seed\d+$", f"_seed{seed}", name)
+
+
 def check_task(task: Optional[str], prompts: List[str]) -> Optional[dict]:
     """`task`: a task YAML (configs/task/*.yaml, relative to the repository or absolute). It must exist, and the prompt of the demonstrations must be its `language_instruction`:
     the evaluation (the env server's prompt) and the RL give the policy that one. Returns the YAML's content, None without a task."""
@@ -197,7 +203,7 @@ def main(argv=None) -> int:
     ap.add_argument("--set", action="append", metavar="KEY=VALUE", help="override a key of the algorithm YAML")
     ap.add_argument("--model-set", action="append", metavar="KEY=VALUE", help="override a key of the model YAML: <component>.<key>")
     ap.add_argument("--resume", metavar="RUN", help="continue the run RUN (a path, or a folder name under output_root) from its resume snapshot")
-    ap.add_argument("--run-name", help="folder name of the run (default: <model>_<demos>_<lora|full>_<date>)")
+    ap.add_argument("--run-name", help="folder name of the run, as given (default: the experiment's `name`, its `_seed<N>` following the SFT seed; without an experiment: <model>_<demos>_<lora|full>_<date>)")
     ap.add_argument("--dry-run", action="store_true", help="read the demonstrations and print what would be trained on; load no model")
     args = ap.parse_args(argv)
 
@@ -213,7 +219,7 @@ def main(argv=None) -> int:
     args.full = args.full or bool(exp.get("full", False))
     args.demos = args.demos or exp.get("demos")
     args.task = args.task or exp.get("task")
-    args.run_name = args.run_name or exp.get("name")
+    experiment_name = None if args.run_name else exp.get("name")                  # an explicit --run-name is used as it is; the experiment's name follows the seed (below)
     sets = {**(exp.get("set") or {}), **parse_assignments(args.set)}               # the command line wins over the experiment
     model_set = {**(exp.get("model_set") or {}), **parse_assignments(args.model_set)}
     saved = None
@@ -235,7 +241,8 @@ def main(argv=None) -> int:
         base_cfg = load_model_cfg(args.model)
         model_cfg = apply_overrides(base_cfg, model_overrides(base_cfg, args.full, model_set))
         mode = "lora" if parse_model_settings(model_cfg).any_lora else "full"
-        run_dir = ROOT / cfg.output_root / (args.run_name or run_name_of(args.model, cfg.demos, mode))
+        name = args.run_name or (name_for_seed(experiment_name, cfg.seed) if experiment_name else run_name_of(args.model, cfg.demos, mode))
+        run_dir = ROOT / cfg.output_root / name
 
     train, val = demos_mod.load_demos(cfg.demos, int(model_cfg["action_horizon"]), num_demos=cfg.num_demos, val_episodes=cfg.val_episodes,
                                       default_prompt=cfg.prompt, root=ROOT)

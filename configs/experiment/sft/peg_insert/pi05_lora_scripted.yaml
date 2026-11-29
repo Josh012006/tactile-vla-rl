@@ -6,9 +6,9 @@
 # Everything else (steps, batch, learning rate, checkpoints every 200 steps, resume snapshots, wandb) is configs/algo/sft.yaml; the model is configs/model/pi05.yaml (LoRA).
 #
 #   sbatch jobs/job_sft_lora.sh --experiment configs/experiment/sft/peg_insert/pi05_lora_scripted.yaml
-#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/peg_insert/peg_insert_pi05_lora_scripted_demostats
-# Output: runs/sft/peg_insert/peg_insert_pi05_lora_scripted_demostats/
-name: peg_insert_pi05_lora_scripted_demostats
+#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/peg_insert/peg_insert_pi05_lora_scripted_seed42
+# Output: runs/sft/peg_insert/peg_insert_pi05_lora_scripted_seed42/
+name: peg_insert_pi05_lora_scripted_seed42
 description: "pi0.5 LoRA SFT, PegInsert, clean scripted demonstrations, normalisation statistics of its own demonstrations, no touch"
 model: pi05
 full: false
