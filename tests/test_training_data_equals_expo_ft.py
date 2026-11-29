@@ -25,7 +25,7 @@ from src.envs import protocol as P                                              
 from src.models.interface import rows_of, targets_to_chunk                                    # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-NORM = REPO / "assets/forge_demo_norm/forge_demos_robotiq_noisy/norm_stats.json"
+NORM = REPO / "assets/norm_stats/peg_insert/pi05_noisy/norm_stats.json"
 HORIZON = 16
 PROMPT = "insert the peg into the hole"
 

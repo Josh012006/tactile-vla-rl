@@ -19,7 +19,7 @@ how much of the chunk survives (error in rad after `AbsoluteActions`).
     python -m scripts.fast_tokens --horizon 10 --horizon 16 --max-token-len 250 --demos-dir demos/isaaclab/ForgePegInsert_Robotiq_teleop
 
     # with other normalisation statistics than the checkpoint's (the `norm_stats` block of the model YAML: <dir>/<asset id>/norm_stats.json)
-    python -m scripts.fast_tokens --norm-stats-dir assets/forge_demo_norm --norm-stats-asset-id forge_demos_robotiq_noisy_h10 --out reports/fast_tokens_demo_stats.json
+    python -m scripts.fast_tokens --norm-stats-dir assets/norm_stats/peg_insert --norm-stats-asset-id pi0_fast_noisy --out reports/fast_tokens_demo_stats.json
 
 CPU only, about a minute. Needs the `vla` dependency group (openpi, transformers) and the files cached by scripts.fetch_models.
 """

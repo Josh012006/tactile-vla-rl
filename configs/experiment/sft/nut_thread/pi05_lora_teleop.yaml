@@ -1,7 +1,7 @@
 # SFT of pi0.5 with LoRA on the FORGE NutThread teleoperated demonstrations (all the episodes of the folder, at most `num_demos`).
 # Touch is NOT used: cameras, joints, gripper, prompt only, as the PegInsert SFTs the RL starts from. The taxels in the demonstrations are ignored.
-# Normalisation statistics: computed on THIS task's teleoperated demonstrations (assets/forge_demo_norm/forge_demos_robotiq_nut_thread_teleop), written before the SFT with
-#   python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/ForgeNutThread_Robotiq_teleop --output-dir assets/forge_demo_norm --asset-id forge_demos_robotiq_nut_thread_teleop
+# Normalisation statistics: computed on THIS task's teleoperated demonstrations (assets/norm_stats/nut_thread/pi05_teleop), written before the SFT with
+#   python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/ForgeNutThread_Robotiq_teleop --output-dir assets/norm_stats/nut_thread --asset-id pi05_teleop
 # (the SFT fails while the file is missing). PegInsert uses the stats of its NOISY demonstrations, for its three demonstration types (docs/algos/sft.md, section 2b): the DROID
 # ones squeeze FORGE's small motions into a few percent of [-1, 1]. For nut_thread there are no noisy demonstrations yet: when they exist, compute the statistics on them, put their
 # asset id here and use it for every demonstration type of this task, so that the demonstrations are the only difference between the runs. The checkpoints carry the statistics
@@ -30,5 +30,5 @@ model_set:                       # touch off in every component the model has (i
   vlm.use_force: false
   action_head.use_tactile: false
   action_head.use_force: false
-  norm_stats.dir: assets/forge_demo_norm            # <dir>/<asset_id>/norm_stats.json
-  norm_stats.asset_id: forge_demos_robotiq_nut_thread_teleop
+  norm_stats.dir: assets/norm_stats/nut_thread            # <dir>/<asset_id>/norm_stats.json
+  norm_stats.asset_id: pi05_teleop

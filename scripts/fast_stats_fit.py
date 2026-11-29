@@ -2,7 +2,7 @@
 
     source .venv/bin/activate && export HF_HUB_OFFLINE=1
     python -m scripts.fast_stats_fit \
-        --stats checkpoint --stats assets/forge_demo_norm:forge_demos_robotiq_noisy_h10 \
+        --stats checkpoint --stats assets/norm_stats/peg_insert:pi0_fast_noisy \
         --runs runs/sft/peg_insert/peg_insert_pi0_fast_lora_teleop_droid_stats runs/sft/peg_insert/peg_insert_pi0_fast_lora_teleop_demo_stats
 
 Part 1 (--stats, repeatable; CPU, about a minute; the default demonstrations are the teleoperated ones, the horizon the YAML's 10): every chunk of the demonstrations goes through EXACTLY the transforms

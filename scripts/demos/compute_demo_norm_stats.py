@@ -1,9 +1,9 @@
 """Normalization statistics computed on the FORGE waypoint demos, in openpi's norm_stats.json format.
 
     python -m scripts.demos.compute_demo_norm_stats \
-        --demos-dir demos/isaaclab/ForgePegInsert \
-        --output-dir assets/forge_demo_norm \
-        --asset-id forge_demos
+        --demos-dir demos/isaaclab/ForgePegInsert_Robotiq_noisy \
+        --output-dir assets/norm_stats/peg_insert \
+        --asset-id pi05_noisy
 
 Writes <output-dir>/<asset-id>/norm_stats.json, ready for the SFT (sft_norm_stats_dir / sft_norm_stats_asset_id
 in configs/task/isaaclab/peg_insert_forge_sft_demo_norm.yaml). No GPU, no lerobot: only numpy, reads the

@@ -1,7 +1,7 @@
 """What does the FAST round trip do to OUR demonstrations' motion, with given normalisation statistics?
 
     source .venv/bin/activate && export HF_HUB_OFFLINE=1
-    python -m scripts.fast_roundtrip --stats checkpoint --stats assets/forge_demo_norm:forge_demos_robotiq_noisy_h10
+    python -m scripts.fast_roundtrip --stats checkpoint --stats assets/norm_stats/peg_insert:pi0_fast_noisy
 
 pi0-FAST writes a chunk as FAST tokens: the (delta, normalised) actions go through a DCT, the coefficients are rounded (scale 10) and compressed. When the normalised actions are tiny (the DROID statistics
 are much wider than our teleoperated motion: scripts.fast_stats_fit shows the demonstrations use 1 to 7 % of their range), most coefficients can round to 0 and the decoded chunk is a smoothed, shrunk

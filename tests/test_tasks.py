@@ -74,7 +74,7 @@ def test_each_new_task_has_a_pi05_and_a_pi0_fast_experiment_on_its_own_demos_and
         settings = parse_model_settings(merged)
         assert settings.any_lora and not settings.active_touch
         stats = norm_stats_source(merged)
-        assert stats == (ROOT / "assets" / "forge_demo_norm", f"forge_demos_robotiq_{task}_teleop" + ("" if model == "pi05" else "_h10"))   # THIS task's demonstrations' statistics, not PegInsert's
+        assert stats == (ROOT / "assets" / "norm_stats" / task, f"{model}_teleop")   # THIS task's demonstrations' statistics, not PegInsert's
 
 
 def test_the_prompt_of_the_demonstrations_has_to_be_the_one_of_the_task_yaml(tmp_path):
@@ -101,8 +101,8 @@ def test_the_dry_run_of_a_new_task_checks_the_prompt_and_says_the_task_and_the_f
         for i, steps in enumerate((6, 5)):
             write_demo(folder, f"ep_{i:04d}_seed{i}.npz", steps, seed=i, prompt=prompt)
     experiment = str(REPO / "configs/experiment/sft/gear_mesh/pi0_fast_lora_teleop.yaml")
-    (tmp_path / "stats" / "forge_demos_robotiq_gear_mesh_teleop_h10").mkdir(parents=True)                   # the experiment's statistics are computed once the demonstrations exist: a stand-in
-    (tmp_path / "stats" / "forge_demos_robotiq_gear_mesh_teleop_h10" / "norm_stats.json").write_text("{}")
+    (tmp_path / "stats" / "pi0_fast_teleop").mkdir(parents=True)                   # the experiment's statistics are computed once the demonstrations exist: a stand-in
+    (tmp_path / "stats" / "pi0_fast_teleop" / "norm_stats.json").write_text("{}")
     small = ["--set", "steps=20", "--set", "batch_size=4", "--set", "micro_batch_size=2"]
     stats = ["--model-set", f"norm_stats.dir={tmp_path / 'stats'}"]
     assert cli.main(["--experiment", experiment, "--demos", str(good), "--dry-run", *small, *stats]) == 0

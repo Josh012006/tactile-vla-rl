@@ -39,8 +39,8 @@ action_head:                   # the action expert (Gemma 300M)
 
 # Normalisation statistics. Without this block the ones saved with `checkpoint` are used (DROID's, `assets/droid`): what the base weights were trained with. With it:
 #   norm_stats:
-#     dir: assets/forge_demo_norm                    # <dir>/<asset_id>/norm_stats.json, relative to the repository root unless absolute
-#     asset_id: forge_demos_robotiq_noisy            # written by python -m scripts.demos.compute_demo_norm_stats
+#     dir: assets/norm_stats/peg_insert              # <dir>/<asset_id>/norm_stats.json, relative to the repository root unless absolute
+#     asset_id: pi05_noisy                           # written by python -m scripts.demos.compute_demo_norm_stats
 # Set it from an experiment file (`model_set: norm_stats.dir: ...`) or `--model-set norm_stats.dir=... --model-set norm_stats.asset_id=...`; a policy that loads weights
 # trained with other statistics than the base ones must be given the same block (the checkpoints of src/algos/sft.py hold a copy in assets/ and the block in meta.json).
 

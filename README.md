@@ -39,7 +39,7 @@ demonstrations (scripted / noisy / teleop, 50 episodes each)         docs/demos.
 | `jobs/` | Slurm scripts (`job_sft_lora.sh`, `job_rl_best_of_n.sh`, `job_rl_parl.sh`, `job_eval_sft.sh`, `job_eval_rl.sh`, `job_demos.sh`, `env_server.sh`, probes) |
 | `docs/` | design and measurements, one document per part (see below) |
 | `tests/` | CPU tests with fakes; Isaac tests behind `--isaac` |
-| `assets/forge_demo_norm/` | normalisation statistics of the demonstrations |
+| `assets/norm_stats/` | normalisation statistics of the demonstrations: `<task>/<model>_<set>/norm_stats.json` (`pi05` or `pi0_fast`, then `scripted`, `noisy` or `teleop`) |
 | `third_party/` | `openpi` and `IsaacLab` (git submodules, pinned); `robotiq/` (NVIDIA assets, copied by hand, git-ignored) |
 
 ## Installation

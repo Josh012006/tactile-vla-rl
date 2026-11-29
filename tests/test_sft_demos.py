@@ -271,7 +271,7 @@ def test_the_sft_experiments_are_the_three_pi05_runs_and_the_three_pi0_fast_runs
         assert settings.any_lora and not settings.active_touch                                           # LoRA, and no touch in any component
         stats = norm_stats_source(apply_overrides(cfg, cli.model_overrides(cfg, exp["full"], exp["model_set"])))
         # the statistics of the demonstrations the run is trained on (Albert's rule, docs/algos/sft.md, section 2b): 16-step chunks for pi0.5, 10-step ones for pi0-FAST
-        assert stats == (ROOT / "assets" / "forge_demo_norm", f"forge_demos_robotiq_{demos_type}" + ("" if model == "pi05" else "_h10"))
+        assert stats == (ROOT / "assets" / "norm_stats" / "peg_insert", f"{model}_{demos_type}")
 
 
 def test_a_checkpoint_carries_the_normalisation_statistics_it_was_trained_with(tmp_path):
@@ -295,19 +295,19 @@ def test_a_checkpoint_carries_the_normalisation_statistics_it_was_trained_with(t
 def test_a_missing_statistics_file_stops_the_dry_run_before_anything_is_loaded(folder):
     from scripts import sft as cli
     with pytest.raises(SystemExit, match="normalisation statistics not found"):
-        cli.main(["--model", "pi05", "--demos", str(folder), "--dry-run", "--model-set", "norm_stats.dir=/nonexistent", "--model-set", "norm_stats.asset_id=x",
+        cli.main(["--model", "pi05", "--demos", str(folder), "--dry-run", "--model-set", f"norm_stats.dir={folder.parent / 'nonexistent'}", "--model-set", "norm_stats.asset_id=x",
                   "--set", "steps=20", "--set", "batch_size=4", "--set", "micro_batch_size=2"])
 
 
 def test_an_experiment_gives_the_run_folder_and_the_command_line_wins(folder, capsys):
     from scripts import sft as cli
     file = next(f for f in experiment_files() if f.parent.name == "peg_insert" and f.stem == "pi05_lora_scripted")
-    (folder.parent / "stats" / "forge_demos_robotiq_scripted").mkdir(parents=True)                         # the experiment's statistics file is not in the test's tree: a stand-in
-    (folder.parent / "stats" / "forge_demos_robotiq_scripted" / "norm_stats.json").write_text("{}")
+    (folder.parent / "stats" / "pi05_scripted").mkdir(parents=True)                         # the experiment's statistics file is not in the test's tree: a stand-in
+    (folder.parent / "stats" / "pi05_scripted" / "norm_stats.json").write_text("{}")
     stats = ["--model-set", f"norm_stats.dir={folder.parent / 'stats'}"]                                # the command line wins over the file here too
     assert cli.main(["--experiment", str(file), "--demos", str(folder), "--dry-run", *stats, "--set", "steps=20", "--set", "batch_size=4", "--set", "micro_batch_size=2"]) == 0
     out = capsys.readouterr().out
-    assert "runs/sft/peg_insert/peg_insert_pi05_lora_scripted_demostats" in out and "EXISTS" not in out and "forge_demos_robotiq_scripted/norm_stats.json" in out
+    assert "runs/sft/peg_insert/peg_insert_pi05_lora_scripted_demostats" in out and "EXISTS" not in out and "pi05_scripted/norm_stats.json" in out
     cli.main(["--experiment", str(file), "--demos", str(folder), "--dry-run", *stats, "--run-name", "other", "--set", "output_root=runs/sft/probing",
               "--set", "steps=20", "--set", "batch_size=4", "--set", "micro_batch_size=2"])
     assert "runs/sft/probing/other" in capsys.readouterr().out                                          # --run-name and --set win over the file

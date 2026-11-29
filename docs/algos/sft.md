@@ -32,22 +32,22 @@ checkpoint the RL starts from. Settings: `configs/algo/sft.yaml`. Code: `src/alg
 
 | experiment file (`configs/experiment/sft/peg_insert/`) | run folder under `runs/sft/peg_insert/` | model | demonstrations | normalisation statistics |
 |---|---|---|---|---|
-| `pi05_lora_scripted.yaml` | `peg_insert_pi05_lora_scripted_demostats` | pi0.5 | `ForgePegInsert_Robotiq_scripted` | scripted demonstrations, 16 steps (`forge_demos_robotiq_scripted`) |
-| `pi05_lora_noisy.yaml` | `peg_insert_pi05_lora_noisy` | pi0.5 | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 16 steps (`forge_demos_robotiq_noisy`) |
-| `pi05_lora_teleop.yaml` | `peg_insert_pi05_lora_teleop_demostats` | pi0.5 | `ForgePegInsert_Robotiq_teleop` | teleoperated demonstrations, 16 steps (`forge_demos_robotiq_teleop`) |
-| `pi0_fast_lora_scripted.yaml` | `peg_insert_pi0_fast_lora_scripted_demostats` | pi0-FAST | `ForgePegInsert_Robotiq_scripted` | scripted demonstrations, 10 steps (`forge_demos_robotiq_scripted_h10`) |
-| `pi0_fast_lora_noisy.yaml` | `peg_insert_pi0_fast_lora_noisy_demostats` | pi0-FAST | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 10 steps (`forge_demos_robotiq_noisy_h10`) |
-| `pi0_fast_lora_teleop.yaml` | `peg_insert_pi0_fast_lora_teleop_demostats` | pi0-FAST | `ForgePegInsert_Robotiq_teleop` | teleop demonstrations, 10 steps (`forge_demos_robotiq_teleop_h10`) |
+| `pi05_lora_scripted.yaml` | `peg_insert_pi05_lora_scripted_demostats` | pi0.5 | `ForgePegInsert_Robotiq_scripted` | scripted demonstrations, 16 steps (`assets/norm_stats/peg_insert/pi05_scripted`) |
+| `pi05_lora_noisy.yaml` | `peg_insert_pi05_lora_noisy` | pi0.5 | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 16 steps (`assets/norm_stats/peg_insert/pi05_noisy`) |
+| `pi05_lora_teleop.yaml` | `peg_insert_pi05_lora_teleop_demostats` | pi0.5 | `ForgePegInsert_Robotiq_teleop` | teleoperated demonstrations, 16 steps (`assets/norm_stats/peg_insert/pi05_teleop`) |
+| `pi0_fast_lora_scripted.yaml` | `peg_insert_pi0_fast_lora_scripted_demostats` | pi0-FAST | `ForgePegInsert_Robotiq_scripted` | scripted demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_scripted`) |
+| `pi0_fast_lora_noisy.yaml` | `peg_insert_pi0_fast_lora_noisy_demostats` | pi0-FAST | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_noisy`) |
+| `pi0_fast_lora_teleop.yaml` | `peg_insert_pi0_fast_lora_teleop_demostats` | pi0-FAST | `ForgePegInsert_Robotiq_teleop` | teleop demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_teleop`) |
 
 GearMesh and NutThread: one experiment per model, on the teleoperated demonstrations (the only ones that can exist for now, `docs/demos.md`); the training length, the number of demonstrations and the learning
 rate are PegInsert's, not tuned for them.
 
 | experiment file | run folder under `runs/sft/<task>/` | model | demonstrations | normalisation statistics |
 |---|---|---|---|---|
-| `gear_mesh/pi05_lora_teleop.yaml` | `gear_mesh_pi05_lora_teleop` | pi0.5 | `ForgeGearMesh_Robotiq_teleop` | asset `forge_demos_robotiq_gear_mesh_teleop`, to compute first (`docs/demos.md`) |
-| `gear_mesh/pi0_fast_lora_teleop.yaml` | `gear_mesh_pi0_fast_lora_teleop` | pi0-FAST | `ForgeGearMesh_Robotiq_teleop` | asset `forge_demos_robotiq_gear_mesh_teleop_h10`, to compute first |
-| `nut_thread/pi05_lora_teleop.yaml` | `nut_thread_pi05_lora_teleop` | pi0.5 | `ForgeNutThread_Robotiq_teleop` | asset `forge_demos_robotiq_nut_thread_teleop`, to compute first |
-| `nut_thread/pi0_fast_lora_teleop.yaml` | `nut_thread_pi0_fast_lora_teleop` | pi0-FAST | `ForgeNutThread_Robotiq_teleop` | asset `forge_demos_robotiq_nut_thread_teleop_h10`, to compute first |
+| `gear_mesh/pi05_lora_teleop.yaml` | `gear_mesh_pi05_lora_teleop` | pi0.5 | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi05_teleop`, to compute first (`docs/demos.md`) |
+| `gear_mesh/pi0_fast_lora_teleop.yaml` | `gear_mesh_pi0_fast_lora_teleop` | pi0-FAST | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi0_fast_teleop`, to compute first |
+| `nut_thread/pi05_lora_teleop.yaml` | `nut_thread_pi05_lora_teleop` | pi0.5 | `ForgeNutThread_Robotiq_teleop` | asset `assets/norm_stats/nut_thread/pi05_teleop`, to compute first |
+| `nut_thread/pi0_fast_lora_teleop.yaml` | `nut_thread_pi0_fast_lora_teleop` | pi0-FAST | `ForgeNutThread_Robotiq_teleop` | asset `assets/norm_stats/nut_thread/pi0_fast_teleop`, to compute first |
 
 Every statistics file is computed on the demonstrations of the run, so the files of these two tasks exist only once their teleoperated demonstrations do (`docs/demos.md`). The runs of PegInsert before this rule
 (pi0.5 with the noisy set's statistics for the three types, pi0-FAST with the checkpoint's) keep their names, without the `_demostats` suffix, and stay as references; they are not comparable one to one with the new ones.
@@ -80,14 +80,14 @@ Which statistics the SFT normalises with is the `norm_stats` block of the model 
 `norm_stats_source`, read by `src/models/loading.py` `load_norm_stats`). Without the block: the checkpoint's own (DROID's `assets/droid`).
 
 - **The rule (Albert Zhan, 2026-11-27): a model trained on a set of demonstrations normalises with the statistics of that set.** One statistics file per demonstration set and per chunk length, computed by
-  `scripts/demos/compute_demo_norm_stats.py` on the 50 episodes the run trains on: pi0.5 `forge_demos_robotiq_{scripted,noisy,teleop}` (16 steps), pi0-FAST `forge_demos_robotiq_{scripted,noisy,teleop}_h10` (10 steps),
-  and `forge_demos_robotiq_<task>_teleop[_h10]` for GearMesh and NutThread. Every experiment file carries its own `model_set: norm_stats.*` block; the checkpoints carry the file (`checkpoints/<step>/assets/`) and an
-  evaluation or an RL run byte-checks it. Commands: `docs/demos.md`, row "normalisation statistics". The noisy set's file is the one expo-ft wrote (`forge_demos_robotiq_noisy`, copied, identical in both repositories).
+  `scripts/demos/compute_demo_norm_stats.py` on the 50 episodes the run trains on: one file per task, model and demonstration set, `assets/norm_stats/<task>/<model>_<set>/norm_stats.json` (`pi05`: 16-step chunks, `pi0_fast`: 10-step chunks): PegInsert `{pi05,pi0_fast}_{scripted,noisy,teleop}`,
+  GearMesh and NutThread `{pi05,pi0_fast}_teleop`. Every experiment file carries its own `model_set: norm_stats.*` block; the checkpoints carry the file (`checkpoints/<step>/assets/`) and an
+  evaluation or an RL run byte-checks it. Commands: `docs/demos.md`, row "normalisation statistics". The noisy pi0.5 file is the one expo-ft wrote (`forge_demos_robotiq_noisy` there), copied here as `assets/norm_stats/peg_insert/pi05_noisy`, identical in both repositories.
   What was done before (history, kept below): pi0.5 used the noisy set's file for the three demonstration types (as in expo-ft, so that the demonstrations were the only difference between the runs);
   pi0-FAST used the checkpoint's own.
 - **pi0-FAST, the earlier decision (2026-11-14), the checkpoint's own statistics (DROID), replaced by the rule above; the measurement stays as the reference of the first runs.** Its openpi pipeline normalises OFFSETS from the chunk-start state too (`RLDSDroidDataConfig`, JOINT_POSITION: `DeltaActions` before
   `Normalize`, `AbsoluteActions` after the inverse), so statistics computed on the demonstrations have the same kind as pi0.5's and only the chunk length differs (10 steps:
-  `compute_demo_norm_stats --horizon 10 --droid-stats <the polaris checkpoint's norm_stats.json>`, asset `forge_demos_robotiq_noisy_h10`). Measured on the 150 demonstrations with
+  `compute_demo_norm_stats --horizon 10 --droid-stats <the polaris checkpoint's norm_stats.json>`, asset `assets/norm_stats/peg_insert/pi0_fast_noisy`). Measured on the 150 demonstrations with
   `scripts/fast_tokens.py` (CPU, 2026-11-12; `--norm-stats-dir` / `--norm-stats-asset-id` give the other statistics):
 
   | | the checkpoint's (DROID) | noisy demonstrations, 10 steps |
