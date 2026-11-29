@@ -5,13 +5,19 @@
 #   scripts/watch_eval.sh sft --glob 'peg_insert_pi0_fast_lora_*_seed4[34]' --n-episodes 500 --eval-subdir eval_500 --every 400
 #   scripts/watch_eval.sh rl  --run peg_insert_pi05_best_of_n --n-episodes 500 --eval-subdir eval_rl_500 --extra "--selection vla"
 #   scripts/watch_eval.sh sft --run <run> --dry-run --once                 # what it would submit now, nothing submitted
+#   scripts/watch_eval.sh sft --glob '<runs>' --n-episodes 500 --eval-subdir eval_500 --no-dependency --max-jobs-per-run 5     # several checkpoints of a run AT THE SAME TIME
 # Run it under nohup (or tmux) on the login node; it only reads files and calls squeue/sbatch:
 #   nohup scripts/watch_eval.sh sft --glob 'peg_insert_pi05_lora_*_seed4[34]' --n-episodes 500 --eval-subdir eval_500 > logs/watch_eval_nohup.out 2>&1 &
 #
 # ONE JOB PER CHECKPOINT. Each ready checkpoint that is not evaluated yet gets its own job of jobs/job_eval_sft.sh (or job_eval_rl.sh), named eval_sft (eval_rl) like
-# any other: sbatch --time=... jobs/job_eval_sft.sh --run <run> --steps <step> --n-episodes N --output-dir <run>/<subdir>. The jobs of ONE run are chained
-# (--dependency=afterany: on that run's previous job, when it is still queued or running) because they share an output folder, which one evaluation locks at a time;
-# the jobs of different runs are independent. A job that is only waiting for the previous one holds no GPU.
+# any other: sbatch --time=... jobs/job_eval_sft.sh --run <run> --steps <step> --n-episodes N --output-dir <run>/<subdir>. Two ways to place the jobs of ONE run:
+#   with dependencies (the default, and the only way for rl): the jobs of a run are chained (--dependency=afterany: on that run's previous job, when it is still queued or
+#       running), because rl evaluations lock the whole output folder; a job that is only waiting for the previous one holds no GPU.
+#   --no-dependency (sft only): no job waits for another; every ready checkpoint is submitted at once and the jobs of a run run at the same time, each on its own GPU.
+#       This is safe because scripts/eval_sft.py locks per checkpoint (locks/<step>.lock) and writes what the jobs share (eval_protocol.json, the curve) under short locks;
+#       a checkpoint that is already being evaluated is never submitted twice (its job is alive), and a second process on it would be refused by its lock anyway.
+#       Cap the number of GPUs one run takes with --max-jobs-per-run.
+# The jobs of different runs are always independent.
 #   sft  a checkpoint is ready when <run>/checkpoints/<step>/meta.json exists (scripts/eval_sft.py's own rule); the initial state (step 0) is ready from the start
 #        (--no-initial leaves it out). The run is finished when its summary.json says "stopped": false.
 #   rl   a round r is ready when critics/round_<r>.msgpack exists, r <= resume/state.json "stage", and (PA-RL, r >= 1) vlas/round_<r>/meta.json exists
@@ -39,6 +45,8 @@
 #   --interval S         seconds between two looks (default 300)
 #   --pause S            seconds between two submissions (default 30)
 #   --max-jobs J         at most J jobs of the watcher queued or running at once, all runs together (default 5)
+#   --max-jobs-per-run P at most P jobs of the watcher queued or running at once for ONE run (default 0: no limit besides --max-jobs)
+#   --dependency         chain the jobs of a run (default)         --no-dependency   no chaining: the jobs of a run run in parallel (sft only)
 #   --max-tries T        submissions per checkpoint before it is left alone (default 3)
 #   --log FILE           default logs/watch_eval_<mode>.log
 #   --once               look once, submit, exit            --dry-run   print the sbatch commands, submit nothing
@@ -60,7 +68,7 @@ esac
 
 RUNS=(); GLOBS=(); STEPS=(); EVERY=0; FROM=""; UNTIL=""; NO_INITIAL=0
 N_EP=""; K=100; SUBDIR=""; EXTRA=""; SBATCH_ARGS=""; TIME="03:00:00"
-INTERVAL=300; PAUSE=30; MAX_TRIES=3; MAX_JOBS=5; LOG=""; ONCE=0; DRY=0; STOP_WHEN_DONE=1
+INTERVAL=300; PAUSE=30; MAX_TRIES=3; MAX_JOBS=5; MAX_PER_RUN=0; CHAIN=1; LOG=""; ONCE=0; DRY=0; STOP_WHEN_DONE=1
 
 take_values() { # $1 = name of an array; then the remaining arguments: appends the values up to the next option; sets TAKEN (how many)
     local -n arr="$1"; shift
@@ -87,6 +95,9 @@ while [ $# -gt 0 ]; do
         --pause)           PAUSE="${1:-}"; shift ;;
         --max-tries)       MAX_TRIES="${1:-}"; shift ;;
         --max-jobs)        MAX_JOBS="${1:-}"; shift ;;
+        --max-jobs-per-run) MAX_PER_RUN="${1:-}"; shift ;;
+        --dependency)      CHAIN=1 ;;
+        --no-dependency)   CHAIN=0 ;;
         --log)             LOG="${1:-}"; shift ;;
         --once)            ONCE=1 ;;
         --dry-run)         DRY=1 ;;
@@ -96,7 +107,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ ${#RUNS[@]} -gt 0 ] || [ ${#GLOBS[@]} -gt 0 ] || { echo "give the runs to follow: --run NAME... and/or --glob PATTERN..." >&2; exit 1; }
-for v in EVERY K INTERVAL PAUSE MAX_TRIES MAX_JOBS; do
+for v in EVERY K INTERVAL PAUSE MAX_TRIES MAX_JOBS MAX_PER_RUN; do
     [[ "${!v}" =~ ^[0-9]+$ ]] || { echo "$v must be a whole number (got '${!v}')" >&2; exit 1; }
 done
 for v in FROM UNTIL N_EP; do
@@ -104,6 +115,7 @@ for v in FROM UNTIL N_EP; do
 done
 for s in "${STEPS[@]:-}"; do [ -z "$s" ] || [[ "$s" =~ ^[0-9]+$ ]] || { echo "--steps/--rounds: whole numbers (got '$s')" >&2; exit 1; }; done
 { [ "$K" -ge 1 ] && [ "$INTERVAL" -ge 1 ] && [ "$MAX_TRIES" -ge 1 ] && [ "$MAX_JOBS" -ge 1 ]; } || { echo "--envs-per-server, --interval, --max-tries and --max-jobs must be at least 1" >&2; exit 1; }
+[ "$MODE" = sft ] || [ "$CHAIN" = 1 ] || { echo "--no-dependency is for sft: the evaluations of an rl run lock the whole output folder, so they have to wait for each other" >&2; exit 1; }
 
 if [ "$MODE" = sft ]; then
     KIND=sft; JOB=jobs/job_eval_sft.sh; UNIT=step; FLAG=--steps; SUBDIR="${SUBDIR:-eval}"; N_EP="${N_EP:-100}"
@@ -214,11 +226,14 @@ fi
 while read -r id jn; do case "$jn" in "watch_eval_${MODE}_"*) LEGACY_OF[${jn#"watch_eval_${MODE}_"}]=$id ;; esac; done < <(squeue -u "${USER:-$(id -un)}" -h -o '%i %j' 2>/dev/null)
 job_alive() { [ -n "$1" ] && [ -n "$(squeue -h -j "$1" -o %i 2>/dev/null)" ]; }      # queued or running
 count_alive() { local k c=0; for k in "${!JOB_OF[@]}"; do job_alive "${JOB_OF[$k]}" && c=$((c + 1)); done; echo "$c"; }
+count_alive_run() { local k c=0; for k in "${!JOB_OF[@]}"; do [[ "$k" == "$1 "* ]] && job_alive "${JOB_OF[$k]}" && c=$((c + 1)); done; echo "$c"; }     # keys are "<run> <step>"
 
 names="$(list_runs 2>/dev/null | grep -v '^WARNING' | xargs -r -n1 basename | tr '\n' ' ')"
 eps_txt="${N_EP:-each run eval_episodes}"
 dry_txt=""; [ "$DRY" = 1 ] && dry_txt=" | DRY RUN"
-log "watching ($MODE): ${names}| ${UNIT}s every ${EVERY} (0 = all) | ${eps_txt} episodes, K=$K | output <run>/$SUBDIR | one job per ${UNIT}, ${TIME} each | look every ${INTERVAL}s | max $MAX_JOBS jobs${dry_txt}"
+chain_txt="jobs of a run chained"; [ "$CHAIN" = 1 ] || chain_txt="NO dependency (the jobs of a run run in parallel)"
+per_txt=""; [ "$MAX_PER_RUN" -ge 1 ] && per_txt=", ${MAX_PER_RUN} per run"
+log "watching ($MODE): ${names}| ${UNIT}s every ${EVERY} (0 = all) | ${eps_txt} episodes, K=$K | output <run>/$SUBDIR | one job per ${UNIT}, ${TIME} each | ${chain_txt} | look every ${INTERVAL}s | max $MAX_JOBS jobs${per_txt}${dry_txt}"
 
 while :; do
     runs=()
@@ -249,6 +264,7 @@ while :; do
         all_done=0
         unset 'DONE_LOGGED[$name]'
         if job_alive "${LEGACY_OF[$name]:-}"; then continue; fi                      # a job of the first version is still on this run
+        run_alive=$(count_alive_run "$name")
         for x in $pending; do
             key="$name $x"
             if job_alive "${JOB_OF[$key]:-}"; then continue; fi                      # its job is queued or running
@@ -257,10 +273,11 @@ while :; do
                 continue
             fi
             if [ "$active" -ge "$MAX_JOBS" ]; then break; fi                          # the cap is for all runs: next look
+            if [ "$MAX_PER_RUN" -ge 1 ] && [ "$run_alive" -ge "$MAX_PER_RUN" ]; then break; fi     # the cap of this run: the next runs go on, this one at the next look
             cmd=(sbatch)
             [ -z "$TIME" ] || cmd+=("--time=$TIME")
             prev="${LAST_JOB[$name]:-}"; after=""
-            if job_alive "$prev"; then cmd+=("--dependency=afterany:$prev"); after=", after job $prev"; fi     # one evaluation at a time on the output folder of the run
+            if [ "$CHAIN" = 1 ] && job_alive "$prev"; then cmd+=("--dependency=afterany:$prev"); after=", after job $prev"; fi     # one evaluation at a time on the output folder of the run (rl: always; sft: unless --no-dependency, which locks per checkpoint)
             # shellcheck disable=SC2206
             [ -z "$SBATCH_ARGS" ] || cmd+=($SBATCH_ARGS)
             cmd+=("$JOB" --run "$run" "$FLAG" "$x" --envs-per-server "$K" --output-dir "$run/$SUBDIR")
@@ -274,7 +291,7 @@ while :; do
             if out="$("${cmd[@]}" 2>&1)"; then
                 id="$(grep -o 'Submitted batch job [0-9]*' <<<"$out" | grep -o '[0-9]*$')"
                 [ -n "$id" ] || { log "$name $UNIT $x: sbatch said '$(tail -1 <<<"$out")' (no job id read)"; continue; }
-                JOB_OF[$key]=$id; TRIES[$key]=$(( ${TRIES[$key]:-0} + 1 )); LAST_JOB[$name]=$id; active=$((active + 1))
+                JOB_OF[$key]=$id; TRIES[$key]=$(( ${TRIES[$key]:-0} + 1 )); LAST_JOB[$name]=$id; active=$((active + 1)); run_alive=$((run_alive + 1))
                 echo "$name $x $id" >> "$JOBFILE"
                 log "$name $UNIT $x: submitted job $id ($(basename "$JOB" .sh)${after})"
                 sleep "$PAUSE"

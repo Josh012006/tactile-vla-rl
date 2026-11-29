@@ -102,6 +102,87 @@ def test_one_evaluation_at_a_time_per_output_folder(tmp_path):
     ES.acquire_run_lock(tmp_path / "eval").close()                                  # released with the file
 
 
+def test_the_lock_is_per_checkpoint_so_other_checkpoints_of_the_folder_can_be_evaluated_at_the_same_time(tmp_path):
+    out = tmp_path / "eval"
+    first = ES.acquire_step_locks(out, ["0", "200"])
+    second = ES.acquire_step_locks(out, ["400", "600"])                              # other checkpoints, same folder: allowed
+    with pytest.raises(SystemExit, match=r"step\(s\) 200 of"):
+        ES.acquire_step_locks(out, ["200"])                                          # the same checkpoint: refused
+    with pytest.raises(SystemExit, match=r"step\(s\) 200, 600 of"):                   # every busy one is named, and a refused call keeps nothing
+        ES.acquire_step_locks(out, ["200", "800", "600"])
+    third = ES.acquire_step_locks(out, ["800"])                                      # 800 was not kept by the refused call
+    for h in first:
+        h.close()
+    again = ES.acquire_step_locks(out, ["200"])                                      # released with the files
+    for h in second + third + again:
+        h.close()
+
+
+def test_a_process_that_locks_the_whole_folder_and_the_per_checkpoint_ones_exclude_each_other(tmp_path):
+    out = tmp_path / "eval"
+    steps = ES.acquire_step_locks(out, ["200"])
+    with pytest.raises(SystemExit, match="another evaluation is running"):           # eval_rl, the probes, an older version of eval_sft
+        ES.acquire_run_lock(out)
+    for h in steps:
+        h.close()
+    whole = ES.acquire_run_lock(out)
+    with pytest.raises(SystemExit, match="holds the whole folder"):
+        ES.acquire_step_locks(out, ["200"])
+    whole.close()
+    for h in ES.acquire_step_locks(out, ["200"]):
+        h.close()
+
+
+def test_the_folder_lock_makes_the_protocol_and_the_curve_one_writer_at_a_time(tmp_path):
+    import threading
+    import time
+    out = tmp_path / "eval"
+    order = []
+
+    def writer(name, pause):
+        with ES.folder_lock(out, "protocol"):
+            order.append(f"{name} in")
+            time.sleep(pause)
+            order.append(f"{name} out")
+
+    threads = [threading.Thread(target=writer, args=(n, 0.15)) for n in "abc"]
+    for t in threads:
+        t.start()
+        time.sleep(0.02)
+    for t in threads:
+        t.join()
+    assert len(order) == 6 and all(order[i].split()[0] == order[i + 1].split()[0] for i in (0, 2, 4))        # a in, a out, b in, b out, ...
+    with ES.folder_lock(out, "protocol"):
+        with ES.folder_lock(out, "curve"):                                           # two names do not wait for each other
+            pass
+
+
+def test_two_attempts_on_one_folder_are_numbered_one_after_the_other(tmp_path, monkeypatch):
+    """Two jobs on the same folder (different checkpoints) both start by reading, checking and extending eval_protocol.json: under the folder lock, none is lost."""
+    import threading
+    out = tmp_path / "eval"
+    E.atomic_write_json(out / E.PROTOCOL_FILE, {"recipe": "x", "attempts": []})
+    taken = []
+
+    def start(label):
+        with ES.folder_lock(out, "protocol"):
+            saved = json.loads((out / E.PROTOCOL_FILE).read_text())
+            attempts = list(saved["attempts"])
+            attempts.append({"attempt": len(attempts) + 1, "labels": [label]})
+            import time
+            time.sleep(0.05)
+            E.atomic_write_json(out / E.PROTOCOL_FILE, {**saved, "attempts": attempts})
+            taken.append(len(attempts))
+
+    threads = [threading.Thread(target=start, args=(str(i),)) for i in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(taken) == [1, 2, 3, 4, 5]
+    assert [a["attempt"] for a in json.loads((out / E.PROTOCOL_FILE).read_text())["attempts"]] == [1, 2, 3, 4, 5]
+
+
 # -- the commands that need no GPU ---------------------------------------------------------------------------------------------------------------
 def test_dry_run_lists_the_checkpoints_and_what_is_done_and_writes_nothing(tmp_path, capsys):
     run = make_run(tmp_path)

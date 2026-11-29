@@ -33,9 +33,12 @@ the first seeds do not change, only the missing episodes are run. `--force` sets
 Parallel. `--workers N` (default 1: on one L40S two or three workers gave the same throughput as one, docs/eval/sft_eval.md section 6) evaluates N checkpoints at the same time: one thread per checkpoint, each with its own env server (a subprocess, own port and process group) and its own
 policy (they share the compiled model and the base weights, so N workers cost N env servers plus one model in GPU memory). SIGTERM / SIGINT stop it cleanly: the episodes in progress are dropped,
 every server is killed, the finished episodes are kept.
+SEVERAL PROCESSES (jobs) on the same output folder are fine when they evaluate DIFFERENT checkpoints: the lock is per checkpoint (locks/<step>.lock), not per folder, so
+`--steps 200` and `--steps 400` can run at the same time in two jobs, on two GPUs. The same checkpoint twice is refused. What the processes share is written under short locks
+(eval_protocol.json with its attempts, the curve); results/<step>.jsonl, the server logs and the videos are one file per checkpoint. Keep one kind of GPU for the folder.
 
 Output (--output-dir, default <run>/eval): eval_protocol.json (what the results were made with, and one entry per attempt), episode_seeds.json, results/<step>.jsonl and .json,
-logs/server_<step>.log, videos/<step>/ with --save-videos; curve.json / curve.png / curve.pdf in --curve-dir (default: the output folder).
+locks/ (the locks above), eval.lock (held shared by every evaluation, see acquire_step_locks), logs/server_<step>.log, videos/<step>/ with --save-videos; curve.json / curve.png / curve.pdf in --curve-dir (default: the output folder).
 """
 from __future__ import annotations
 
@@ -49,8 +52,9 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 import yaml
 
@@ -69,6 +73,7 @@ DEFAULT_TASK = "configs/task/peg_insert_forge.yaml"         # the task of every 
 XLA_DETERMINISTIC = "--xla_gpu_deterministic_ops=true"
 FORBIDDEN_ENV_SET = ("num_envs", "server_port")                     # num_envs: --envs-per-server
 NORM_STATS_FILE = "norm_stats.json"
+LOCKS_DIR = "locks"                                                  # <output-dir>/locks/<step>.lock, protocol.lock, curve.lock
 
 
 # -- the run and its checkpoints -------------------------------------------------------------------------------------------------------
@@ -226,6 +231,73 @@ def acquire_run_lock(output_dir: Path):
     return handle
 
 
+def acquire_step_locks(output_dir: Path, labels: List[str]) -> list:
+    """One evaluation at a time per CHECKPOINT of an output folder (two would append to the same results/<label>.jsonl), not per folder: several jobs may evaluate different
+    checkpoints of the same run at the same time. Returns the open files (keep them open until the process ends); a filesystem without locks only warns.
+      locks/<label>.lock   exclusive, one per checkpoint to evaluate; one that is held is refused with the list of the checkpoints that are busy;
+      eval.lock            SHARED: every evaluation of this kind holds it, so that a process that locks the whole folder (acquire_run_lock: eval_rl.py, the probes, an older
+                           version of this script) and one of these exclude each other instead of mixing their files."""
+    import fcntl
+    output_dir.mkdir(parents=True, exist_ok=True)
+    handles, busy, warned = [], [], False
+
+    def release() -> None:
+        for h in handles:
+            h.close()
+
+    whole = open(output_dir / "eval.lock", "w")
+    try:
+        fcntl.flock(whole, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        whole.close()
+        raise SystemExit(f"another evaluation holds the whole folder {output_dir} (eval.lock is held exclusively: an older version of this script, or eval_rl): wait for it, or use another --output-dir")
+    except OSError as e:
+        warned = True
+        print(f"WARNING: could not lock {output_dir / 'eval.lock'} ({e!r}): do not start two evaluations of the same checkpoint", flush=True)
+    handles.append(whole)
+    (output_dir / LOCKS_DIR).mkdir(parents=True, exist_ok=True)
+    for label in labels:
+        handle = open(output_dir / LOCKS_DIR / f"{label}.lock", "w")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            busy.append(label)
+            handle.close()
+            continue
+        except OSError as e:
+            if not warned:
+                warned = True
+                print(f"WARNING: could not lock {output_dir / LOCKS_DIR} ({e!r}): do not start two evaluations of the same checkpoint", flush=True)
+        handles.append(handle)
+    if busy:
+        release()
+        raise SystemExit(f"another evaluation is running on step(s) {', '.join(busy)} of {output_dir} (locks/<step>.lock is held): wait for it, or evaluate other --steps")
+    return handles
+
+
+@contextmanager
+def folder_lock(output_dir: Path, name: str) -> Iterator[None]:
+    """A short critical section shared by every evaluation of an output folder (locks/<name>.lock, WAITING for the others): what they all write together, i.e. eval_protocol.json
+    (read, check, add an attempt, write back) and the curve (read the results, draw, write). A filesystem without locks only runs without."""
+    import fcntl
+    (Path(output_dir) / LOCKS_DIR).mkdir(parents=True, exist_ok=True)
+    handle = open(Path(output_dir) / LOCKS_DIR / f"{name}.lock", "w")
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except OSError:
+            pass
+        yield
+    finally:
+        handle.close()
+
+
+def write_curve_locked(results_dir: Path, curve_dir: Path, output_dir: Path, title: Optional[str], name: str) -> list:
+    """write_curve under the folder's curve lock: the results are read INSIDE it, so the last curve written has every result that was complete before it."""
+    with folder_lock(output_dir, "curve"):
+        return write_curve(results_dir, curve_dir, title, name=name)
+
+
 def set_aside(path: Path) -> Optional[Path]:
     """Rename `path` to <name>.prev<k> (the first k that is free): nothing is ever overwritten or deleted. None when `path` does not exist."""
     if not path.exists():
@@ -291,7 +363,7 @@ def main(argv=None) -> int:
     title = args.title
 
     if args.plot_only:
-        entries = write_curve(results_dir, curve_dir, title, name=run_dir.name)
+        entries = write_curve_locked(results_dir, curve_dir, output_dir, title, run_dir.name)
         if not entries:
             raise SystemExit(f"no complete result in {results_dir}")
         print_table(results_dir)
@@ -334,20 +406,28 @@ def main(argv=None) -> int:
     if args.dry_run:
         return 0
 
-    lock = acquire_run_lock(output_dir)                                      # noqa: F841  (held until the process ends)
+    locks = acquire_step_locks(output_dir, [j.label for j in jobs])          # noqa: F841  (held until the process ends)
     if args.force:
         for j in jobs:
             for name in (f"{j.label}.jsonl", f"{j.label}.json"):
                 moved = set_aside(results_dir / name)
                 if moved:
                     print(f"--force: {name} set aside as {moved.name}")
-    attempts = list((saved or {}).get("attempts", []))
-    attempt = len(attempts) + 1
     os.environ["XLA_FLAGS"] = with_deterministic_xla(os.environ.get("XLA_FLAGS", ""))                # before JAX is imported (load_model below)
     gpu = gpu_name()
-    attempts.append({"attempt": attempt, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "host": socket.gethostname(), "gpu": gpu, "xla_flags": os.environ["XLA_FLAGS"],
-                     "git": git_commit(), "slurm_job": os.environ.get("SLURM_JOB_ID"), "labels": [j.label for j in jobs], "workers": args.workers, "n_episodes": len(seeds)})
-    E.atomic_write_json(protocol_path, {**protocol, "attempts": attempts})
+    with folder_lock(output_dir, "protocol"):                                # the other jobs of this folder read and write the same two files: one at a time, and read again here
+        saved = json.loads(protocol_path.read_text()) if protocol_path.exists() else None
+        try:
+            if saved is not None:
+                E.check_protocol(saved, protocol)
+            E.load_or_create_seeds(output_dir, args.seed, args.n_episodes)
+        except ValueError as e:
+            raise SystemExit(str(e))
+        attempts = list((saved or {}).get("attempts", []))
+        attempt = len(attempts) + 1
+        attempts.append({"attempt": attempt, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "host": socket.gethostname(), "gpu": gpu, "xla_flags": os.environ["XLA_FLAGS"],
+                         "git": git_commit(), "slurm_job": os.environ.get("SLURM_JOB_ID"), "labels": [j.label for j in jobs], "workers": args.workers, "n_episodes": len(seeds)})
+        E.atomic_write_json(protocol_path, {**protocol, "attempts": attempts})
     previous_gpus = sorted({a["gpu"] for a in attempts[:-1]} - {gpu})
     if previous_gpus:
         print(f"WARNING: earlier attempts of this folder ran on {previous_gpus}, this one on {gpu}: the bits of the physics may differ between GPU models (N4); keep one curve on one kind of GPU")
@@ -381,7 +461,7 @@ def main(argv=None) -> int:
 
     def on_complete(job: Job, summary: dict) -> None:
         try:
-            write_curve(results_dir, curve_dir, title, name=run_dir.name)
+            write_curve_locked(results_dir, curve_dir, output_dir, title, run_dir.name)
         except Exception as e:  # noqa: BLE001  a plotting problem must not stop the evaluation
             print(f"[{job.label}] the curve could not be drawn: {e!r} (python -m scripts.eval_sft --run ... --plot-only redoes it)", flush=True)
 
@@ -396,7 +476,7 @@ def main(argv=None) -> int:
                   master_seed=args.seed, envs_per_server=args.envs_per_server, video_episodes=args.video_episodes)
     result = sweep.run()
     try:
-        write_curve(results_dir, curve_dir, title, name=run_dir.name)
+        write_curve_locked(results_dir, curve_dir, output_dir, title, run_dir.name)
     except Exception as e:  # noqa: BLE001
         print(f"the curve could not be drawn: {e!r}", flush=True)
     print_table(results_dir)

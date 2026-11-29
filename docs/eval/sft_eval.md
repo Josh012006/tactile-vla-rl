@@ -122,7 +122,7 @@ The same command again reads these files:
   are what an evaluation that was never cut would give (up to N1 above, which `single_attempt` records);
 - a checkpoint whose `.json` exists and whose episodes are all there is not run again (no server is started for it); `--n-episodes` can grow, and only the new episodes are run;
 - a log from another evaluation (an episode whose seed is not the one of the list) and a damaged whole line are errors, not silently dropped; an episode that appears twice keeps its first record, with a warning;
-- one evaluation at a time per output folder (`eval.lock`, `flock`): two would append to the same files.
+- one evaluation at a time **per checkpoint** of an output folder (`locks/<step>.lock`, `flock`): two would append to the same `results/<step>.jsonl`. Jobs that evaluate **different** checkpoints of the same folder may run at the same time (`--steps 200` in one job, `--steps 400` in another); what they share (`eval_protocol.json` with its attempts, the curve) is written under short blocking locks (`locks/protocol.lock`, `locks/curve.lock`), and every evaluation holds `eval.lock` shared, so a process that takes the whole folder (`eval_rl.py`, the probes, an older version of the script) and these exclude each other.
 
 **What may not change between two runs on a folder** (`eval_protocol.json`): `--seed`, `--replan`, the episode length, the number of environments per server (K), the model YAML as the run saved it, the sha256 of its
 normalisation statistics, the task YAML with its `--env-set` overrides, and the recipe name (`batched-v1`). A change is refused with the list of what differs. The number of episodes, the checkpoints, `--workers`, the videos and the title may change.
@@ -147,8 +147,8 @@ normalisation statistics, the task YAML with its `--env-set` overrides, and the 
   to run the same command again.
 - **Choosing `--workers`: 1.** Measured on an L40S (section 6): two or three workers saturate the card (92-97 % utilisation) and give **the same throughput as one** (42 episodes per hour for pi0.5, 34 for pi0-FAST),
   while one worker already uses 17 GB. The likely reason (not checked) is that processes sharing one GPU without MPS take turns instead of overlapping; whatever the reason, more workers cost memory and nothing else. The default is 1, and `--workers` stays for a card
-  or a setting where it pays off (the probe measures it). To go faster, use **several GPUs**, i.e. one job per run (or, if needed, one job per group of checkpoints: a worker pool that spans jobs needs a lock per
-  checkpoint instead of one per folder, which is not written).
+  or a setting where it pays off (the probe measures it). To go faster, use **several GPUs**, i.e. one job per run, or one job per checkpoint (or per group of checkpoints) of the same run: the lock is per checkpoint, so jobs on
+  different checkpoints of one folder do not wait for each other (`scripts/watch_eval.sh sft ... --no-dependency --max-jobs-per-run P` submits them that way as the checkpoints appear; by default it chains the jobs of a run). Keep one kind of GPU for the folder.
 
 ## 6. The probe
 
