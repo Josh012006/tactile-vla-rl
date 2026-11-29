@@ -8,12 +8,13 @@ Client, runs in .venv, AFTER the env server is up with the task to test (ONE env
 
 What it does: from the held orientation of the reset it turns the target by `--rate-deg` per step (the client's `--yaw-rate-deg`, 3 degrees) up to `--total-deg`, then
 turns back to 0, the hand's position target unchanged. Each step is the client's: the IK target of the server's `ik_joint_target`, the action = measured joints +
-clip(IK target - measured, +-max_joint_step), gripper closed (the same arithmetic as src/envs/backend.py `_teleop_step`). Printed every few steps and written to
+limited_joint_step(IK target - measured, max_joint_step), gripper closed (the same arithmetic as src/envs/backend.py `_teleop_step`: `--clip scale`, the client's; `--clip joint` is the
+per-joint clip it had before, to compare). `--hold-position` also asks the IK for the fingertip's position at the reset (the client asks for "where it is now", which never brings it back). Printed every few steps and written to
 <out>/yaw_check.json, with yaw_check.mp4 (the frames of the videos, banner = the numbers):
 
     yaw measured   the rotation of the fingertip about the vertical since the reset (degrees, counter-clockwise seen from above): it must follow the command, with the SAME sign
     tilt           how far the hand's axis left its direction (degrees): ~0, the rotation must stay about the vertical
-    hand drift     how far the fingertip moved (mm): ~0 (the position target is unchanged)
+    hand drift     how far the fingertip moved (mm): ~0 (the position target is unchanged); "peak" = the largest over the run
     object drift   how far the held object (peg - socket offset, xy) moved (mm): 0 if the object turns about its own axis, ~ (distance of its axis to the fingertip) x angle if it turns about the fingertip
     JOINT CLIP     steps where a joint target was held back by max_joint_step (0.05 rad): the wrist joint turns by about the yaw angle, so 3 degrees (0.052 rad) per step is at the limit
     held           the taxels (robot with taxels) still show contact on both fingers at the end, and the object offset did not jump: the object was not lost
@@ -28,6 +29,7 @@ from pathlib import Path
 import numpy as np
 
 from scripts.demos.single_env import SingleEnv
+from src.envs.backend import CLIP_MODES, limited_joint_step
 from src.eval.video_panels import add_banner, compose_frame, panel_kwargs, tactile_stats
 
 
@@ -83,6 +85,8 @@ def main(argv=None):
     p.add_argument("--settle-steps", type=int, default=5, help="Steps with the target held at the end of each way, before it is measured.")
     p.add_argument("--max-joint-step", type=float, default=0.05, help="The client's safety clip on a joint target (rad per step).")
     p.add_argument("--cmd-gain", type=float, default=1.0)
+    p.add_argument("--clip", choices=CLIP_MODES, default="scale", help="How a move above --max-joint-step is limited: scale = the whole move (the client's), joint = each joint alone (the previous one).")
+    p.add_argument("--hold-position", action="store_true", help="Ask the IK for the fingertip's position at the reset instead of its current one (to tell a drift of the clip from a drift of the IK).")
     p.add_argument("--fps", type=int, default=8)
     args = p.parse_args(argv)
 
@@ -107,12 +111,16 @@ def main(argv=None):
 
     for i, (yaw_cmd, settle) in enumerate(steps, start=1):
         target = quat_mul(yaw_quat(np.deg2rad(yaw_cmd)), quat0)
-        ik = debug("ik_joint_target", delta_pos=np.zeros((1, 3), np.float32), target_quat=target.astype(np.float32).reshape(1, 4))
+        delta = np.zeros((1, 3), np.float32)
+        if args.hold_position:
+            delta = (pos0.reshape(-1)[:3] - np.asarray(debug("fingertip_pose")["pos"], dtype=np.float64).reshape(-1)[:3]).astype(np.float32).reshape(1, 3)
+        ik = debug("ik_joint_target", delta_pos=delta, target_quat=target.astype(np.float32).reshape(1, 4))
         q_now, q_ik = np.asarray(ik["q_now"], dtype=np.float64).reshape(-1), np.asarray(ik["q_target"], dtype=np.float64).reshape(-1)
         dq = args.cmd_gain * (q_ik - q_now)
-        clipped = bool(np.abs(dq).max() > args.max_joint_step)
+        move, was_clipped = limited_joint_step(dq.reshape(1, -1), args.max_joint_step, args.clip)
+        clipped = bool(was_clipped[0])
         clips += int(clipped)
-        env.step(np.concatenate([q_now + np.clip(dq, -args.max_joint_step, args.max_joint_step), [1.0]]).astype(np.float32))
+        env.step(np.concatenate([q_now + move[0], [1.0]]).astype(np.float32))
         obs = env.observation()
         pose = debug("fingertip_pose")
         yaw, tilt = rotation_since(quat0, pose["quat"])
@@ -142,7 +150,9 @@ def main(argv=None):
     at_top = [r for r in rows if r["settle"] and abs(r["yaw_cmd"]) > 0]
     at_end = rows[-1]
     top_row = at_top[-1] if at_top else rows[-1]
-    summary = {"task": task, "seed": args.seed, "rate_deg": args.rate_deg, "total_deg": args.total_deg, "steps": rows, "clipped_steps": clips,
+    summary = {"task": task, "seed": args.seed, "rate_deg": args.rate_deg, "total_deg": args.total_deg, "clip": args.clip, "hold_position": args.hold_position, "steps": rows, "clipped_steps": clips,
+               "peak": {"hand_mm": max(r["hand_mm"] for r in rows), "object_mm": max(r["object_mm"] for r in rows), "tilt": max(r["tilt"] for r in rows),
+                        "yaw": max((r["yaw"] for r in rows), key=abs)},
                "top": {k: top_row[k] for k in ("yaw_cmd", "yaw", "tilt", "hand_mm", "object_mm")}, "end": {k: at_end[k] for k in ("yaw", "tilt", "hand_mm", "object_mm")}}
     (out / "yaw_check.json").write_text(json.dumps(summary, indent=2))
     print(f"\nwritten to {out}/: yaw_check.mp4 yaw_start.png yaw_top.png yaw_end.png yaw_check.json")
@@ -152,6 +162,8 @@ def main(argv=None):
           else "CHECK: it does not follow (sign, joint limit, or the clip: see JOINT CLIP steps)"))
     print(f"tilt {t['tilt']:.1f} deg ({'vertical axis kept' if t['tilt'] < 3.0 else 'CHECK: the hand tilted'}), hand drift {t['hand_mm']:.1f} mm, "
           f"object drift {t['object_mm']:.1f} mm ({t['object_mm'] / max(abs(t['yaw']), 1e-6):.2f} mm per degree: ~0 = turns about its own axis, larger = about the fingertip)")
+    print(f"peaks over the run: hand drift {summary['peak']['hand_mm']:.1f} mm, object drift {summary['peak']['object_mm']:.1f} mm, tilt {summary['peak']['tilt']:.1f} deg, yaw {summary['peak']['yaw']:+.1f} deg "
+          f"(clip {args.clip}{', position held' if args.hold_position else ''}, rate {args.rate_deg:g} deg per step)")
     print(f"back at 0: yaw {summary['end']['yaw']:+.1f} deg, object drift {summary['end']['object_mm']:.1f} mm   joint clips: {clips} of {len(rows)} steps"
           + ("   (lower --rate-deg or raise --max-joint-step if the clip is what stops the hand)" if clips else ""))
     if at_end["tactile_max_n"] is not None:

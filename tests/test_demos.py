@@ -161,6 +161,38 @@ def test_teleop_step_is_one_ik_step_then_one_physics_step():
     assert out["all_done"] and out["truncated"].tolist() == [False] and sim.reset_calls == [0]
 
 
+def test_a_move_above_the_joint_step_is_scaled_as_a_whole_and_not_clipped_joint_by_joint():
+    from src.envs.backend import limited_joint_step
+    dq = np.array([[0.5, 0.05, -0.02, 0, 0, 0, 0.0], [0.01, 0.02, 0, 0, 0, 0, 0.03]])
+    move, clipped = limited_joint_step(dq, 0.05)
+    assert clipped.tolist() == [True, False]
+    assert move[0] == pytest.approx(dq[0] * 0.1)                          # the direction of the IK is kept: the largest joint is at the step, the others in the same proportion
+    assert move[1] == pytest.approx(dq[1])                                # under the step: untouched
+    joint, clipped_joint = limited_joint_step(dq, 0.05, "joint")
+    assert joint[0] == pytest.approx([0.05, 0.05, -0.02, 0, 0, 0, 0]) and clipped_joint.tolist() == [True, False]    # the compensation of the others is applied in full: the old arithmetic
+    assert np.abs(move).max() <= 0.05 + 1e-12 and np.abs(joint).max() <= 0.05 + 1e-12
+    with pytest.raises(ValueError, match="clip mode"):
+        limited_joint_step(dq, 0.05, "other")
+
+
+def test_the_teleop_step_scales_the_whole_move_and_can_clip_by_joint_when_asked():
+    mgr, sim = make_manager(num_envs=1, max_steps=10, hold=5, auto_reset=True)
+
+    def ik(request):
+        q_now = sim.q0[:, None] * np.ones((1, 7), np.float32)
+        return {"q_now": q_now, "q_target": q_now + np.array([[0.5, 0.05, 0, 0, 0, 0, 0]], np.float32)}      # a wrist-like move: one joint far, one compensating
+
+    backend = ManagerBackend(mgr, sim.obs_spec(), robot={"name": "fake"}, debug_fn=ik)
+    backend.reset({"seed": 0})
+    request = {"kind": "teleop_step", "delta_pos": np.zeros((1, 3), np.float32), "target_quat": np.zeros((1, 4), np.float32), "cmd_gain": 1.0, "max_joint_step": 0.05}
+    q = sim.q0[0]
+    out = backend.debug(request)
+    assert out["action"][0, 0] - q == pytest.approx(0.05, abs=1e-6) and out["action"][0, 1] - q == pytest.approx(0.005, abs=1e-6)     # 1 : 0.1 as the IK asked
+    q = sim.q0[0]                                                                                            # the fake arm moved with the first action
+    out = backend.debug({**request, "clip": "joint"})
+    assert out["action"][0, 1] - q == pytest.approx(0.05, abs=1e-6)                                          # clipped alone: the compensation is whole
+
+
 def _npz(**missing):
     arrays = {k: np.zeros((3, 2)) for k in ("exterior_image", "wrist_image", "joint_position", "gripper_position", "ft_force",
                                            "peg_socket_offset", "actions")}

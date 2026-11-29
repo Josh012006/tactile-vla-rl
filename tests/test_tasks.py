@@ -337,3 +337,18 @@ def test_the_yaw_check_follows_the_command_and_reports_the_object_drift(tmp_path
     assert summary["top"]["object_mm"] > 1.0                                                                   # the object 20 mm off axis moves when the hand turns
     assert summary["clipped_steps"] > 0                                                                       # 3 degrees = 0.0524 rad is above the 0.05 rad clip of a joint target: the check says so
     assert (tmp_path / "yaw_check.mp4").is_file() and (tmp_path / "yaw_top.png").is_file()
+
+
+def test_the_yaw_check_takes_the_clip_mode_and_the_held_position_and_reports_the_peaks(tmp_path, monkeypatch, capsys):
+    from scripts.demos import yaw_check as Y
+    monkeypatch.setattr(Y, "SingleEnv", FakeYawEnv)
+    pytest.importorskip("imageio")
+    for clip, hold in (("joint", False), ("scale", True)):
+        out_dir = tmp_path / f"{clip}_{hold}"
+        assert Y.main(["--out", str(out_dir), "--rate-deg", "3", "--total-deg", "15", "--settle-steps", "2", "--clip", clip] + (["--hold-position"] if hold else [])) == 0
+        summary = json.loads((out_dir / "yaw_check.json").read_text())
+        assert summary["clip"] == clip and summary["hold_position"] is hold
+        assert summary["peak"]["object_mm"] >= summary["top"]["object_mm"] > 1.0 and summary["peak"]["yaw"] == pytest.approx(15.0, abs=0.5)
+        assert f"clip {clip}" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        Y.main(["--out", str(tmp_path / "x"), "--clip", "other"])

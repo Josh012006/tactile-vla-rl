@@ -16,6 +16,24 @@ from .demo_store import save_teleop_demo
 from .episode_manager import VectorEnvManager
 
 
+CLIP_MODES = ("scale", "joint")
+
+
+def limited_joint_step(dq: np.ndarray, max_step: float, mode: str = "scale") -> tuple[np.ndarray, np.ndarray]:
+    """The joint move of one teleoperation step, (N, 7) rad, and (N,) bool `clipped` (a joint wanted more than max_step).
+    "scale" (default): the WHOLE move is scaled by one factor per environment so that its largest joint is max_step: the arm keeps the direction the IK asked for, so the fingertip stays where the
+    IK put it (a wrist turn of 30 degrees asked in one go becomes a slower turn, not a turn with the other joints' compensation applied in full).
+    "joint": each joint is clipped alone (the arithmetic of the first teleoperation checks and of collect_waypoint_demos.py): a joint held back no longer moves with the others, and the fingertip drifts."""
+    if mode not in CLIP_MODES:
+        raise ValueError(f"clip mode {mode!r}: one of {CLIP_MODES}")
+    dq = np.asarray(dq, dtype=np.float64)
+    biggest = np.abs(dq).max(axis=1)
+    clipped = biggest > max_step
+    if mode == "joint":
+        return np.clip(dq, -max_step, max_step), clipped
+    return dq * (1.0 / np.maximum(1.0, biggest / max_step))[:, None], clipped
+
+
 class ManagerBackend:
     def __init__(self, manager: VectorEnvManager, obs_spec: P.ObsSpec, prompt: str = "", control_hz: float = 15.0,
                  robot: Optional[dict] = None, debug_fn: Optional[Callable[[dict], Any]] = None,
@@ -80,10 +98,11 @@ class ManagerBackend:
         """IK + step in one message, for the operator of scripts/demos/teleop_client.py (the tunnel costs ~0.3 s per round trip).
 
         request: delta_pos (N, 3) m in the env frame (or (3,): the same for every environment), target_quat (N, 4) or (4,), cmd_gain,
-        max_joint_step. The peg is rigidly held, so moving the fingertip by delta_pos moves the peg by it. The simulator's op
+        max_joint_step, clip ("scale" by default, or "joint": limited_joint_step). The peg is rigidly held, so moving the fingertip by delta_pos moves the peg by it. The simulator's op
         `ik_joint_target` gives the 7 absolute joint targets of FORGE's damped-least-squares IK; the action is
-            measured angles + clip(cmd_gain * (IK target - measured angles), +-max_joint_step),   gripper 1.0 (closed)
-        exactly like scripts/demos/collect_waypoint_demos.py builds it (the action is the label of the observation BEFORE this call).
+            measured angles + limited_joint_step(cmd_gain * (IK target - measured angles), max_joint_step),   gripper 1.0 (closed)
+        like scripts/demos/collect_waypoint_demos.py builds it, except that the whole move is scaled down instead of each joint being clipped alone (see limited_joint_step: the wrist turn
+        of the Q / E keys made the fingertip drift by 15 to 28 mm with the per-joint clip). The action is the label of the observation BEFORE this call.
         Never auto-resets: when the episode ends the operator saves it, then calls `reset`. Returns the usual step response plus
         `action` (N, 8) and `clipped` (N,) bool (max_joint_step was hit)."""
         if self.debug_fn is None:
@@ -92,8 +111,8 @@ class ManagerBackend:
         q_now, q_ik = np.asarray(ik["q_now"], dtype=np.float64), np.asarray(ik["q_target"], dtype=np.float64)
         dq = float(request.get("cmd_gain", 1.0)) * (q_ik - q_now)
         max_step = float(request.get("max_joint_step", 0.05))
-        clipped = np.abs(dq).max(axis=1) > max_step
-        action = np.concatenate([q_now + np.clip(dq, -max_step, max_step), np.ones((len(q_now), 1))], axis=1).astype(np.float32)
+        move, clipped = limited_joint_step(dq, max_step, str(request.get("clip", "scale")))
+        action = np.concatenate([q_now + move, np.ones((len(q_now), 1))], axis=1).astype(np.float32)
         if not np.isfinite(action).all():
             raise RuntimeError(f"non-finite teleop action: {action}")
         return {**self.step({"actions": action, "auto_reset": False}), "action": action, "clipped": clipped}
