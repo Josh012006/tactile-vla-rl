@@ -236,6 +236,41 @@ def test_an_episode_that_does_not_end_is_an_error_and_bad_environments_are_refus
                 E.run_batch(env, FakePolicy(), bad, master_seed=5, batch=0, replan=4, max_steps=20, on_episode=lambda r: None)
 
 
+def test_a_batch_writes_the_step_by_step_record_of_every_episode_before_reporting_it(servers, tmp_path):  # noqa: F811
+    seen = []
+
+    def on_episode(r):
+        seen.append((r["trajectory"], (tmp_path / "traj" / r["trajectory"]).exists()))               # the file is there when the record is reported
+
+    with VectorEnvClient([servers(num_envs=4, max_steps=20).endpoint]) as env:
+        E.run_batch(env, FakePolicy(), {e: (e, 100 + e) for e in range(4)}, master_seed=5, batch=0, replan=4, max_steps=20, on_episode=on_episode, trajectory_dir=tmp_path / "traj")
+    assert sorted(n for n, _ in seen) == [E.trajectory_name(e) for e in range(4)] and all(ok for _, ok in seen)
+    assert E.trajectory_name(7) == "ep_0007.npz" and E.trajectory_name(12345) == "ep_12345.npz"
+    assert sorted(p.name for p in (tmp_path / "traj").iterdir()) == [E.trajectory_name(e) for e in range(4)]      # no temporary file is left
+    recs, _ = play(servers(num_envs=4, max_steps=20), trajectory_dir=tmp_path / "again")
+    for r in recs:
+        z = np.load(tmp_path / "again" / r["trajectory"])
+        assert (int(z["episode"]), int(z["seed"]), int(z["batch"]), int(z["env"]), bool(z["success"]), int(z["steps"])) == (r["episode"], r["seed"], 0, r["env"], r["success"], r["steps"])
+        assert z["actions"].shape == (r["steps"], 8) and z["joint_position"].shape == (r["steps"] + 1, 7) and z["plan_index"].shape == (r["steps"],)
+        assert "tactile" not in z.files and "gripper_effort" not in z.files                                  # this simulator does not send them
+
+
+def test_without_a_trajectory_folder_nothing_is_written_and_the_records_are_what_they_were(servers, tmp_path):  # noqa: F811
+    recs, _ = play(servers(num_envs=4, max_steps=20))
+    assert all(r["trajectory"] is None for r in recs) and not list(tmp_path.glob("**/*.npz"))
+    with_traj, _ = play(servers(num_envs=4, max_steps=20), trajectory_dir=tmp_path / "t")
+    timing = ("trajectory", "wall_s", "plan_ms_median")
+    strip = lambda rs: {r["env"]: {k: v for k, v in r.items() if k not in timing} for r in rs}      # noqa: E731
+    assert strip(recs) == strip(with_traj)                                                          # same episodes, same fingerprints: recording is not part of the protocol
+
+
+def test_an_episode_played_again_replaces_its_file_and_leaves_no_temporary_one(tmp_path):
+    path = tmp_path / "t" / "ep_0000.npz"
+    E.write_trajectory(path, {"actions": np.zeros((3, 8), np.float32)}, {"episode": 0})
+    E.write_trajectory(path, {"actions": np.ones((5, 8), np.float32)}, {"episode": 0})
+    assert np.load(path)["actions"].shape == (5, 8) and [p.name for p in path.parent.iterdir()] == ["ep_0000.npz"]
+
+
 def test_the_trajectory_hash_reads_its_own_environment():
     obs = {P.JOINT_POSITION: np.arange(14, dtype=np.float32).reshape(2, 7), P.GRIPPER_POSITION: np.zeros((2, 1), np.float32)}
     a, b = E.TrajectoryHash(0), E.TrajectoryHash(1)

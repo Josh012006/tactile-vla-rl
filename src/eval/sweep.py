@@ -214,13 +214,15 @@ class Sweep:
                  policy_factory: Callable[[], object], prepare: Callable[[object, Job], None], server_factory: Callable[[str], ServerProcess],
                  attempt: int, gpu: str, stop: Optional[threading.Event] = None, on_complete: Optional[Callable[[Job, dict], None]] = None,
                  video_dir: Optional[Path] = None, fps: int = 15, ready_timeout_s: float = 1800.0, connect_timeout_s: float = 120.0, grace_s: float = 90.0,
-                 say: Callable[[str], None] = print, master_seed: int = E.DEFAULT_SEED, envs_per_server: int = 1, video_episodes: int = 5):
+                 say: Callable[[str], None] = print, master_seed: int = E.DEFAULT_SEED, envs_per_server: int = 1, video_episodes: int = 5,
+                 trajectory_dir: Optional[Path] = None):
         self.output_dir, self.jobs, self.seeds = Path(output_dir), list(jobs), list(seeds)
         self.replan, self.max_steps, self.workers = int(replan), int(max_steps), max(1, int(workers))
         self.policy_factory, self.prepare, self.server_factory = policy_factory, prepare, server_factory
         self.attempt, self.gpu = int(attempt), gpu
         self.stop = stop if stop is not None else threading.Event()
         self.on_complete, self.video_dir, self.fps = on_complete, (Path(video_dir) if video_dir else None), fps
+        self.trajectory_dir = Path(trajectory_dir) if trajectory_dir else None          # parent of <label>/ep_<episode>.npz (E.write_trajectory); None: not recorded
         self.ready_timeout_s, self.connect_timeout_s, self.grace_s = ready_timeout_s, connect_timeout_s, grace_s
         self.say = say
         self.master_seed, self.envs_per_server, self.video_episodes = int(master_seed), max(1, int(envs_per_server)), max(0, int(video_episodes))
@@ -298,7 +300,8 @@ class Sweep:
                 self.say(f"[{job.label}] batch {b}: {len(episodes)} episodes in {k} environments")
                 try:
                     info = E.run_batch(env, policy, {i % k: (i, self.seeds[i]) for i in episodes}, master_seed=self.master_seed, batch=b, replan=self.replan,
-                                       max_steps=self.max_steps, on_episode=on_episode, stop=self.stop, videos=films, fps=self.fps)
+                                       max_steps=self.max_steps, on_episode=on_episode, stop=self.stop, videos=films, fps=self.fps,
+                                       trajectory_dir=self.trajectory_dir / job.label if self.trajectory_dir else None)
                 except E.EvalAborted:
                     break
                 dec = info.get("decode")

@@ -35,10 +35,17 @@ policy (they share the compiled model and the base weights, so N workers cost N 
 every server is killed, the finished episodes are kept.
 SEVERAL PROCESSES (jobs) on the same output folder are fine when they evaluate DIFFERENT checkpoints: the lock is per checkpoint (locks/<step>.lock), not per folder, so
 `--steps 200` and `--steps 400` can run at the same time in two jobs, on two GPUs. The same checkpoint twice is refused. What the processes share is written under short locks
-(eval_protocol.json with its attempts, the curve); results/<step>.jsonl, the server logs and the videos are one file per checkpoint. Keep one kind of GPU for the folder.
+(eval_protocol.json with its attempts, the curve); results/<step>.jsonl, the server logs, the videos and the trajectories are one file (folder) per checkpoint. Keep one kind of GPU for the folder.
+
+Trajectories. `--save-trajectories` writes, for every episode, the step-by-step readings and actions to <output-dir>/trajectories/<step>/ep_<episode>.npz, before the episode's line of
+results/<step>.jsonl (which names the file in `trajectory`): joint_position (T+1, 7), gripper_position (T+1, 1), peg_socket_offset (T+1, 3), ft_force (T+1, 3), and, when the server sends them,
+gripper_effort (T+1,) and tactile (T+1, 2, 7, 4); actions (T, 8), plan_index (T,) (the chunk each action came from); episode, seed, batch, env, success, steps. Row t of a reading is the one the
+policy saw BEFORE action t, the last row is the state after the last action: rows 0..T-1 line up with `actions` the way the demonstration files do (docs/demos.md), under the same names. No
+image. It changes no episode and no result (not part of the protocol): the same folder can be evaluated with and without it, but an episode played without it has no file.
 
 Output (--output-dir, default <run>/eval): eval_protocol.json (what the results were made with, and one entry per attempt), episode_seeds.json, results/<step>.jsonl and .json,
-locks/ (the locks above), eval.lock (held shared by every evaluation, see acquire_step_locks), logs/server_<step>.log, videos/<step>/ with --save-videos; curve.json / curve.png / curve.pdf in --curve-dir (default: the output folder).
+locks/ (the locks above), eval.lock (held shared by every evaluation, see acquire_step_locks), logs/server_<step>.log, videos/<step>/ with --save-videos, trajectories/<step>/ with
+--save-trajectories; curve.json / curve.png / curve.pdf in --curve-dir (default: the output folder).
 """
 from __future__ import annotations
 
@@ -347,6 +354,7 @@ def main(argv=None) -> int:
     ap.add_argument("--save-videos", action="store_true", help="videos of the first --video-episodes episodes of each checkpoint in <output-dir>/videos/<step>/")
     ap.add_argument("--video-episodes", type=int, default=5, help="how many episodes of a checkpoint are filmed with --save-videos (default 5)")
     ap.add_argument("--video-dir", metavar="DIR", help="parent folder of the videos (implies --save-videos)")
+    ap.add_argument("--save-trajectories", action="store_true", help="the step-by-step readings and actions of every episode in <output-dir>/trajectories/<step>/ep_<episode>.npz (no image; see the module's docstring)")
     ap.add_argument("--title", help="title of the plot (small font, wrapped); default: 'Eval success rate vs. checkpoint — <run name>'")
     ap.add_argument("--plot-only", action="store_true", help="only rebuild curve.json / .png / .pdf from the results on disk")
     ap.add_argument("--force", action="store_true", help="set aside the results of the selected checkpoints (.prev1, ...) and evaluate them from scratch")
@@ -413,6 +421,9 @@ def main(argv=None) -> int:
                 moved = set_aside(results_dir / name)
                 if moved:
                     print(f"--force: {name} set aside as {moved.name}")
+            moved = set_aside(output_dir / E.TRAJECTORY_DIR / j.label)
+            if moved:
+                print(f"--force: {E.TRAJECTORY_DIR}/{j.label} set aside as {moved.name}")
     os.environ["XLA_FLAGS"] = with_deterministic_xla(os.environ.get("XLA_FLAGS", ""))                # before JAX is imported (load_model below)
     gpu = gpu_name()
     with folder_lock(output_dir, "protocol"):                                # the other jobs of this folder read and write the same two files: one at a time, and read again here
@@ -473,7 +484,8 @@ def main(argv=None) -> int:
                   policy_factory=lambda: base.fork(0), prepare=prepare,
                   server_factory=make_server_factory(task_config, args.env_set, output_dir / "logs", num_envs=args.envs_per_server),
                   attempt=attempt, gpu=gpu, stop=stop, on_complete=on_complete, video_dir=video_dir, ready_timeout_s=args.ready_timeout, say=say,
-                  master_seed=args.seed, envs_per_server=args.envs_per_server, video_episodes=args.video_episodes)
+                  master_seed=args.seed, envs_per_server=args.envs_per_server, video_episodes=args.video_episodes,
+                  trajectory_dir=output_dir / E.TRAJECTORY_DIR if args.save_trajectories else None)
     result = sweep.run()
     try:
         write_curve_locked(results_dir, curve_dir, output_dir, title, run_dir.name)

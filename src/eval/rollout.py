@@ -31,10 +31,29 @@ def with_previous_target(obs: dict, actions: np.ndarray, steps_done: Sequence[in
     return {**obs, P.PREVIOUS_TARGET: np.where(acted[:, None], np.asarray(actions, np.float32)[:, :7], q).astype(np.float32)}
 
 
+# The readings recorded at every step by `record_series`, under the names the demonstration files use (docs/demos.md): no image. A key the server does not send (taxels, finger effort) is left out.
+SERIES_KEYS = {P.JOINT_POSITION: "joint_position", P.GRIPPER_POSITION: "gripper_position", P.PEG_SOCKET_OFFSET: "peg_socket_offset", P.FT_FORCE: "ft_force",
+               P.GRIPPER_EFFORT: "gripper_effort", P.TACTILE: "tactile"}
+
+
+def series_row(obs: dict, env: int) -> dict:
+    """The SERIES_KEYS readings of environment `env` in an observation, copied (the arrays of `obs` are the client's buffers)."""
+    return {name: np.array(np.asarray(obs[key])[env], dtype=np.float32) for key, name in SERIES_KEYS.items() if key in obs}
+
+
+def series_arrays(rows: List[dict], actions: List[np.ndarray], plan_index: List[int]) -> dict:
+    """The step-by-step record of one episode as arrays. `rows[t]` is the reading BEFORE action t, with one more row at the end (after the last action): T + 1 rows for T actions.
+    The first T rows line up with `actions`, the way a demonstration file does. `plan_index[t]` is the chunk (0-based) that action t came from."""
+    out = {name: np.stack([r[name] for r in rows]) for name in rows[0]} if rows else {}
+    out["actions"] = np.stack(actions).astype(np.float32) if actions else np.zeros((0, P.ACTION_DIM), np.float32)
+    out["plan_index"] = np.asarray(plan_index, np.int32)
+    return out
+
+
 def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
                 on_step: Optional[Callable[[int, object, List[int]], None]] = None, *, round_id: int = 0, active: Optional[Sequence[bool]] = None,
                 row_seeds: Optional[Callable[[int, int], int]] = None, pad_to: Optional[int] = None,
-                on_env_done: Optional[Callable[[int, dict], None]] = None) -> dict:
+                on_env_done: Optional[Callable[[int, dict], None]] = None, record_series: bool = False) -> dict:
     """One round (one episode per environment) driven by `policy` (src/models/interface.py: one batched call for the environments that
     need a new chunk). `env` is a VectorEnvClient. A chunk is executed `replan` steps, then the model is called again from the new
     observation. Stops at `steps` steps or when every episode has ended. auto_reset is off: nothing starts by itself.
@@ -47,7 +66,8 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
     is never called for them; they still exist in the simulator, so the start states of the others do not depend on which ones play. The rollout ends when every
     ACTIVE episode has ended.
     `row_seeds(env, k)` -> the seed of the sampling noise of the k-th plan (0-based) of environment `env` (`VLAPolicy.plan(row_seeds=...)`); `pad_to`: the batch size
-    of every model call (`VLAPolicy.plan(pad_to=...)`). `on_env_done(env, summary)` is called when the episode of an environment ends, with its entry of `envs`."""
+    of every model call (`VLAPolicy.plan(pad_to=...)`). `on_env_done(env, summary)` is called when the episode of an environment ends, with its entry of `envs`.
+    `record_series`: every playing environment's readings and actions at every step (`series_arrays`) go in its entry as `series`. Off by default: the entries are then what they always were."""
     n, prompt = env.num_envs, env.spec.prompt
     semantics = policy.info.output_semantics
     replan = max(1, min(int(replan), policy.info.action_horizon))
@@ -67,6 +87,9 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
     decoded = [[0, 0] for _ in range(n)]       # pi0-FAST: [chunks, chunks that could not be decoded] per environment
     progress = [[{"t": 0, **progress_sample(res.obs, e)}] for e in range(n)]
     finished: dict = {}                        # env -> its summary, taken on the step its episode ended (the flags of `res` only say what happened on the LAST step)
+    rec_rows: List[List[dict]] = [[] for _ in range(n)]       # record_series: readings before each action, then the last ones
+    rec_actions: List[List[np.ndarray]] = [[] for _ in range(n)]
+    rec_plans: List[List[int]] = [[] for _ in range(n)]
 
     def summary(e: int) -> dict:
         out = {"env": e, "success": bool(res.success[e]), "terminated": bool(res.terminated[e]), "truncated": bool(res.truncated[e]),
@@ -76,8 +99,14 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
                "progress": progress_summary(progress[e], bool(res.success[e])), "progress_series": progress[e], "plan_wall_ms": list(plan_ms[e])}
         if decoded[e][0]:
             out["decode"] = {"chunks": decoded[e][0], "failed": decoded[e][1], "failed_rate": decoded[e][1] / decoded[e][0]}
+        if record_series:
+            out["series"] = series_arrays(rec_rows[e], rec_actions[e], rec_plans[e])
         return out
 
+    if record_series:
+        for e in range(n):
+            if play[e]:
+                rec_rows[e].append(series_row(res.obs, e))
     if on_step:
         on_step(0, res, n_plans)
     t = 0
@@ -113,11 +142,16 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
             elif not ended[e]:
                 actions[e] = chunk[e][used[e]]
                 used[e] += 1
+                if record_series:
+                    rec_actions[e].append(np.array(actions[e], dtype=np.float32))
+                    rec_plans[e].append(n_plans[e] - 1)
         res = env.step(actions, auto_reset=False)
         for e in range(n):
             if not ended[e]:
                 track[e].append(float(np.abs(actions[e, :7] - res.obs[P.JOINT_POSITION][e][:7]).max()))
                 progress[e].append({"t": t + 1, **progress_sample(res.obs, e)})
+                if record_series:
+                    rec_rows[e].append(series_row(res.obs, e))
         newly = [e for e in range(n) if play[e] and not ended[e] and bool(res.done[e])]
         ended = ended | res.done
         t += 1

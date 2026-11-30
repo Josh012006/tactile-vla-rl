@@ -332,3 +332,13 @@ def test_the_statistics_are_part_of_the_protocol_a_folder_is_resumed_with(tmp_pa
         ES.main(["--run", str(run), "--dry-run"])
     with pytest.raises(ValueError, match="norm_stats_sha"):
         E.check_protocol({**protocol, "attempts": []}, ES.build_protocol(args_with(), run, model_cfg, task))
+
+
+def test_a_forced_checkpoint_sets_its_trajectories_aside_too_and_the_option_is_accepted(tmp_path, capsys):
+    run = make_run(tmp_path)
+    folder = run / "eval" / E.TRAJECTORY_DIR / "500"
+    folder.mkdir(parents=True)
+    (folder / E.trajectory_name(0)).write_bytes(b"x")
+    moved = ES.set_aside(folder)
+    assert moved.name == "500.prev1" and (moved / E.trajectory_name(0)).exists() and not folder.exists()
+    assert ES.main(["--run", str(run), "--n-episodes", "10", "--dry-run", "--save-trajectories"]) == 0

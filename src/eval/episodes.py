@@ -42,6 +42,7 @@ DEFAULT_SEED = 42
 SEED_BOUND = 2 ** 31 - 1
 SEEDS_FILE = "episode_seeds.json"
 HASHED_KEYS = (P.JOINT_POSITION, P.GRIPPER_POSITION, P.PEG_SOCKET_OFFSET)       # what a trajectory hash covers: no image (N3: the rendering was not compared)
+TRAJECTORY_DIR = "trajectories"                                                  # <output>/trajectories/<label>/ep_<episode>.npz with --save-trajectories
 
 
 class EvalAborted(Exception):
@@ -55,6 +56,24 @@ def atomic_write_json(path: Path, obj: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
     tmp.write_text(json.dumps(obj, indent=2, default=str))
+    os.replace(tmp, path)
+
+
+def trajectory_name(episode: int) -> str:
+    return f"ep_{int(episode):04d}.npz"
+
+
+def write_trajectory(path: Path, series: Mapping[str, np.ndarray], meta: Mapping[str, Any]) -> None:
+    """The step-by-step record of an episode (`src/eval/rollout.series_arrays`: joint_position, gripper_position, peg_socket_offset, ft_force, gripper_effort and tactile when the server
+    sends them, actions, plan_index) and `meta` (episode, seed, batch, env, success, steps) as one compressed .npz. Written to a temporary file, flushed and renamed: a reader never sees half
+    a file, and, since the episode's line of the log is appended AFTER this, a line of the log always has its file (an episode that was cut in between is played again and the file replaced)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    with open(tmp, "wb") as f:
+        np.savez_compressed(f, **{k: np.asarray(v) for k, v in series.items()}, **{k: np.asarray(v) for k, v in meta.items()})
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
 
 
@@ -113,12 +132,14 @@ class TrajectoryHash:
 
 def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_seed: int, batch: int, replan: int, max_steps: int,
               on_episode: Callable[[dict], None], stop: Optional[threading.Event] = None, pad_to: Optional[int] = None,
-              videos: Optional[Mapping[int, Path]] = None, fps: int = 15) -> dict:
+              videos: Optional[Mapping[int, Path]] = None, fps: int = 15, trajectory_dir: Optional[Path] = None) -> dict:
     """One batch: the real reset of round `batch` of `master_seed` in every environment of `env` (a VectorEnvClient with K environments), then the episodes in `episodes` -- {environment index:
     (episode index, episode seed)} -- played together, the other environments held. `on_episode(record)` is called with the record of each episode the moment it ends (the JSONL line,
     minus what the caller adds). The policy's noise for the k-th chunk of an episode is `plan_seed(its seed, k)` (see the top of the file) and the model is called with `pad_to` rows
     (default: all K). `videos`: {environment index: path} of the episodes to film. Raises EvalAborted when `stop` is set (what has ended has been reported; the rest is dropped) and
-    RuntimeError when an episode did not end within `max_steps`. Returns {"wall_s", "steps_run", "plans"} of the batch."""
+    RuntimeError when an episode did not end within `max_steps`. Returns {"wall_s", "steps_run", "plans"} of the batch.
+    `trajectory_dir`: the folder where the step-by-step record of every episode is written, as `trajectory_name(episode)`, before its record is reported (`write_trajectory`); the record
+    then names the file in `trajectory`. None (default): nothing is recorded and nothing changes."""
     k = env.num_envs
     bad = [e for e in episodes if not 0 <= int(e) < k]
     if not episodes or bad:
@@ -155,7 +176,12 @@ def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_se
                   "truncated": bool(summ["truncated"]), "steps": int(summ["steps"]), "start_sha": hashers[e].start, "traj_sha": hashers[e].hexdigest(), "plans": len(walls),
                   "plan_ms_median": float(np.median(walls)) if walls else None, "tracking_err_max_rad": summ["tracking_err_max_rad"],
                   "progress": {key: v for key, v in summ["progress"].items() if key != "success"}, "wall_s": round(time.monotonic() - t0, 2),
-                  "decode": summ.get("decode"), "video": None}
+                  "decode": summ.get("decode"), "video": None, "trajectory": None}
+        if trajectory_dir is not None:
+            name = trajectory_name(episode)
+            write_trajectory(Path(trajectory_dir) / name, summ["series"],
+                             {"episode": int(episode), "seed": int(seed), "batch": int(batch), "env": int(e), "success": bool(summ["success"]), "steps": int(summ["steps"])})
+            record["trajectory"] = name
         if e in films and films[e]:
             from src.eval import video
             Path(videos[e]).parent.mkdir(parents=True, exist_ok=True)
@@ -166,7 +192,8 @@ def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_se
     active = np.zeros(k, bool)
     active[list(hashers)] = True
     out = run_rollout(env, policy, steps=max_steps, replan=replan, seed=int(master_seed), round_id=int(batch), active=active,
-                      row_seeds=lambda e, j: plan_seed(seeds.get(e, 0), j), pad_to=pad_to, on_step=on_step, on_env_done=on_env_done)
+                      row_seeds=lambda e, j: plan_seed(seeds.get(e, 0), j), pad_to=pad_to, on_step=on_step, on_env_done=on_env_done,
+                      record_series=trajectory_dir is not None)
     if not out["all_done"]:
         missing = sorted(set(hashers) - set(done_records))
         raise RuntimeError(f"episodes {[episodes[e][0] for e in missing]} (batch {batch}) did not end within {max_steps} steps: is the server's max_steps_per_episode larger than the protocol's?")

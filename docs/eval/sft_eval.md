@@ -23,6 +23,7 @@ have: a resume at the episode, a deterministic policy for both models, several c
 | another seed, another folder | `--seed 7 --output-dir <dir>` (a folder made with another seed is refused) |
 | redo a checkpoint from scratch | `--force --steps 1000` (its files are set aside as `.prev1`, never overwritten) |
 | videos | `--save-videos` (every episode) or, by default, the first `--video-episodes` 5 episodes of each batch: `<output-dir>/videos/<step>/ep_<i>_seed<seed>.mp4`, `--video-dir <dir>` |
+| step-by-step record of every episode (readings and actions, no image) | `--save-trajectories`: `<output-dir>/trajectories/<step>/ep_<i>.npz`, see "Trajectories" in `python -m scripts.eval_sft --help` and section 4 |
 | environments per server (part of the protocol, default 100) | `--envs-per-server K` |
 | most rows of one model call (part of the protocol; default 64 for pi0.5 / pi0, 16 for pi0-FAST: both the largest that fit, section 6.1) | `--model-batch M` |
 | an expo-ft SFT checkpoint through this evaluation (to compare the two SFT pipelines on the same weights, section 6.3) | `python -m scripts.adopt_expo_ft_checkpoint --checkpoint <expo-ft step folder> --name <name>`, then `--run _adopted_<name> --steps 0` |
@@ -111,7 +112,7 @@ Each finished episode is **one line** of `<output-dir>/results/<step>.jsonl`, ap
 
 ```
 {"episode": 17, "seed": 1405681631, "batch": 0, "env": 17, "success": true, "terminated": true, "truncated": false, "steps": 84, "start_sha": "...", "traj_sha": "...", "plans": 11,
- "plan_ms_median": 520.1, "tracking_err_max_rad": 0.04, "progress": {...}, "wall_s": 36.4, "decode": null, "video": null, "attempt": 1, "gpu": "NVIDIA L40S"}
+ "plan_ms_median": 520.1, "tracking_err_max_rad": 0.04, "progress": {...}, "wall_s": 36.4, "decode": null, "video": null, "trajectory": null, "attempt": 1, "gpu": "NVIDIA L40S"}
 ```
 
 The same command again reads these files:
@@ -122,10 +123,15 @@ The same command again reads these files:
   are what an evaluation that was never cut would give (up to N1 above, which `single_attempt` records);
 - a checkpoint whose `.json` exists and whose episodes are all there is not run again (no server is started for it); `--n-episodes` can grow, and only the new episodes are run;
 - a log from another evaluation (an episode whose seed is not the one of the list) and a damaged whole line are errors, not silently dropped; an episode that appears twice keeps its first record, with a warning;
+- with `--save-trajectories`, the step-by-step record of an episode is written to `trajectories/<step>/ep_<i>.npz` (temporary file, fsync, rename) **before** its line of the log, and the line names it in
+  `trajectory`: a line always has its file, and an episode cut in between is played again and its file replaced. The file holds `joint_position` (T+1, 7), `gripper_position` (T+1, 1), `peg_socket_offset`
+  (T+1, 3), `ft_force` (T+1, 3), `gripper_effort` (T+1,) and `tactile` (T+1, 2, 7, 4) when the server sends them, `actions` (T, 8), `plan_index` (T,), and `episode`, `seed`, `batch`, `env`, `success`, `steps`.
+  Row t of a reading is the one the policy saw before action t and the last row follows the last action, so rows 0 to T-1 line up with `actions` as in a demonstration file (same names). It is not part
+  of the protocol and changes no episode, no result and no `eval_sha`; an episode played without the option has no file, so a folder meant for analysis uses it from its first checkpoint;
 - one evaluation at a time **per checkpoint** of an output folder (`locks/<step>.lock`, `flock`): two would append to the same `results/<step>.jsonl`. Jobs that evaluate **different** checkpoints of the same folder may run at the same time (`--steps 200` in one job, `--steps 400` in another); what they share (`eval_protocol.json` with its attempts, the curve) is written under short blocking locks (`locks/protocol.lock`, `locks/curve.lock`), and every evaluation holds `eval.lock` shared, so a process that takes the whole folder (`eval_rl.py`, the probes, an older version of the script) and these exclude each other.
 
 **What may not change between two runs on a folder** (`eval_protocol.json`): `--seed`, `--replan`, the episode length, the number of environments per server (K), the model YAML as the run saved it, the sha256 of its
-normalisation statistics, the task YAML with its `--env-set` overrides, and the recipe name (`batched-v1`). A change is refused with the list of what differs. The number of episodes, the checkpoints, `--workers`, the videos and the title may change.
+normalisation statistics, the task YAML with its `--env-set` overrides, and the recipe name (`batched-v1`). A change is refused with the list of what differs. The number of episodes, the checkpoints, `--workers`, the videos, the trajectories and the title may change.
 
 ## 5. Parallel evaluation of several checkpoints
 
@@ -275,7 +281,7 @@ What is left is not in the code: (1) the seed of ONE training run (the 9 % lower
 ## 7. What is written
 
 `<output-dir>/` (default `<run>/eval/`): `eval_protocol.json` (what the results were made with, and one entry per attempt), `episode_seeds.json`, `results/<step>.jsonl` and `.json`,
-`logs/server_<step>.log`, `videos/<step>/` with `--save-videos`, `eval.lock`; `<curve-dir>/curve.json`, `curve.png`, `curve.pdf` (rebuilt after every finished checkpoint, so a stopped evaluation still has an
+`logs/server_<step>.log`, `videos/<step>/` with `--save-videos`, `trajectories/<step>/` with `--save-trajectories`, `eval.lock`; `<curve-dir>/curve.json`, `curve.png`, `curve.pdf` (rebuilt after every finished checkpoint, so a stopped evaluation still has an
 up-to-date plot of what is complete). The job's output is `logs/slurm/eval_sft_<jobid>.out`; the table at its end lists, per step, the success rate, the standard error, the Wilson interval, the number of
 episodes, whether one attempt and the `eval_sha`.
 

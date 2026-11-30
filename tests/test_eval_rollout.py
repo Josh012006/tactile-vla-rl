@@ -177,3 +177,36 @@ def test_the_last_commanded_target_is_given_only_to_a_policy_that_asks_for_it(se
     assert first[P.PREVIOUS_TARGET].shape == (1, 7) and np.array_equal(first[P.PREVIOUS_TARGET][0], np.asarray(first[P.JOINT_POSITION][0], np.float32)[:7])
     assert not np.array_equal(second[P.PREVIOUS_TARGET], np.asarray(second[P.JOINT_POSITION], np.float32)[:, :7])
     assert np.isclose(second[P.PREVIOUS_TARGET][0, 0], first[P.JOINT_POSITION][0][0] + 0.01, atol=1e-5)             # the last target of the first chunk: joint 0 at plan time + 0.01
+
+
+# -- the step-by-step record (record_series) -------------------------------------------------------------------------------------------------------
+def test_series_rows_copy_the_readings_of_one_environment_and_leave_out_what_the_server_does_not_send():
+    obs = {P.JOINT_POSITION: np.arange(14, dtype=np.float32).reshape(2, 7), P.GRIPPER_POSITION: np.ones((2, 1), np.float32), P.PEG_SOCKET_OFFSET: np.zeros((2, 3), np.float32),
+           P.FT_FORCE: np.zeros((2, 3), np.float32), P.TACTILE: np.arange(2 * 2 * 7 * 4, dtype=np.float32).reshape(2, 2, 7, 4), P.EXTERIOR_IMAGE: np.zeros((2, 4, 4, 3), np.uint8)}
+    row = rollout.series_row(obs, 1)
+    assert set(row) == {"joint_position", "gripper_position", "peg_socket_offset", "ft_force", "tactile"}          # no image, no effort (not sent), the names of the demonstration files
+    assert row["joint_position"].tolist() == list(range(7, 14)) and row["tactile"].shape == (2, 7, 4)
+    obs[P.JOINT_POSITION][1, 0] = -1.0
+    assert row["joint_position"][0] == 7.0                                                                          # a copy, not a view of the client's buffer
+    arrays = rollout.series_arrays([row, row, row], [np.zeros(8), np.ones(8)], [0, 0])
+    assert arrays["joint_position"].shape == (3, 7) and arrays["tactile"].shape == (3, 2, 7, 4) and arrays["actions"].shape == (2, 8) and arrays["plan_index"].tolist() == [0, 0]
+    assert rollout.series_arrays([], [], [])["actions"].shape == (0, 8)
+
+
+def test_record_series_gives_one_more_reading_than_actions_and_is_off_by_default(servers):  # noqa: F811
+    s = servers(num_envs=2, max_steps=20, seed=0)
+    cfg = {"output_semantics": "absolute_targets", "action_horizon": 10}
+    with VectorEnvClient([s.endpoint]) as env:
+        off = rollout.run_rollout(env, CallablePolicy(FakeModel("absolute_targets"), cfg), steps=12, replan=4)
+    assert all("series" not in e for e in off["envs"])
+    s = servers(num_envs=2, max_steps=20, seed=0)
+    with VectorEnvClient([s.endpoint]) as env:
+        on = rollout.run_rollout(env, CallablePolicy(FakeModel("absolute_targets"), cfg), steps=12, replan=4, record_series=True)
+    for e in on["envs"]:
+        ser, steps = e["series"], e["steps"]
+        assert ser["actions"].shape == (steps, 8) and ser["plan_index"].shape == (steps,)
+        assert all(ser[k].shape[0] == steps + 1 for k in ("joint_position", "gripper_position", "peg_socket_offset", "ft_force"))
+        assert ser["plan_index"].tolist() == [t // 4 for t in range(steps)]                                          # replan 4: the chunk changes every 4 actions
+        assert (ser["actions"][:, 0] == 1.0).all()                                                                  # what the model asked for (joint 0 to 1.0) is what was sent
+        assert ser["joint_position"][0, 1] == 0.0 and ser["joint_position"][steps, 1] == steps                      # the fake simulator's clock: first row = reset, last row = after the last action
+    assert [e["success"] for e in on["envs"]] == [e["success"] for e in off["envs"]]                                 # recording changes nothing about the episodes

@@ -216,6 +216,24 @@ def test_a_sweep_evaluates_every_checkpoint_on_the_same_episodes_and_writes_what
     assert sorted(reg.reset_calls) == [[MASTER]] * 3                                      # ONE real reset per checkpoint: round 0 of the master seed
 
 
+def test_a_sweep_can_record_the_trajectories_without_changing_a_result(tmp_path):
+    plain, sh1 = Registry(), shared()
+    sw, _ = make_sweep(tmp_path / "plain", ["0", "500"], 1, sh1, plain)
+    assert sw.run().ok
+    reg, sh2 = Registry(), shared()
+    sw, _ = make_sweep(tmp_path / "rec", ["0", "500"], 1, sh2, reg)
+    sw.trajectory_dir = tmp_path / "rec" / "trajectories"
+    assert sw.run().ok
+    for label in ("0", "500"):
+        names = sorted(p.name for p in (tmp_path / "rec" / "trajectories" / label).iterdir())
+        assert names == [E.trajectory_name(i) for i in range(N)]
+        lines = [json.loads(l) for l in (tmp_path / "rec" / "results" / f"{label}.jsonl").read_text().splitlines()]
+        assert sorted(r["trajectory"] for r in lines) == names
+        assert results(tmp_path / "rec", label)["eval_sha"] == results(tmp_path / "plain", label)["eval_sha"]       # not part of the protocol: the same evaluation
+        assert results(tmp_path / "rec", label)["successes"] == results(tmp_path / "plain", label)["successes"]
+    assert not (tmp_path / "plain" / "trajectories").exists()
+
+
 def test_one_worker_or_several_give_the_same_results(tmp_path):
     shas = {}
     for workers in (1, 3):
