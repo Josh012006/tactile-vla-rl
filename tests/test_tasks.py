@@ -352,3 +352,27 @@ def test_the_yaw_check_takes_the_clip_mode_and_the_held_position_and_reports_the
         assert f"clip {clip}" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         Y.main(["--out", str(tmp_path / "x"), "--clip", "other"])
+
+
+# -- scripts/probe_long_run.py: who flew away --------------------------------------------------------------------------------------------
+def test_the_long_run_probe_tells_an_object_that_left_the_hand_from_a_fixed_asset_that_moved():
+    from scripts import probe_long_run as L
+    T, N = 40, 4
+    tip = np.zeros((T, N, 3))
+    held = np.zeros((T, N, 3))
+    offset = np.full((T, N, 3), 0.01)
+    width = np.full((T, N), 0.02)
+    held[25:, 1] = [4.0, 0.0, 0.0]                  # env 1: the object leaves in one step, the hand stays
+    offset[25:, 1] = [4.0, 0.0, 0.0]
+    offset[30:, 2] = [0.0, 5.0, 0.0]                # env 2: the object stays in the hand, the socket moves away
+    tip[20:, 3] = [0.0, 0.0, 1.0]                   # env 3: the hand itself goes away, with the object
+    held[20:, 3] = [0.0, 0.0, 1.0]
+    offset[20:, 3] = [0.0, 0.0, 0.4]
+    r = L.diagnose(offset, held, tip, width, threshold=0.3, max_steps=20)
+    assert sorted(r["envs"]) == ["1", "2", "3"] and r["max_offset_m"] == pytest.approx(5.0)
+    assert r["envs"]["1"]["first_step"] == 25 and r["envs"]["1"]["jump_m_in_one_step"] == pytest.approx(4.0 - np.linalg.norm([0.01] * 3), abs=1e-6)
+    assert "held object left the hand" in r["envs"]["1"]["who"] and r["envs"]["1"]["episode"] == 1 and r["envs"]["1"]["episode_step_if_full_episodes"] == 5
+    assert "FIXED asset" in r["envs"]["2"]["who"]
+    assert "hand itself moved" in r["envs"]["3"]["who"]
+    assert len(r["envs"]["1"]["record"]) == 12 + 1 + 5 and r["envs"]["1"]["record"][12]["step"] == 25
+    assert L.first_exceedance(np.linalg.norm(offset, axis=-1), 0.3) == [None, 25, 30, 20]
