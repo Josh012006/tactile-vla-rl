@@ -91,6 +91,47 @@ def test_an_old_ready_line_in_an_appended_log_is_not_mistaken_for_the_new_server
     server.stop(grace_s=2)
 
 
+def test_the_port_of_a_server_asked_for_port_0_is_read_from_its_ready_line(tmp_path):
+    server = S.ServerProcess(py("import time; print('[env_server] ready: 1 environments, port 45678',flush=True); time.sleep(300)"), tmp_path / "s.log", ("127.0.0.1", 0))
+    server.start()
+    server.wait_ready(30, poll_s=0.1)
+    assert server.endpoint == ("127.0.0.1", 45678)
+    server.stop(grace_s=2)
+
+
+def test_a_ready_line_is_read_only_when_it_is_complete(tmp_path):
+    code = "import time; print('[env_server] ready: 1 environments, port 4',end='',flush=True); time.sleep(1.5); print('5678',flush=True); time.sleep(300)"
+    server = S.ServerProcess(py(code), tmp_path / "s.log", ("127.0.0.1", 0))
+    server.start()
+    server.wait_ready(30, poll_s=0.1)
+    assert server.endpoint == ("127.0.0.1", 45678)                                             # not port 4: the line was not finished when it was first seen
+    server.stop(grace_s=2)
+
+
+def test_a_ready_line_without_a_port_is_refused_when_none_was_asked_for_and_kept_when_one_was(tmp_path):
+    code = "import time; print('[env_server] ready: 1 environments',flush=True); time.sleep(300)"
+    server = S.ServerProcess(py(code), tmp_path / "a.log", ("127.0.0.1", 0))
+    server.start()
+    with pytest.raises(S.ServerError, match="gives no port"):
+        server.wait_ready(30, poll_s=0.1)
+    server.stop(grace_s=2)
+    fixed = S.ServerProcess(py(code), tmp_path / "b.log", ("127.0.0.1", 8102))
+    fixed.start()
+    fixed.wait_ready(30, poll_s=0.1)
+    assert fixed.endpoint == ("127.0.0.1", 8102)
+    fixed.stop(grace_s=2)
+
+
+def test_a_traceback_that_quotes_the_line_which_prints_ready_is_not_a_ready_line(tmp_path):
+    code = ("import sys,time; print('  File \"server.py\", line 9, in main', flush=True); "
+            "print('    print(f\"[env_server] ready: {backend.manager.n} environments, port {port}\", flush=True)', flush=True); time.sleep(300)")
+    server = S.ServerProcess(py(code), tmp_path / "s.log", ("127.0.0.1", 0))
+    server.start()
+    with pytest.raises(S.ServerError, match="not ready after"):
+        server.wait_ready(1.0, poll_s=0.1)
+    server.stop(grace_s=2)
+
+
 def test_kill_all_servers_stops_what_is_left(tmp_path):
     servers = [S.ServerProcess(py("import time; time.sleep(300)"), tmp_path / f"s{k}.log", ("127.0.0.1", 1)) for k in range(2)]
     for s in servers:
@@ -108,7 +149,7 @@ def test_the_server_environment_loses_the_learners_venv_and_the_xla_settings(tmp
     a, b = factory("0"), factory("500")
     assert a.command[:2] == ["bash", str(S.ROOT / "jobs" / "env_server.sh")] and "num_envs=1" in a.command and "max_steps_per_episode=100" in a.command
     assert a.env["ENV_CONFIG"] == str(tmp_path / "task.yaml") and a.env["PATH"] == "/usr/bin" and b.log_path.name == "server_500.log"
-    assert a.log_path == tmp_path / "logs" / "server_0.log" and f"server_port={a.endpoint[1]}" in a.command
+    assert a.log_path == tmp_path / "logs" / "server_0.log" and "server_port=0" in a.command and a.endpoint == ("127.0.0.1", 0)    # the server opens its own port
 
 
 # -- the sweep ---------------------------------------------------------------------------------------------------------------------------------------------

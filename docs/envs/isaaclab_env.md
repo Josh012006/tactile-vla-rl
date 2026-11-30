@@ -127,11 +127,15 @@ ENV_CONFIG=other.yaml jobs/env_server.sh                     # another configura
 ```
 
 The script activates `.venv-isaaclab`, exports `OMNI_KIT_ACCEPT_EULA=YES` and `CUBLAS_WORKSPACE_CONFIG=:4096:8` (needed for reproducibility, see
-section 7), then runs `python -m src.envs.isaaclab.server`. The server prints `[env_server] ready: N environments, port ...` when it accepts connections.
+section 7), then runs `python -m src.envs.isaaclab.server`. The server prints `[env_server] ready: N environments, port P` once its port is listening, P being the port that is really open: with `server_port=0` the OS chooses it when the socket
+is opened and this line is where it is read (the evaluations and the RL runs start their servers this way, `src/eval/sweep.py`). When the port cannot be opened, the server prints the error
+and exits with code 1; it never prints `ready`.
 Measured start-up: 25 to 55 s (N = 1 to 64), plus the USD construction on the very first start.
 
 - **Several servers** (one per GPU): start the first one alone and wait for `ready`: the first start writes the USD into `third_party/robotiq/_build/`,
   and two first starts at the same time would write it simultaneously.
+- Servers started by hand (`jobs/job_demos.sh`, `jobs/job_probe_vla.sh`, `jobs/job_teleop_server.sh`, `jobs/yaw_sweep.sh`) use a fixed port (`DEMO_PORT` / `PROBE_PORT`, 8102 by default): two of them on
+  the same node need different ports; the second one exits with the bind error.
 - Clean shutdown on SIGINT / SIGTERM.
 - The client waits for a starting server only at the first connection.
 
@@ -153,7 +157,7 @@ Measured start-up: 25 to 55 s (N = 1 to 64), plus the USD construction on the ve
 | `reset_passes` | 2 | number of chained resets at each `reset` (each costs a real reset) |
 | `finger_stiffness`, `finger_damping`, `finger_effort`, `fingerpad_length`, `robot_usd`, `tactile_exclude_zone_joints`, `reset_grip_open_width` | (commented out) | optional Robotiq settings |
 | `physx_<field>` (via `--set`) | | any field of Isaac Lab's `PhysxCfg`, converted to the field's type |
-| `server_host`, `server_port` | `0.0.0.0`, 8102 | |
+| `server_host`, `server_port` | `0.0.0.0`, 8102 | `server_port: 0`: the OS chooses a free port when the socket is opened; the `ready` line gives it |
 
 The dynamics and reproducibility fields require a server restart.
 

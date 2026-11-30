@@ -30,8 +30,8 @@ import atexit
 import dataclasses
 import os
 import queue
+import re
 import signal
-import socket
 import subprocess
 import threading
 import time
@@ -42,7 +42,9 @@ from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from src.envs.client import VectorEnvClient
 from src.eval import episodes as E
 
-READY_LINE = "[env_server] ready"
+# `[env_server] ready: N environments, port P`, printed by src/envs/isaaclab/server.py once P is listening. The whole line is matched (to its end), so that a traceback that quotes the
+# line of code which prints it is not taken for it.
+READY_LINE = re.compile(rb"\[env_server\] ready(?::\s*\d+ environments)?(?:, port (\d+))?\s*$")
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -66,13 +68,6 @@ def kill_all_servers(grace_s: float = 10.0) -> None:
 atexit.register(kill_all_servers, 5.0)
 
 
-def free_port() -> int:
-    """A port nobody listens on right now (the OS picks it)."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 def clean_server_env(env: Mapping[str, str]) -> Dict[str, str]:
     """The environment of an env server started from the learner's venv: the learner venv is taken out (jobs/env_server.sh activates .venv-isaaclab itself) and the JAX / XLA
     settings of the learner do not reach Isaac Sim."""
@@ -84,7 +79,8 @@ def clean_server_env(env: Mapping[str, str]) -> Dict[str, str]:
 
 
 class ServerProcess:
-    """One env server: `command` run in its own process group, its output in `log_path`, ready when `READY_LINE` appears in it."""
+    """One env server: `command` run in its own process group, its output in `log_path`, ready when a COMPLETE line that is `READY_LINE` appears in it. `endpoint` is
+    (host, port); a port of 0 (the server was asked for `server_port=0`: the OS picks it when the server opens its socket) is replaced by the port of the `ready` line."""
 
     def __init__(self, command: Sequence[str], log_path: Path, endpoint: Tuple[str, int], env: Optional[Mapping[str, str]] = None, cwd: Optional[Path] = None):
         self.command, self.log_path, self.endpoint = list(command), Path(log_path), endpoint
@@ -92,7 +88,7 @@ class ServerProcess:
         self.proc: Optional[subprocess.Popen] = None
         self._log = None
         self._offset = 0
-        self._tail = b""
+        self._partial = b""                                              # the end of the log that is not a complete line yet
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -101,19 +97,25 @@ class ServerProcess:
         self._log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(self.command)}\n".encode())
         self._log.flush()
         self._offset = self.log_path.stat().st_size                      # the log is appended to: a restart must not read an old `ready` line
-        self._tail = b""
+        self._partial = b""
         self.proc = subprocess.Popen(self.command, stdout=self._log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=self.cwd, env=self.env, start_new_session=True)
         with _LIVE_LOCK:
             _LIVE.add(self)
 
     def _ready_in_log(self) -> bool:
+        """True once the log holds the ready line, complete (its port is read from it: the line is looked at only when its end of line has been written)."""
         with open(self.log_path, "rb") as f:
             f.seek(self._offset)
             data = f.read()
         self._offset += len(data)
-        window = self._tail + data
-        self._tail = window[-len(READY_LINE):]
-        return READY_LINE.encode() in window
+        *lines, self._partial = (self._partial + data).split(b"\n")
+        for line in lines:
+            ready = READY_LINE.search(line)
+            if ready:
+                if ready.group(1):
+                    self.endpoint = (self.endpoint[0], int(ready.group(1)))
+                return True
+        return False
 
     def tail(self, lines: int = 30) -> str:
         try:
@@ -128,6 +130,8 @@ class ServerProcess:
                 raise E.EvalAborted("stopped while the env server was starting")
             code = self.proc.poll()
             if self._ready_in_log():
+                if not self.endpoint[1]:
+                    raise ServerError(f"the env server is ready but its line gives no port, and none was asked for; end of {self.log_path}:\n{self.tail()}")
                 return
             if code is not None:
                 raise ServerError(f"the env server exited with code {code} before it was ready; end of {self.log_path}:\n{self.tail()}")
@@ -163,18 +167,19 @@ class ServerProcess:
 
 def make_server_factory(task_config: Path, env_set: Sequence[str], logs_dir: Path, base_env: Optional[Mapping[str, str]] = None,
                         server_args: Sequence[str] = (), num_envs: int = 1) -> Callable[[str], ServerProcess]:
-    """label -> a ServerProcess with `num_envs` environments, on a port nobody listens on, running jobs/env_server.sh with the task YAML and `--set KEY=VALUE` overrides.
+    """label -> a ServerProcess with `num_envs` environments, running jobs/env_server.sh with the task YAML and `--set KEY=VALUE` overrides. The server is asked for `server_port=0`: it
+    opens its socket itself, on a port the OS chooses at that moment, and prints it in its `ready` line (`wait_ready` sets the endpoint from it): no port is picked before and left
+    free for the time the simulator takes to start, so two jobs on one node cannot be given the same one.
     `server_args`: further command-line arguments of the server itself, after the `--set`s (Isaac Lab AppLauncher options such as `--rendering_mode performance`); none by default."""
     env = clean_server_env(base_env if base_env is not None else os.environ)
     env["ENV_CONFIG"] = str(task_config)
 
     def factory(label: str) -> ServerProcess:
-        port = free_port()
-        command = ["bash", str(ROOT / "jobs" / "env_server.sh"), "--set", f"num_envs={int(num_envs)}", "--set", f"server_port={port}"]
+        command = ["bash", str(ROOT / "jobs" / "env_server.sh"), "--set", f"num_envs={int(num_envs)}", "--set", "server_port=0"]
         for item in env_set:
             command += ["--set", item]
         command += list(server_args)
-        return ServerProcess(command, Path(logs_dir) / f"server_{label}.log", ("127.0.0.1", port), env=env, cwd=ROOT)
+        return ServerProcess(command, Path(logs_dir) / f"server_{label}.log", ("127.0.0.1", 0), env=env, cwd=ROOT)
 
     return factory
 

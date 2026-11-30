@@ -30,6 +30,39 @@ class Running:
         self.server.stop()
 
 
+def test_ready_is_called_once_the_port_is_listening_with_the_port_the_os_chose():
+    backend, _ = make_backend()
+    server = WsEnvServer(backend, host="127.0.0.1", port=0)
+    called = []
+    announced = threading.Event()
+
+    def on_ready(port):                                                           # runs on the thread that pumps the requests: it only notes the port
+        called.append(port)
+        announced.set()
+
+    thread = threading.Thread(target=server.serve_forever, kwargs={"on_ready": on_ready}, daemon=True)
+    thread.start()
+    assert announced.wait(10) and called == [server.port] and server.port != 0 and server.ready.is_set()
+    with VectorEnvClient([("127.0.0.1", called[0])]) as env:                      # listening on that very port
+        assert env.num_envs == backend.spec()["num_envs"]
+    server.stop()
+    thread.join(10)
+    assert not thread.is_alive()
+
+
+def test_a_port_that_cannot_be_opened_is_raised_by_serve_forever_and_the_server_is_never_ready():
+    import socket
+    backend, _ = make_backend()
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        server = WsEnvServer(backend, host="127.0.0.1", port=taken.getsockname()[1])
+        called = []
+        with pytest.raises(OSError):
+            server.serve_forever(on_ready=called.append)
+        assert not server.ready.is_set() and called == []
+
+
 @pytest.fixture
 def servers():
     made = []

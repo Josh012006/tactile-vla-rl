@@ -4,7 +4,7 @@
     python -m src.envs.isaaclab.server --config configs/task/peg_insert_forge.yaml
     python -m src.envs.isaaclab.server --config ... --set num_envs=16 --set robot=robotiq_2f85_tsf     # any YAML field, one run
 
-The process owns the simulation: `num_envs` independent environments in ONE scene (protocol.py), served on `server_port`. They
+The process owns the simulation: `num_envs` independent environments in ONE scene (protocol.py), served on `server_port` (0: a free port chosen by the OS when the socket is opened, given in the `ready` line). They
 start their episodes together, with FORGE's own reset (a round), and each runs its own episode; the next round starts when the
 last one has ended. The learner is the client (src/envs/client.py). The task is fixed for the life of the process: loading
 another scene would cost the ~2 minute Isaac Sim start-up again.
@@ -83,8 +83,18 @@ def main():
 
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
-    print(f"[env_server] ready: {backend.manager.n} environments, port {server.port or cfg.get('server_port', 8102)}", flush=True)
-    server.serve_forever()      # returns only through shutdown() -> os._exit(0)
+    def announce(port):
+        # `ready` is printed once the port is listening, with the port that is really open: whoever started this process (jobs/env_server.sh with server_port=0) reads it from the log.
+        print(f"[env_server] ready: {backend.manager.n} environments, port {port}", flush=True)
+
+    try:
+        server.serve_forever(on_ready=announce)      # returns only through shutdown() -> os._exit(0)
+    except Exception:  # noqa: BLE001
+        # The port could not be opened (or the accept loop died): same as above, Kit would keep this process alive without anything listening.
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
 
 
 if __name__ == "__main__":

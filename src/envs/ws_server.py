@@ -5,6 +5,8 @@ Knows nothing about Isaac Lab: it dispatches to a `Backend` object (backend.Mana
   * Threading. Isaac Sim / Kit must be driven from the thread that created AppLauncher; calling env.step() from a
     connection thread does not raise, it hangs. Network I/O therefore stays on the connection threads, and every
     Backend call is executed on the thread that runs serve_forever() (the main thread in server.py), through a queue.
+  * Ready means listening. `serve_forever(on_ready)` calls `on_ready(port)` only once the port is open (the port the OS chose when `port` is 0), and raises on the calling
+    thread when the port cannot be opened or the accept loop dies: a server that is not listening never looks ready.
   * ONE client at a time. The backend holds the episodes in flight; two clients interleaving their requests would corrupt
     them, so a second connection is refused with an error message instead of being served. A new client must call `reset`
     first (the previous client may have left episodes half-way).
@@ -41,8 +43,9 @@ class WsEnvServer:
     def __init__(self, backend: Backend, host: str = "0.0.0.0", port: int = 8102):
         self.backend = backend
         self.host = host
-        self.port = port                       # 0 = pick a free port; the real one is set when `ready` is
-        self.ready = threading.Event()
+        self.port = port                       # 0 = the OS picks a free port when the socket is opened; the real one is set when `ready` is
+        self.ready = threading.Event()         # set once the port is listening
+        self._accept_error: Optional[BaseException] = None
         self._work: "queue.Queue[tuple[dict, queue.Queue]]" = queue.Queue()
         self._stop = threading.Event()
         self._client_lock = threading.Lock()
@@ -70,13 +73,27 @@ class WsEnvServer:
             log.error("op %s failed:\n%s", op, traceback.format_exc())
             return {"status": "error", "message": f"{type(e).__name__}: {e}"}
 
-    def serve_forever(self):
-        """Start the accept loop on a background thread, then pump the work queue on THIS thread until stop()."""
-        threading.Thread(target=self._run_ws, daemon=True, name="ws-accept").start()
+    def serve_forever(self, on_ready=None):
+        """Open the port and run the accept loop on a background thread, then pump the work queue on THIS thread until stop().
+
+        `on_ready(port)` is called on this thread once the port is listening (`port` is the real one, also in `self.port`), before the first request is served.
+        When the port cannot be opened, or the accept loop ends while the server has not been stopped, the exception is raised here: the work queue would otherwise
+        be pumped forever for a server nobody can reach."""
+        accept = threading.Thread(target=self._run_ws, daemon=True, name="ws-accept")
+        accept.start()
+        while not self.ready.wait(0.1):
+            if self._stop.is_set():
+                return
+            if not accept.is_alive():
+                raise self._accept_error or RuntimeError("the accept thread ended before the server was listening")
+        if on_ready is not None:
+            on_ready(self.port)
         while not self._stop.is_set():
             try:
                 request, result = self._work.get(timeout=0.2)
             except queue.Empty:
+                if not accept.is_alive() and not self._stop.is_set():
+                    raise self._accept_error or RuntimeError("the accept thread ended while the server was running")
                 continue
             result.put(self._dispatch(request))
 
@@ -110,9 +127,12 @@ class WsEnvServer:
         # A client may be busy for minutes (a model update, an XLA compile): no keep-alive pings, they would close the link.
         if "ping_interval" in inspect.signature(websockets.sync.server.serve).parameters:
             kwargs["ping_interval"] = None
-        with websockets.sync.server.serve(self._connection, self.host, self.port, **kwargs) as server:
-            self._ws = server
-            self.port = server.socket.getsockname()[1]
-            log.info("env server listening on ws://%s:%s", self.host, self.port)
-            self.ready.set()
-            server.serve_forever()
+        try:
+            with websockets.sync.server.serve(self._connection, self.host, self.port, **kwargs) as server:
+                self._ws = server
+                self.port = server.socket.getsockname()[1]
+                log.info("env server listening on ws://%s:%s", self.host, self.port)
+                self.ready.set()
+                server.serve_forever()
+        except BaseException as e:      # the port is taken, the socket cannot be opened, the accept loop broke: serve_forever() raises it on the thread that called it
+            self._accept_error = e
