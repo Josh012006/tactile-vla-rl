@@ -133,18 +133,21 @@ def build_env(cfg: dict, device: str = "cuda:0"):
 class ForgeSim:
     """episode_manager.SimAdapter for a ForgeEnvJointPosPi05."""
 
-    def __init__(self, env, profile, gripper_obs: str, reset_passes: int):
+    def __init__(self, env, profile, gripper_obs: str, reset_passes: int, reset_parking_steps: int = 0):
         if gripper_obs not in GRIPPER_OBS_MODES:
             raise ValueError(f"gripper_obs must be one of {GRIPPER_OBS_MODES}, got {gripper_obs!r}")
         if int(reset_passes) < 1:
             raise ValueError(f"reset_passes must be >= 1, got {reset_passes}")
+        if int(reset_parking_steps) < 0:
+            raise ValueError(f"reset_parking_steps must be >= 0, got {reset_parking_steps}")
         self.env, self.profile, self.gripper_obs, self.reset_passes = env, profile, gripper_obs, int(reset_passes)
+        self.reset_parking_steps = int(reset_parking_steps)       # EXPERIMENT, 0 = off: ForgeEnvJointPosPi05.park_assets
         self.num_envs = env.num_envs
         self._trace_armed, self._trace = False, None     # debug ops trace_next_reset / reset_trace
 
     # -- SimAdapter ------------------------------------------------------------------------------------------------------
     def reset(self, seed: int):
-        run = lambda: self.env.reset_lockstep(seed=int(seed), passes=self.reset_passes)
+        run = lambda: self.env.reset_lockstep(seed=int(seed), passes=self.reset_passes, parking_steps=self.reset_parking_steps)
         if self._trace_armed:
             self._trace_armed = False
             self._trace = self._traced(run)
@@ -388,7 +391,8 @@ class ForgeSim:
 def build_backend(cfg: dict, device: str = "cuda:0"):
     """(ManagerBackend, env): the environment, the manager and the protocol layer."""
     env, profile = build_env(cfg, device)
-    sim = ForgeSim(env, profile, cfg.get("gripper_obs", "normalized"), int(cfg.get("reset_passes", 1)))
+    sim = ForgeSim(env, profile, cfg.get("gripper_obs", "normalized"), int(cfg.get("reset_passes", 1)),
+                   int(cfg.get("reset_parking_steps", 0)))
     manager = VectorEnvManager(
         sim, max_steps=int(cfg["max_steps_per_episode"]), success_hold_steps=int(cfg.get("success_hold_steps", 1)),
         auto_reset=bool(cfg.get("auto_reset", True)), seed=int(cfg.get("env_seed", 0)))

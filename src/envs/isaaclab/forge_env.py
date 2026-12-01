@@ -84,6 +84,9 @@ CAMERA_SIZE = 224
 # (0.6916, -0.1471, -0.1471, 0.6916), focal 18).
 
 GRIPPER_OPEN_WIDTH = 0.04  # meters per finger, see factory_env_cfg.py robot.init_state
+# Where `park_assets` puts the held and the fixed asset (metres above the environment origin; 1 m apart so they do not touch each
+# other, far above everything in the scene).
+PARK_HEIGHT_HELD, PARK_HEIGHT_FIXED = 3.0, 4.0
 
 
 def _look_at_quat_opengl(eye, target):
@@ -430,7 +433,27 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         cmd = (1.0 - self.gripper_width(fresh=True) / GRIPPER_OPEN_WIDTH).clamp(0.0, 1.0)
         return torch.cat([q, cmd.unsqueeze(-1)], dim=-1).clone()
 
-    def reset_lockstep(self, seed=None, passes: int = 1):
+    def park_assets(self, steps: int):
+        """EXPERIMENT (server setting `reset_parking_steps`, default 0 = off): break every contact the held and the fixed
+        asset have with each other and with the robot, so that nothing of the previous episode's contacts is left for the
+        reset to start from. Both assets are moved PARK_HEIGHT_HELD / PARK_HEIGHT_FIXED metres above their environment
+        (velocities zeroed), then the physics is stepped `steps` times with the robot's last targets still applied. FORGE's
+        own reset puts the assets back (`_set_assets_to_default_pose`). Hypothesis being tested: the hidden PhysX contact state
+        that makes a start depend on the previous episode (docs/envs/isaaclab_env.md N1) lives in contact pairs that exist when
+        the reset begins, and separating the pairs ends it. Not verified for the GPU pipeline."""
+        for asset, lift in ((self._held_asset, PARK_HEIGHT_HELD), (self._fixed_asset, PARK_HEIGHT_FIXED)):
+            state = asset.data.default_root_state.clone()
+            state[:, 0:3] = self.scene.env_origins
+            state[:, 2] += lift
+            state[:, 7:] = 0.0
+            write_pose = getattr(asset, "write_root_link_pose_to_sim", None) or asset.write_root_pose_to_sim
+            write_velocity = getattr(asset, "write_root_com_velocity_to_sim", None) or asset.write_root_velocity_to_sim
+            write_pose(state[:, 0:7])
+            write_velocity(state[:, 7:])
+        for _ in range(steps):
+            self.step_sim_no_action()
+
+    def reset_lockstep(self, seed=None, passes: int = 1, parking_steps: int = 0):
         """The REAL FORGE reset of ALL environments together, then one hold step so the cameras show the new state.
         This is the only reset of the server: it starts a round (episode_manager.py).
 
@@ -443,11 +466,17 @@ class ForgeEnvJointPosPi05(ForgeEnv):
           tests/test_isaac_fidelity.py::test_where_a_reset_diverges). NOT equal to what a single environment gets from the same seed.
         passes: the whole reset is repeated this many times (YAML `reset_passes`): the start state otherwise depends a
           little on the episode that ran before (measured on the Robotiq, see the task YAML).
+        parking_steps: if > 0, `park_assets(parking_steps)` runs once before the first pass (setting `reset_parking_steps`;
+          0 = the reset as it always was).
         After the reset one hold step is taken so that the TiledCameras have rendered the new state (DirectRLEnv.reset
         renders nothing unless cfg.rerender_on_reset is set). Its cost: one control step of physics, as before.
         """
         if passes < 1:
             raise ValueError(f"passes must be >= 1, got {passes}")
+        if parking_steps < 0:
+            raise ValueError(f"parking_steps must be >= 0, got {parking_steps}")
+        if parking_steps > 0:
+            self.park_assets(parking_steps)
         for _ in range(passes):
             if seed is not None:
                 from isaaclab.utils.seed import configure_seed

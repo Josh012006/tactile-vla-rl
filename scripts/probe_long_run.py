@@ -15,6 +15,8 @@ and whether it happened in one step (a contact explosion) or over many (a drift)
     source .venv/bin/activate
     python -m scripts.probe_long_run --port 8102 --noise 0.01 --out reports/long_run_nut_noise0.01.json
     python -m scripts.probe_long_run --port 8102 --noise 0    --out reports/long_run_nut_noise0.json
+`--prelude next_round` first does the three resets of test_next_round_is_the_next_seed: the long run fails after that test (and only after it) in the
+Isaac tests of NutThread, and passes on a fresh server.
 The result is printed and written to `--out` (the step-by-step record of the environments that flew, 12 steps before and 5 after).
 """
 from __future__ import annotations
@@ -72,6 +74,9 @@ def main(argv=None) -> int:
     p.add_argument("--steps", type=int, default=None, help="default: 2.2 episodes, as the test")
     p.add_argument("--threshold", type=float, default=0.3, help="offset (m) from which an environment counts as having flown away")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--prelude", choices=["none", "next_round"], default="none",
+                   help="resets done on the server before the run. next_round: what tests/test_isaac_fidelity.py::test_next_round_is_the_next_seed does "
+                        "(reset(seed=7, round=3), reset() with no argument, reset(seed=7, round=4)), the test that precedes the long run in the file")
     p.add_argument("--out", default=None)
     args = p.parse_args(argv)
 
@@ -94,10 +99,14 @@ def main(argv=None) -> int:
         rec["width"].append(np.asarray(env.debug("finger_width")[0], dtype=np.float64).reshape(-1))
         return hold["v"] + rng.normal(0, args.noise, hold["v"].shape).astype(np.float32)
 
-    print(f"{steps} steps of {env.spec.num_envs} environments, noise {args.noise}, max_steps {max_steps}", flush=True)
+    if args.prelude == "next_round":
+        env.reset(seed=7, round=3)
+        env.reset()
+        env.reset(seed=7, round=4)
+    print(f"{steps} steps of {env.spec.num_envs} environments, noise {args.noise}, max_steps {max_steps}, prelude {args.prelude}", flush=True)
     Collector(env, policy, mode="steps", store_next_obs=False, seed=args.seed).collect(steps)
     report = diagnose(np.stack(rec["offset"]), np.stack(rec["held"]), np.stack(rec["tip"]), np.stack(rec["width"]), threshold=args.threshold, max_steps=max_steps)
-    report["noise"] = args.noise
+    report["noise"], report["prelude"] = args.noise, args.prelude
     print(f"largest offset over the run: {report['max_offset_m']:.3f} m;  {len(report['envs'])} of {report['num_envs']} environments above {args.threshold} m")
     for e, r in report["envs"].items():
         print(f"  env {e}: step {r['first_step']} (episode {r['episode']}, step {r['episode_step_if_full_episodes']} of it): {r['who']}; "
