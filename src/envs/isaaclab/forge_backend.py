@@ -33,7 +33,7 @@ from ..backend import ManagerBackend
 from ..episode_manager import VectorEnvManager
 from .forge_env import CAMERA_SIZE, GRIPPER_OPEN_WIDTH, ForgeEnvJointPosPi05
 from .robot_assets import ensure_robot_usd
-from .robots import TACTILE_COLS, TACTILE_ROWS, apply_to_env_cfg, profile_from_yaml, robot_info
+from .robots import TACTILE_COLS, TACTILE_ROWS, apply_grasp_friction, apply_to_env_cfg, profile_from_yaml, robot_info
 
 log = logging.getLogger("forge_backend")
 
@@ -116,6 +116,10 @@ def build_env(cfg: dict, device: str = "cuda:0"):
             physx_set[field] = value
     if physx_set:
         print(f"[env_server] PhysX overrides: {physx_set}", flush=True)
+
+    if cfg.get("grasp_friction") is not None:      # finger / held object friction (FORGE: 0.75), see robots.apply_grasp_friction
+        apply_grasp_friction(env_cfg.events, cfg["grasp_friction"])
+        print(f"[env_server] grasp_friction: held asset and robot materials set to {float(cfg['grasp_friction']):g}", flush=True)
 
     env_cfg.sim.render_interval = env_cfg.decimation      # one render per env step
 

@@ -17,6 +17,8 @@ and whether it happened in one step (a contact explosion) or over many (a drift)
     python -m scripts.probe_long_run --port 8102 --noise 0    --out reports/long_run_nut_noise0.json
 `--prelude next_round` first does the three resets of test_next_round_is_the_next_seed: the long run fails after that test (and only after it) in the
 Isaac tests of NutThread, and passes on a fresh server.
+Whatever happens, the report also holds how every environment holds its object at the start of each episode (`episode_starts`): two runs (with and
+without `--prelude`, with another `--noise` or server setting) can be compared at the start of the episode where one of them loses the object.
 The result is printed and written to `--out` (the step-by-step record of the environments that flew, 12 steps before and 5 after).
 """
 from __future__ import annotations
@@ -66,6 +68,21 @@ def diagnose(offset: np.ndarray, held: np.ndarray, tip: np.ndarray, width: np.nd
     return report
 
 
+def episode_starts(held: np.ndarray, tip: np.ndarray, width: np.ndarray, *, max_steps: int, after: tuple[int, ...] = (0, 5, 20, 40)) -> list[dict]:
+    """How every environment holds its object at the start of each episode, to compare two runs: for each episode (a step that is a multiple
+    of `max_steps`) and each k in `after`, the held object minus the fingertip (mm, env frame) and the finger opening (mm), at that step + k.
+    held / tip: (T, N, 3) m, width: (T, N) m. Pure numpy (tests/test_tasks.py checks it on synthetic data)."""
+    out = []
+    for episode, s in enumerate(range(0, held.shape[0], max_steps)):
+        rows = {}
+        for k in after:
+            if s + k < held.shape[0]:
+                rows[str(k)] = {"object_minus_fingertip_mm": ((held[s + k] - tip[s + k]) * 1e3).round(2).tolist(),
+                                "finger_width_mm": (width[s + k] * 1e3).round(3).tolist()}
+        out.append({"episode": episode, "step": s, "after": rows})
+    return out
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--host", default="127.0.0.1")
@@ -107,6 +124,12 @@ def main(argv=None) -> int:
     Collector(env, policy, mode="steps", store_next_obs=False, seed=args.seed).collect(steps)
     report = diagnose(np.stack(rec["offset"]), np.stack(rec["held"]), np.stack(rec["tip"]), np.stack(rec["width"]), threshold=args.threshold, max_steps=max_steps)
     report["noise"], report["prelude"] = args.noise, args.prelude
+    report["starts"] = episode_starts(np.stack(rec["held"]), np.stack(rec["tip"]), np.stack(rec["width"]), max_steps=max_steps)
+    for ep in report["starts"]:                                   # compact view of the hold at the start of each episode, one line per environment
+        for k, row in ep["after"].items():
+            print(f"  episode {ep['episode']} (step {ep['step']}) +{k:>2s} steps:  " + "  ".join(
+                f"env{e}: obj-tip {d[0]:6.1f} {d[1]:6.1f} {d[2]:6.1f} mm, width {w:6.2f} mm"
+                for e, (d, w) in enumerate(zip(row["object_minus_fingertip_mm"], row["finger_width_mm"]))))
     print(f"largest offset over the run: {report['max_offset_m']:.3f} m;  {len(report['envs'])} of {report['num_envs']} environments above {args.threshold} m")
     for e, r in report["envs"].items():
         print(f"  env {e}: step {r['first_step']} (episode {r['episode']}, step {r['episode_step_if_full_episodes']} of it): {r['who']}; "

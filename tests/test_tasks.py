@@ -376,3 +376,21 @@ def test_the_long_run_probe_tells_an_object_that_left_the_hand_from_a_fixed_asse
     assert "hand itself moved" in r["envs"]["3"]["who"]
     assert len(r["envs"]["1"]["record"]) == 12 + 1 + 5 and r["envs"]["1"]["record"][12]["step"] == 25
     assert L.first_exceedance(np.linalg.norm(offset, axis=-1), 0.3) == [None, 25, 30, 20]
+
+
+def test_grasp_friction_replaces_the_held_and_the_robot_materials_and_nothing_else():
+    from src.envs.isaaclab.robots import apply_grasp_friction
+
+    def term(lo, hi):
+        return SimpleNamespace(params={"static_friction_range": (lo, hi), "dynamic_friction_range": (lo, lo), "num_buckets": 1})
+
+    events = SimpleNamespace(held_physics_material=term(0.75, 0.75), robot_physics_material=term(0.75, 0.75), fixed_physics_material=term(0.25, 1.25))
+    apply_grasp_friction(events, 1.5)
+    for name in ("held_physics_material", "robot_physics_material"):
+        assert events.__dict__[name].params["static_friction_range"] == (1.5, 1.5) and events.__dict__[name].params["dynamic_friction_range"] == (1.5, 1.5)
+        assert events.__dict__[name].params["num_buckets"] == 1
+    assert events.fixed_physics_material.params["static_friction_range"] == (0.25, 1.25)       # the fixed asset keeps FORGE's randomisation
+    with pytest.raises(ValueError, match="> 0"):
+        apply_grasp_friction(events, 0.0)
+    with pytest.raises(ValueError, match="held_physics_material"):
+        apply_grasp_friction(SimpleNamespace(), 1.0)

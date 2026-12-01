@@ -452,6 +452,8 @@ class ForgeEnvJointPosPi05(ForgeEnv):
             write_velocity(state[:, 7:])
         for _ in range(steps):
             self.step_sim_no_action()
+        print(f"[env_server] park_assets: held asset at +{PARK_HEIGHT_HELD} m, fixed asset at +{PARK_HEIGHT_FIXED} m, "
+              f"{steps} physics step(s) done", flush=True)      # trial only: proves in the server log that the parking ran
 
     def reset_lockstep(self, seed=None, passes: int = 1, parking_steps: int = 0):
         """The REAL FORGE reset of ALL environments together, then one hold step so the cameras show the new state.
