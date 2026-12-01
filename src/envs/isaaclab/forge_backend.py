@@ -33,7 +33,7 @@ from ..backend import ManagerBackend
 from ..episode_manager import VectorEnvManager
 from .forge_env import CAMERA_SIZE, GRIPPER_OPEN_WIDTH, ForgeEnvJointPosPi05
 from .robot_assets import ensure_robot_usd
-from .robots import TACTILE_COLS, TACTILE_ROWS, apply_grasp_friction, apply_to_env_cfg, material_summary, profile_from_yaml, robot_info
+from .robots import TACTILE_COLS, TACTILE_ROWS, apply_friction, apply_to_env_cfg, material_summary, profile_from_yaml, robot_info
 
 log = logging.getLogger("forge_backend")
 
@@ -117,9 +117,10 @@ def build_env(cfg: dict, device: str = "cuda:0"):
     if physx_set:
         print(f"[env_server] PhysX overrides: {physx_set}", flush=True)
 
-    if cfg.get("grasp_friction") is not None:      # finger / held object friction (FORGE: 0.75), see robots.apply_grasp_friction
-        apply_grasp_friction(env_cfg.events, cfg["grasp_friction"])
-        print(f"[env_server] grasp_friction: held asset and robot materials set to {float(cfg['grasp_friction']):g}", flush=True)
+    friction = {k: float(cfg[k]) for k in ("robot_friction", "held_friction") if cfg.get(k) is not None}
+    if friction:      # FORGE's own values (0.75; 0.01 for the nut) are overwritten, see robots.apply_friction
+        apply_friction(env_cfg.task, robot=friction.get("robot_friction"), held=friction.get("held_friction"))
+        print(f"[env_server] friction overrides: {friction}", flush=True)
 
     env_cfg.sim.render_interval = env_cfg.decimation      # one render per env step
 
@@ -129,7 +130,7 @@ def build_env(cfg: dict, device: str = "cuda:0"):
     env = ForgeEnvJointPosPi05(
         cfg=env_cfg, render_mode=None, gripper_can_open=cfg.get("gripper_can_open", True), robot_profile=profile,
         camera_size=int(cfg.get("camera_size", CAMERA_SIZE)))
-    if cfg.get("print_materials") or cfg.get("grasp_friction") is not None:      # what PhysX really holds after FORGE's startup events
+    if cfg.get("print_materials") or friction:      # what PhysX really holds once FORGE has set the frictions
         for name, asset in (("held asset", env._held_asset), ("fixed asset", env._fixed_asset), ("robot", env._robot)):
             m = material_summary(asset.root_physx_view.get_material_properties().cpu().numpy())
             print(f"[env_server] materials {name}: {m['shapes']} shapes, static friction min/mean/max {m['static']}, dynamic {m['dynamic']}", flush=True)

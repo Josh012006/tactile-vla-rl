@@ -15,7 +15,8 @@ it was 0 of 300; measured with scripts/isaaclab/grip_check.py) and fingerpad_len
 is held ~12 mm higher than with FORGE's 0.017608, so that the finger collision zones do not reach the socket plate before
 the peg is fully in). A YAML field of the same name overrides the profile's value. `tactile_exclude_zone_joints: true` is
 the fallback if PhysX complains about the number of links of the articulation (see robot_assets.py).
-`grasp_friction` (any robot, None = FORGE's 0.75): the friction coefficient between the fingers and the held object, see apply_grasp_friction.
+`robot_friction` / `held_friction` (any robot, None = FORGE's own: 0.75 for the robot, the peg and the gear, 0.01 for the nut): the friction
+coefficient of the robot's bodies / of the held object, see apply_friction.
 `fingerpad_length` only matters for PegInsert: FORGE reads it in get_handheld_asset_relative_pose's peg_insert branch and nowhere else
 (measured: identical sweeps on NutThread).
 
@@ -162,21 +163,21 @@ def apply_to_env_cfg(env_cfg, profile: RobotProfile, usd_path, cfg: dict):
     return env_cfg
 
 
-def apply_grasp_friction(events, value: float):
-    """FORGE gives the held asset and every body of the robot a physics material once, at startup (forge_env_cfg.py, EventCfg:
-    `held_physics_material` and `robot_physics_material`, static = dynamic = 0.75), so the pair finger / held object rubs at 0.75.
-    This replaces both by `value` (static = dynamic), to see whether a held object that slides in the hand needs more friction.
-    `events`: the env cfg's `events`. The fixed asset's material (randomised by FORGE in 0.25 to 1.25) is left alone."""
-    value = float(value)
-    if not value > 0.0:
-        raise ValueError(f"grasp_friction must be > 0, got {value}")
-    for name in ("held_physics_material", "robot_physics_material"):
-        term = getattr(events, name, None)
-        if term is None or "static_friction_range" not in term.params or "dynamic_friction_range" not in term.params:
-            raise ValueError(f"grasp_friction: this FORGE version's events have no {name} with a friction range")
-        term.params["static_friction_range"] = (value, value)
-        term.params["dynamic_friction_range"] = (value, value)
-    return events
+def apply_friction(task, *, robot=None, held=None):
+    """Friction of the robot's bodies and of the held object (static = dynamic). FORGE sets these three values ITSELF, after Isaac Lab's startup
+    events (factory_env.py `_set_default_dynamics_parameters`: set_friction(asset, cfg_task.<asset>_cfg.friction)), so the physics materials of
+    its EventCfg (forge_env_cfg.py) are overwritten and changing them does nothing (measured: grasp_friction on those events changed nothing).
+    The values to change are the task cfg's: 0.75 for the robot, the peg and the gear, 0.01 for the NUT (factory_tasks_cfg.py NutM16: half of
+    PegInsert's pad / object friction once PhysX averages the two). `task`: the env cfg's `task`. None leaves FORGE's value.
+    Raising the nut's own friction makes it harder to thread onto the bolt (the nut / bolt pair is averaged too): raise the robot's first."""
+    for name, value, cfg in (("robot_friction", robot, task.robot_cfg), ("held_friction", held, task.held_asset_cfg)):
+        if value is None:
+            continue
+        value = float(value)
+        if not value > 0.0:
+            raise ValueError(f"{name} must be > 0, got {value}")
+        cfg.friction = value
+    return task
 
 
 def material_summary(props) -> dict:
