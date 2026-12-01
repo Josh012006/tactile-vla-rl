@@ -37,6 +37,14 @@ def test_the_three_task_yamls_differ_only_in_what_belongs_to_the_task():
 
 
 # -- what FORGE calls a success -------------------------------------------------------------------------------------------------------------
+def test_the_three_task_yamls_recreate_the_physx_scene_before_every_reset_pass():
+    """The start of a (seed, round) is independent of the previous episode only with reset_rebuild 2 + reset_passes 2 (0/24 starts differ on the three tasks,
+    measured on the cluster, docs/envs/isaaclab_env.md 7.4): a YAML that loses one of the two keys brings the old residual back without any error."""
+    for task in ("peg_insert", *NEW_TASKS):
+        cfg = task_yaml(task)
+        assert cfg["reset_rebuild"] == 2 and cfg["reset_passes"] == 2, task
+
+
 def test_the_success_height_is_the_hole_depth_for_peg_and_gear_and_the_thread_pitch_for_the_nut():
     fixed = SimpleNamespace(height=0.02, thread_pitch=0.0015)
     assert success_z("peg_insert", fixed, 0.04) == pytest.approx(0.0008)

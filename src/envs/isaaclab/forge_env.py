@@ -434,13 +434,15 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         return torch.cat([q, cmd.unsqueeze(-1)], dim=-1).clone()
 
     def park_assets(self, steps: int):
-        """EXPERIMENT (server setting `reset_parking_steps`, default 0 = off): break every contact the held and the fixed
+        """Trial, no effect (server setting `reset_parking_steps`, default 0 = off): break every contact the held and the fixed
         asset have with each other and with the robot, so that nothing of the previous episode's contacts is left for the
         reset to start from. Both assets are moved PARK_HEIGHT_HELD / PARK_HEIGHT_FIXED metres above their environment
         (velocities zeroed), then the physics is stepped `steps` times with the robot's last targets still applied. FORGE's
         own reset puts the assets back (`_set_assets_to_default_pose`). Hypothesis being tested: the hidden PhysX contact state
         that makes a start depend on the previous episode (docs/envs/isaaclab_env.md N1) lives in contact pairs that exist when
-        the reset begins, and separating the pairs ends it. Not verified for the GPU pipeline."""
+        the reset begins, and separating the pairs ends it. REFUTED on the cluster: with the assets parked 3 / 4 m away for 2 steps the
+        start of a (seed, round) still depended on the previous episode (docs/envs/isaaclab_env.md 7.4). Kept for experiments only; the fix is
+        `rebuild_world` (`reset_rebuild: 2`)."""
         for asset, lift in ((self._held_asset, PARK_HEIGHT_HELD), (self._fixed_asset, PARK_HEIGHT_FIXED)):
             state = asset.data.default_root_state.clone()
             state[:, 0:3] = self.scene.env_origins
@@ -456,14 +458,17 @@ class ForgeEnvJointPosPi05(ForgeEnv):
               f"{steps} physics step(s) done", flush=True)      # trial only: proves in the server log that the parking ran
 
     def rebuild_world(self):
-        """EXPERIMENT (server setting `reset_rebuild`, default off): destroy the PhysX scene and create it again, so that nothing the
-        solver kept from the previous episodes is left. What differs between a start after a fresh server and after another episode is
+        """The fix for the Robotiq start state that depended on the previous episode (server setting `reset_rebuild`, YAML default 2 in
+        the three FORGE tasks; 0 = off): destroy the PhysX scene and create it again, so that nothing the solver kept from the previous
+        episodes is left. What differs between a start after a fresh server and after another episode is
         state INSIDE PhysX (docs/envs/isaaclab_env.md N1: nothing readable from Python differs before the gripper closes; the same sequence
         from a fresh server is bit-identical). `sim.reset()` (soft=False) is what DirectRLEnv.__init__ calls once: the timeline is stopped
         and played, the assets drop their views and create them again (AssetBase._initialize_callback), the PxScene is built again from
         the USD. What FORGE sets AFTER that call in its own __init__ and that lives in PhysX (the startup events, the link inertias,
         the three frictions) is done again, in the same order. Python side nothing changes: the reset that follows writes every state.
-        Not verified on the cluster: first measure with SWEEP="reset_rebuild=1" (tests/test_isaac_finger_sweep.py, `differ` must be 0)."""
+        Measured (L40S, Robotiq): `reset_rebuild: 2` with `reset_passes: 2` gives `differ` 0/24 and exactly 0.0 mm on PegInsert, GearMesh
+        and NutThread (tests/test_isaac_finger_sweep.py, tests/test_isaac_fidelity.py); one call takes 2.1 s (1 env) to 2.8 s (64 envs);
+        no memory growth over 200 calls (tests/test_isaac_reset_drift.py)."""
         import time
         from isaaclab_tasks.direct.factory import factory_utils
         t0 = time.perf_counter()
@@ -478,7 +483,7 @@ class ForgeEnvJointPosPi05(ForgeEnv):
             raise RuntimeError("rebuild_world: an asset was not initialised again by sim.reset()")
         print(f"[env_server] rebuild_world: PhysX scene created again in {time.perf_counter() - t0:.2f} s", flush=True)
 
-    def reset_lockstep(self, seed=None, passes: int = 1, parking_steps: int = 0, rebuild: bool = False):
+    def reset_lockstep(self, seed=None, passes: int = 1, parking_steps: int = 0, rebuild=0):
         """The REAL FORGE reset of ALL environments together, then one hold step so the cameras show the new state.
         This is the only reset of the server: it starts a round (episode_manager.py).
 
@@ -486,14 +491,17 @@ class ForgeEnvJointPosPi05(ForgeEnv):
           env.reset(): that would reseed a second time, non-deterministically; see the notes in isaaclab/utils/seed.py).
           All randomizations of FORGE (peg and socket pose noise, force threshold, ...) are batched draws from that one
           generator, so the start state of environment i is a function of (seed, num_envs, i): reproducible for a fixed
-          num_envs: bit for bit when the same sequence of resets and steps is replayed from a fresh server, and up to a small
-          dependence on the episode that ran just before otherwise (Robotiq only, measured by
-          tests/test_isaac_fidelity.py::test_where_a_reset_diverges). NOT equal to what a single environment gets from the same seed.
-        passes: the whole reset is repeated this many times (YAML `reset_passes`): the start state otherwise depends a
-          little on the episode that ran before (measured on the Robotiq, see the task YAML).
+          num_envs: bit for bit when the same sequence of resets and steps is replayed from a fresh server, and, with
+          `reset_rebuild: 2` + `reset_passes: 2`, independent of the episode that ran just before (without it, on the Robotiq, a
+          small dependence, tests/test_isaac_fidelity.py::test_where_a_reset_diverges). NOT equal to what a single environment gets from the same seed.
+        passes: the whole reset is repeated this many times (YAML `reset_passes`, 2): the last pass is the one whose closure of the hand
+          sets the start state (with `rebuild` 2 it starts from a fresh PhysX scene; see the task YAML).
         parking_steps: if > 0, `park_assets(parking_steps)` runs once before the first pass (setting `reset_parking_steps`;
           0 = the reset as it always was).
-        rebuild: if True, `rebuild_world()` runs once before the first pass (setting `reset_rebuild`; False = the reset as it always was).
+        rebuild: setting `reset_rebuild`. 0/False = off; 1/True = `rebuild_world()` runs once before the first pass (partial: nut 11/24
+          environments still differ); 2 = it runs before EVERY pass, so the last closure of the hand on the object starts from a PhysX
+          scene created again, with the same visible state whatever the previous episode (0/24 differ on the three tasks, with passes=2).
+          Needs passes >= 2 (1 was not enough, measured).
         After the reset one hold step is taken so that the TiledCameras have rendered the new state (DirectRLEnv.reset
         renders nothing unless cfg.rerender_on_reset is set). Its cost: one control step of physics, as before.
         """
@@ -501,11 +509,16 @@ class ForgeEnvJointPosPi05(ForgeEnv):
             raise ValueError(f"passes must be >= 1, got {passes}")
         if parking_steps < 0:
             raise ValueError(f"parking_steps must be >= 0, got {parking_steps}")
-        if rebuild:
+        rebuild = int(rebuild)
+        if rebuild not in (0, 1, 2):
+            raise ValueError(f"rebuild must be 0 (off), 1 (before the first pass) or 2 (before every pass), got {rebuild}")
+        if rebuild == 1:
             self.rebuild_world()
         if parking_steps > 0:
             self.park_assets(parking_steps)
         for _ in range(passes):
+            if rebuild == 2:
+                self.rebuild_world()
             if seed is not None:
                 from isaaclab.utils.seed import configure_seed
                 configure_seed(int(seed), torch_deterministic=True)

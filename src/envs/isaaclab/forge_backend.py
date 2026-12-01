@@ -153,7 +153,7 @@ def build_env(cfg: dict, device: str = "cuda:0"):
 class ForgeSim:
     """episode_manager.SimAdapter for a ForgeEnvJointPosPi05."""
 
-    def __init__(self, env, profile, gripper_obs: str, reset_passes: int, reset_parking_steps: int = 0, reset_rebuild: bool = False):
+    def __init__(self, env, profile, gripper_obs: str, reset_passes: int, reset_parking_steps: int = 0, reset_rebuild: int = 0):
         if gripper_obs not in GRIPPER_OBS_MODES:
             raise ValueError(f"gripper_obs must be one of {GRIPPER_OBS_MODES}, got {gripper_obs!r}")
         if int(reset_passes) < 1:
@@ -161,8 +161,8 @@ class ForgeSim:
         if int(reset_parking_steps) < 0:
             raise ValueError(f"reset_parking_steps must be >= 0, got {reset_parking_steps}")
         self.env, self.profile, self.gripper_obs, self.reset_passes = env, profile, gripper_obs, int(reset_passes)
-        self.reset_parking_steps = int(reset_parking_steps)       # EXPERIMENT, 0 = off: ForgeEnvJointPosPi05.park_assets
-        self.reset_rebuild = bool(reset_rebuild)                  # EXPERIMENT, False = off: ForgeEnvJointPosPi05.rebuild_world (PhysX scene created again at every reset)
+        self.reset_parking_steps = int(reset_parking_steps)       # trial without effect, 0 = off: ForgeEnvJointPosPi05.park_assets
+        self.reset_rebuild = int(reset_rebuild)                    # 0 = off, 1 = PhysX scene created again once per reset, 2 = before every pass (YAML default 2): ForgeEnvJointPosPi05.rebuild_world
         self.num_envs = env.num_envs
         self._trace_armed, self._trace = False, None     # debug ops trace_next_reset / reset_trace
 
@@ -414,7 +414,7 @@ def build_backend(cfg: dict, device: str = "cuda:0"):
     """(ManagerBackend, env): the environment, the manager and the protocol layer."""
     env, profile = build_env(cfg, device)
     sim = ForgeSim(env, profile, cfg.get("gripper_obs", "normalized"), int(cfg.get("reset_passes", 1)),
-                   int(cfg.get("reset_parking_steps", 0)), bool(cfg.get("reset_rebuild", False)))
+                   int(cfg.get("reset_parking_steps", 0)), int(cfg.get("reset_rebuild", 0)))
     manager = VectorEnvManager(
         sim, max_steps=int(cfg["max_steps_per_episode"]), success_hold_steps=int(cfg.get("success_hold_steps", 1)),
         auto_reset=bool(cfg.get("auto_reset", True)), seed=int(cfg.get("env_seed", 0)))

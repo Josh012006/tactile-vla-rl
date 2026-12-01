@@ -24,10 +24,10 @@ Isaac Lab 2.3.0, torch 2.7.0**. Nothing is claimed beyond what was measured; wha
 
 | Guaranteed (measured) | Not guaranteed (measured) |
 |---|---|
-| The **same sequence** of `reset` / `step`, replayed from a fresh server, gives **bit-identical** observations (tactile included) | The start of a `(seed, round)` **after another episode** (Robotiq only): about 1 environment in 3 starts slightly elsewhere, median 0.01 to 0.06 mm on the peg, rarely 1 to 11 mm |
-| The environments of a round are **exactly independent** of one another | The start also depends on `num_envs` and on the environment index |
-| The reset is bit-identical **up to the closing of the gripper** on the peg | The images (rendering) were not compared bit for bit |
-| With the Franka, the start does **not** depend on the previous episode | Another GPU, driver or Isaac version was not tested |
+| The **same sequence** of `reset` / `step`, replayed from a fresh server, gives **bit-identical** observations (tactile included) | The start also depends on `num_envs` and on the environment index |
+| The start of a `(seed, round)` is **the same whatever ran before** with `reset_rebuild: 2` + `reset_passes: 2` (the three FORGE YAMLs): 0 of 24 starts differ, exactly 0.0 mm and 0.0 rad, on PegInsert, GearMesh and NutThread | The images (rendering) were not compared bit for bit |
+| The environments of a round are **exactly independent** of one another | Another GPU, driver or Isaac version was not tested |
+| Without `reset_rebuild` (value 0) the Robotiq start depends on the previous episode (8 / 22 / 24 starts of 24 differ on peg / gear / nut): see N1 | No drift of memory or time over 100 rounds (200 scene creations); thousands of rounds were not run |
 
 ---
 
@@ -68,7 +68,7 @@ peg.
 | NutThread | `configs/task/nut_thread_forge.yaml` | `Isaac-Forge-NutThread-Direct-v0` | "Screw the nut onto the bolt." | 450 | `fixed.thread_pitch * success_threshold` (`src/envs/task_geometry.py`) |
 
 Everything else in the two new YAMLs is PegInsert's and **was not measured for them**: the Robotiq grip (`finger_effort`, `fingerpad_length`, chosen so that the *peg* is neither crushed nor lost),
-the PD gains, `reset_passes`, the camera. The observation key `peg_socket_offset` is kept for the three tasks (held object minus target pose), so that the demonstrations, the policy and
+the PD gains, the camera. `reset_passes` and `reset_rebuild` **were measured** on the three tasks (section 7). The observation key `peg_socket_offset` is kept for the three tasks (held object minus target pose), so that the demonstrations, the policy and
 the clients keep one format. The server tells its task in `spec["robot"]["task"]` (the teleop client reads it). Prompt, grip and the reset of the held object are to be checked on the
 cluster with the new YAMLs (`pytest tests/test_isaac_fidelity.py --isaac --isaac-config configs/task/<task>_forge.yaml -s`, and a few resets seen from the teleop client).
 
@@ -154,7 +154,9 @@ Measured start-up: 25 to 55 s (N = 1 to 64), plus the USD construction on the ve
 | `arm_stiffness`, `arm_damping` | 400, 60 | arm PD gains |
 | `disable_sleep` | false | (no measured effect on reproducibility) |
 | `enhanced_determinism` | true | deterministic GPU PhysX solver; **identical for all the data of an experiment** |
-| `reset_passes` | 2 | number of chained resets at each `reset` (each costs a real reset) |
+| `reset_passes` | 2 | number of chained resets at each `reset` (each costs a real reset); must stay 2 with `reset_rebuild: 2` (1 is not enough, 3 gives nothing more) |
+| `reset_rebuild` | 2 | 0 = off; 1 = the PhysX scene is created again once per `reset`, before the first pass (partial); **2 = before every pass: the start of a `(seed, round)` no longer depends on the previous episode (Robotiq)**. Costs 2.1 to 2.8 s per scene creation, twice per `reset` (section 6) |
+| `reset_parking_steps` | 0 | trial without effect (assets moved away before the reset, section 7.4); keep 0 |
 | `finger_stiffness`, `finger_damping`, `finger_effort`, `fingerpad_length`, `robot_usd`, `tactile_exclude_zone_joints`, `reset_grip_open_width` | (commented out) | optional Robotiq settings |
 | `physx_<field>` (via `--set`) | | any field of Isaac Lab's `PhysxCfg`, converted to the field's type |
 | `server_host`, `server_port` | `0.0.0.0`, 8102 | `server_port: 0`: the OS chooses a free port when the socket is opened; the `ready` line gives it |
@@ -286,6 +288,28 @@ One update per round of N complete episodes of 150 steps (`update_per: episode`,
 steps: in reality, an environment that succeeds early waits for the others (idle steps), which these tables do not model; `Collector.total_idle_steps`
 measures it on real data.
 
+### Cost of `reset_rebuild: 2` (NutThread, 450 steps, 1 December 2026)
+
+Same test (`tests/test_isaac_cost.py`, L40S, `--isaac-config configs/task/nut_thread_forge.yaml`, 10 resets per size), once with the default
+(`reset_rebuild` 0) and once with `--isaac-set reset_rebuild=2` (reports `env_cost_20261201_134711.json` and `env_cost_20261201_141539.json`):
+
+| N | reset (s) without | reset (s) with | extra per reset | step (ms) without / with | VRAM of the process at the end (MiB) without / with | episodes / h (450 steps) without / with |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 9.37 | 13.64 | +4.27 s | 510 / 501 | 8151 / 8183 | 15.57 / 15.48 |
+| 4 | 12.65 | 17.02 | +4.37 s | 531 / 534 | 8444 / 8348 | 72.24 / 72.34 |
+| 16 | 15.96 | 20.62 | +4.66 s | 592 / 598 | 8613 / 8679 | 186.4 / 181.4 |
+| 64 | 20.81 | 26.50 | +5.69 s | 684 / 675 | 9927 / 9913 | 613.5 / 596.3 |
+
+Reading:
+- One scene creation takes 2.1 s (N = 1), 2.2 (N = 4), 2.3 (N = 16), 2.8 s (N = 64); there are two per `reset` (`reset_passes: 2`), hence +4.3 to +5.7 s.
+  Linear fit of the reset time: fixed part 11.4 s → 15.7 s, per environment 0.155 s → 0.177 s.
+- The step time and the VRAM do not change (the differences are within the noise of the measurement: they go both ways). The fit of the VRAM
+  stays at 8216 / 8213 MiB fixed + 26.7 MiB per environment.
+- Per round of 450 steps this is about **+2 %** of the time at every N (episodes per hour: -0.6 %, +0.1 %, -2.7 %, -2.8 %). For a 300-step GearMesh
+  round it is more (about 2.5 %), for a 150-step PegInsert round about 5 % (**estimated** from the step times above, not measured).
+- No drift over 100 rounds (`tests/test_isaac_reset_drift.py`, N = 16, 200 scene creations): the memory of the process goes up by 66 MiB once (first
+  rounds) then stays flat, and the reset time does not grow (`reports/reset_drift_rb2.json`, same test without the rebuild: `reset_drift_norb.json`).
+
 ### Limits of these figures
 
 - **Measured only at N = 1, 4, 16, 64.** Nothing beyond 64; the gain per GiB is already falling (76 → 32), do not extrapolate to large N without
@@ -294,8 +318,10 @@ measures it on real data.
   increase.
 - A single machine (L40S), a single robot profile, 224×224 cameras; changing `camera_size` or the robot changes the costs.
 - Several real servers (several GPUs) were not measured; the multi-server client is tested on the CPU side with fake servers.
-- Test durations: fidelity ≈ 20 min, cost (4 sizes) ≈ 11 min, one finger-sweep setting ≈ 7 min; an interactive `salloc` is killed at its time limit
-  (≈ 25 to 35 min observed), hence `jobs/job_isaac_tests.sh` (4 h).
+- Measured with the rebuild only up to N = 64 and 100 rounds: **thousands of rounds** (a whole training) were not run, nor the scene creation time at N > 64.
+- Test durations with `reset_rebuild: 2`: fidelity 26 to 35 min (PegInsert 25:43, GearMesh 30:54, NutThread 34:34), cost (4 sizes, 10 resets) ≈ 28 min
+  (≈ 24 min without), one finger-sweep setting ≈ 8 to 10 min, drift test (100 rounds, N = 16) ≈ 38 min; an interactive `salloc` is killed at its time
+  limit (≈ 25 to 35 min observed), hence `jobs/job_isaac_tests.sh` (4 h).
 
 ---
 
@@ -304,7 +330,8 @@ measures it on real data.
 There are **two** different properties, often confused:
 
 1. *"The same sequence of calls gives the same results."* **Guaranteed.**
-2. *"The start of `(seed, round)` is the same whatever ran before."* **Not guaranteed** with the Robotiq.
+2. *"The start of `(seed, round)` is the same whatever ran before."* **Guaranteed** with `reset_rebuild: 2` and `reset_passes: 2` (the default of the three
+   FORGE YAMLs); **not guaranteed** with the Robotiq when `reset_rebuild` is 0.
 
 ### 7.1 Guaranteed
 
@@ -320,8 +347,12 @@ bit-for-bit equality over long sequences. The mechanism (deterministic GPU PhysX
 **G2. Independence of the environments of a round.** Driving environment 0 violently changes **nothing** (difference 0.0) in the other environments, on
 joints, force, offset, tactile, gripper effort, peg. Test: `test_the_environments_of_a_round_are_independent`.
 
-**G3. A clean reset up to the grasp.** The physical reset is bit-identical up to the closing of the gripper on the peg (physics step ~36 to 42 of the first
-pass, out of 134 reset steps); before that, floor 0. With the **Franka**, another episode before the reset changes nothing (0 difference on 361 tensors).
+**G3. A start that does not depend on the previous episode.** With `reset_rebuild: 2` and `reset_passes: 2`, the start of a `(seed, round)` obtained
+after another episode is **identical** to the one obtained after a simple reset: 0 of 24 environment starts differ (4 environments × 6 starts), worst
+difference exactly 0.0 mm and 0.0 rad on the held object and the joints, on PegInsert, GearMesh and NutThread (`tests/test_isaac_finger_sweep.py` and
+`tests/test_isaac_fidelity.py`, which compares with exact equality, no tolerance: 9 tests out of 9 per task). Before the grasp the physical reset is
+bit-identical anyway (floor 0 up to the closing of the gripper, physics step ~36 to 42 of the first pass for the peg and the gear, ~70 to 73 for the nut).
+With the **Franka**, another episode before the reset never changed anything (0 difference on 361 tensors). Mechanism and cost: sections 7.3 and 6.
 
 **G4. Valid and varied starts.** Every start remains a valid FORGE start; two different `(seed, round)` give different starts (~2.6 cm of offset difference
 between two rounds, test `test_start_states_are_valid_and_diverse`); the next round is indeed the next seed (`test_next_round_is_the_next_seed`).
@@ -331,23 +362,18 @@ between two rounds, test `test_start_states_are_valid_and_diverse`); the next ro
 
 ### 7.2 Not guaranteed
 
-**N1. The start of a `(seed, round)` after another episode (Robotiq only).** Comparison of the start of `(seed, round 0)` after a simple reset against the
-same start after 24 steps of another seed, 4 environments × 6 starts = 24 "environment starts" (default setting):
+**N1. The start of a `(seed, round)` after another episode (Robotiq, only with `reset_rebuild: 0`): resolved by `reset_rebuild: 2`.** Comparison of the
+start of `(seed, round 0)` after a simple reset against the same start after 24 steps of another seed, 4 environments × 6 starts = 24 "environment starts":
 
-| Measure | Value |
-|---|---|
-| starts that differ | 8 out of 24 (6 to 8 out of 24 depending on the settings tried) |
-| median difference on the peg, when there is one | 0.01 to 0.06 mm |
-| worst difference observed | 5.2 mm (default setting); 1 to 11 mm depending on the settings |
-| maximum difference on the joints | up to 1.4e-2 rad |
+| Task | `reset_rebuild` 0 (old default): starts that differ, worst difference on the held object | `reset_rebuild: 2` + `reset_passes: 2` |
+|---|---|---|
+| PegInsert | 8 of 24, worst 5 mm (median 0.01 to 0.06 mm, joints up to 1.4e-2 rad) | **0 of 24, 0.0 mm** |
+| GearMesh | 22 of 24, worst 21 mm | **0 of 24, 0.0 mm** |
+| NutThread | 24 of 24, worst 7 mm, up to ~2° on the quaternion of the nut | **0 of 24, 0.0 mm, 0.0 rad** |
 
-Concrete consequences:
-- the start obtained remains a valid FORGE start;
-- two evaluations of the "same round" made with different histories start from an **almost** identical state, not strictly identical; `run_fixed_rounds`
-  therefore fixes the mapping `(seed, round) → start` **up to that difference**;
-- the trajectories that follow such a start are not guaranteed identical (contacts: the difference can grow);
-- a bit-for-bit replay is guaranteed only if the **whole sequence** (resets, steps, actions) is identical from a fresh server (G1), which, for a training
-  run, also supposes identical actions.
+What remains true when someone runs a server with `reset_rebuild: 0` (old runs, other experiments): the start obtained is a valid FORGE start, but two evaluations of
+the same round made with different histories start from a slightly different state, and the trajectories that follow are not guaranteed identical.
+Bit-for-bit replay of a whole sequence (G1) is guaranteed either way.
 
 **N2. The start depends on `(seed, round, num_envs, i)`.** Changing `num_envs` changes the starts; the start of environment `i` of a server with N
 environments is not that of a server with a single environment. Compare runs at the same `num_envs`. (With several servers, the seed of server *k* is
@@ -358,21 +384,34 @@ shifted by `k × SEED_STRIDE`, 1 000 003.)
 **N4. Other hardware or version.** All the measurements: L40S, Isaac Sim 5.1, Isaac Lab 2.3.0, torch 2.7.0. Another GPU, driver or version may change the
 bits.
 
-**N5. Any change to the sequence or the configuration.** One more `reset` or `step`, another `reset_passes`, `enhanced_determinism`, a PD gain, a finger
+**N5. Any change to the sequence or the configuration.** One more `reset` or `step`, another `reset_passes` or `reset_rebuild`, `enhanced_determinism`, a PD gain, a finger
 setting: this changes the following states. The server's `debug` operations (`state_dump`, `trace_next_reset`, etc.) are test tools: do not call them
 during data collection.
 
-**N6. Effect on the science, not measured.** A difference of the order of a hundredth of a millimetre in the median is very small compared with the
-dispersion of FORGE's starts; the effect on a success rate over hundreds of episodes **was not measured**.
+**N6. Effect on the science.** For PegInsert the statistics are unchanged by the rebuild (mean peg-tip distance 45.081 mm with it, 45.079 mm without; same
+grasp: nothing lost, same slip), so the existing demonstrations, SFT runs and RL runs made without it stay valid; their starts differ from the new ones only
+by the old residual (median hundredths of a millimetre). For GearMesh the grasp is better with the rebuild (lost 1 → 0 of 24, slip maximum 9.7 → 1.8 mm,
+tactile peak 143 → 116 N). The effect of the old residual on a success rate over hundreds of episodes was not measured and no longer needs to be.
 
-### 7.3 Cause (located, not fixed)
+### 7.3 Cause and fix
 
-- The reset is identical up to the closing of the gripper on the peg; there, float-level differences (1e-9 to 1e-6) are amplified by a factor 100 to 1000
-  per step during 3 to 4 steps, then saturate around 1e-4; the second reset pass erases them in most environments (hence `reset_passes: 2`).
-- It is a **hidden state in PhysX's contact solver**, neither readable nor resettable from Python.
-- It is not: body sleeping (`disable_sleep` has no effect), the taxels (same differences with or without tactile zones in the old repository), finger
-  damping or stiffness, the PhysX friction parameters tested.
+- The reset is identical up to the closing of the gripper on the held object; there, float-level differences (1e-9 to 1e-6: the first difference appears at
+  the first contact of a pad with the object, ~1e-6 rad on the joints and 3e-7 on the object) are amplified by about ×650 in two physics steps (for the nut,
+  velocity differences of 1 to 26 rad/s), then saturate around 1e-4. The second reset pass erased them in most environments (hence `reset_passes: 2`), not in all.
+- The difference comes from state that PhysX keeps **inside its scene**: nothing readable from Python differs before the contact, and the adapter of the gripper
+  (width → angle, mimic columns) holds no state from one episode to the next.
+- It is not: body sleeping (`disable_sleep` has no effect), the finger gains and damping, the PhysX friction parameters tested, the solver (PGS breaks the
+  grasp), the taxels (same differences with or without tactile zones in the old repository; the tactile variant replaces the stock convex-decomposition
+  pads by 56 boxes of 4 mm, so these are not the cause either), the contacts left by the previous episode (assets parked 3 m and 4 m away for 2 steps: no effect), nor the
+  GPU context (the scene was destroyed, the context was not).
+- **The fix: create the PhysX scene again** (`sim.reset()`, then FORGE's startup events, the link inertias and the three frictions, which FORGE sets after that call and which
+  live in PhysX; `ForgeEnvJointPosPi05.rebuild_world`). With `reset_rebuild: 2` this is done before **each** of the two passes: the first pass still diverges at the
+  first pad / object contact (a fresh scene does not remove that), but the **last** pass closes the gripper in a fresh scene whose visible state (poses, joints) is identical
+  whatever the history, and its closure erases the first pass's differences. `reset_rebuild: 1` (once, before the first pass) is only partial (nut 11 of 24 differ, 14 of 24
+  with `reset_passes: 3`). Why the first pass still diverges in a fresh scene is not explained and does not matter for the fix.
 - The Robotiq grasp saturates the finger motor at 6.0 N·m during the grasp: stiffness and damping therefore do not change the clamping force.
+- Not tried: the mimic joints of the Robotiq asset (`physxMimicJoint:rotZ` with natural frequency 1e6 on the right outer knuckle, `rotX` at 1000 Hz on the inner
+  fingers); they would be a cheaper fix, but the rebuild works.
 
 ### 7.4 What was tried (`tests/test_isaac_finger_sweep.py`, 4 environments × 6 starts)
 
@@ -380,25 +419,30 @@ dispersion of FORGE's starts; the effect on a success rate over hundreds of epis
 |---|---|
 | `reset_passes` 2 instead of 1 | 1.5 → 0.2 mm on one seed (measurement from the old repository); a 3rd pass brings nothing; adopted |
 | `disable_sleep` | no effect |
-| `finger_damping` 20 / 100 / 500, `finger_stiffness` 2000 | still 6 to 8 starts out of 24 |
+| `finger_damping` 20 / 100 / 500, `finger_stiffness` 2000 | still 6 to 8 starts out of 24 (peg) |
 | `physx_friction_correlation_distance` 0.0005, `physx_friction_offset_threshold` 0.002 | still 6 to 8 out of 24 |
 | `finger_effort` 3 | 7/24, worst difference 1.2 mm, but tactile force divided by ~2 and pegs lost: changes the task, rejected |
 | `physx_solver_type` 0 (PGS) | breaks the grasp (peg dropped in 18 cases out of 24) |
 | `physx_friction_correlation_distance` 5e-5 | the server stops (exit code 1), cause not investigated |
+| `reset_parking_steps` 2 (assets moved 3 / 4 m away before the reset) | no effect |
+| friction (`robot_friction`, `held_friction`) | changes the grasp of the nut, not the residual (24/24 whatever the value) |
+| `reset_rebuild: 1` | NutThread 11 of 24 differ, worst 3.05 mm; with `reset_passes: 3`, 14 of 24: partial |
+| **`reset_rebuild: 2`** (+ `reset_passes: 2`) | **0 of 24 on PegInsert, GearMesh, NutThread, 0.0 mm**; adopted |
+| `reset_rebuild: 2` + `reset_passes: 3` | identical to passes 2 (0 of 24): nothing gained, one more reset paid |
+| `reset_rebuild: 2` + `reset_passes: 1` | not enough (measured) |
 
-What would remain: the mimic joints or the collision shapes of the Robotiq asset, or the inside of PhysX. Judged not worth it: it would force redoing the
-demonstrations and the SFT.
+Reports: `reports/finger_sweep_val_peg.json`, `reports/finger_sweep_val_gear.json`, and the logs of the jobs `isaac_tests_12003393` to `12003397`.
 
 ### 7.5 Usage recommendations
 
-1. **Compare conditions on the same sequence of rounds, from a fresh server, with the same `num_envs`.**
-2. Keep `enhanced_determinism`, `reset_passes` and the whole YAML identical for **all** the data of an experiment; record with each run the YAML, the git
+1. Keep `reset_rebuild: 2` and `reset_passes: 2` (the YAMLs' default) for **all** the data of an experiment with the Robotiq; do not mix data collected with and
+   without the rebuild when the start matters.
+2. Compare conditions on the same sequence of rounds, from a fresh server, with the same `num_envs` (N2 still holds).
+3. Keep `enhanced_determinism` and the whole YAML identical for **all** the data of an experiment; record with each run the YAML, the git
    commit and the Isaac Sim / Isaac Lab versions.
-3. For an evaluation, `run_fixed_rounds` with the same `rounds` and the same `seed`; state the result as "same `(seed, round)`", **not** "same states bit
-   for bit".
-4. If independence from the history were essential (touch aside), the `franka` profile has it; it has no taxels and therefore does not answer the research
-   question.
-5. Do not call the `debug` operations during a collection.
+4. For an evaluation, `run_fixed_rounds` with the same `rounds` and the same `seed`: the same `(seed, round)` now gives the same start whatever ran before.
+5. Budget the reset: +4.3 to +5.7 s per `reset`, i.e. about 2 % of a 450-step round (section 6).
+6. Do not call the `debug` operations during a collection.
 
 ---
 
@@ -409,20 +453,24 @@ demonstrations and the SFT.
 | `uv run pytest tests -q` | CPU tests (the ones that need Isaac are skipped): protocol, client/server, manager, tracker, collector, cost, static architecture tests, demonstrations |
 | `SLURM_SUBMIT_DIR=$PWD bash jobs/job_isaac_tests.sh tests/test_isaac_fidelity.py` | fidelity: what survives a reset, reset divergence, dependence on the previous episode, valid starts, independence, long run, bit-exact sequence |
 | `COST_NUM_ENVS=1,4,16,64 SLURM_SUBMIT_DIR=$PWD bash jobs/job_isaac_tests.sh tests/test_isaac_cost.py` | time and VRAM as a function of N (other variables: `COST_STEPS`, `COST_RESETS`, `COST_MEASURED_EPISODE`, `COST_ROLLOUT_STEPS`, `COST_EPISODE_STEPS`) |
-| `SLURM_SUBMIT_DIR=$PWD SWEEP="default;finger_damping=50" SWEEP_TAG=x bash jobs/job_isaac_tests.sh tests/test_isaac_finger_sweep.py` | sweep of finger / PhysX settings against the residual (3 settings per job, ≈ 7 min each); report `reports/finger_sweep_<tag>.json` |
+| `SLURM_SUBMIT_DIR=$PWD SWEEP="default;finger_damping=50" SWEEP_TAG=x bash jobs/job_isaac_tests.sh tests/test_isaac_finger_sweep.py` | sweep of finger / PhysX settings against the residual (3 settings per job, ≈ 8 to 10 min each with the rebuild); report `reports/finger_sweep_<tag>.json`. `SWEEP="reset_rebuild=0"` reproduces the old residual, the default (the YAML) must give `differ` 0/24 |
+| `SLURM_SUBMIT_DIR=$PWD bash jobs/job_isaac_tests.sh tests/test_isaac_reset_drift.py --isaac-config configs/task/nut_thread_forge.yaml` | memory and reset time over `DRIFT_RESETS` rounds (default 100, N = `DRIFT_NUM_ENVS` 16); report `reports/reset_drift_<DRIFT_TAG>.json`; a measurement, no threshold |
+| the same fidelity command followed by `--isaac-config configs/task/<task>_forge.yaml` (the extra arguments go to pytest) | the fidelity tests for GearMesh and NutThread (≈ 31 and 35 min) |
 
-The Isaac tests accept `--isaac-config` and `--isaac-set KEY=VALUE` to change the YAML or a setting. The static tests check among other things that no file of
+The Isaac tests accept `--isaac-config` and `--isaac-set KEY=VALUE` (applied to every server) to change the YAML or a setting, e.g. `--isaac-set reset_rebuild=0` for the old behaviour. The static tests check among other things that no file of
 `src/envs/` imports a simulator or torch, nor the `isaaclab` subpackage.
 
 ---
 
 ## 9. What was not measured
 
-- N > 64 (and the real VRAM / time at large N); several servers on several GPUs with Isaac.
+- N > 64 (and the real VRAM / time at large N, including the scene creation time at N > 64); several servers on several GPUs with Isaac.
+- Drift of memory and time over **thousands** of rounds with the rebuild (100 rounds, N = 16 were measured: flat).
 - Bit-for-bit equality over long sequences (> 20 steps) and of the image rendering.
 - Another GPU, driver or version of Isaac Sim / Isaac Lab.
-- The effect of the start residual (N1) on a success rate or on the comparison of two policies.
+- Why the first reset pass still diverges in a fresh scene; whether the Robotiq mimic joint settings would remove the divergence at its source (not needed).
 - The cause of the server crash with `physx_friction_correlation_distance=5e-5`.
-- GearMesh and NutThread in this environment: the YAMLs exist, nothing was run (no Isaac Sim where they were written). The Isaac task ids, the grip on the gear / the nut, the length of the episodes,
-  the success test (`task_geometry`), the reset passes, whether `success_hold_steps: 5` is reachable for the nut.
+- GearMesh and NutThread: the fidelity (9 tests out of 9), the start reproducibility and the grasp (GearMesh: lost 0 of 24, slip 1.06 mm on average, 1.76 mm maximum) were measured;
+  **not measured**: that the nut actually threads on the bolt when driven by an operator (teleoperation check pending), the grasp of the gear over hundreds of seeds,
+  the demonstrations and the success rates of the scripted generators, whether `success_hold_steps: 5` is reachable for the nut.
 - The loss / crushing of the peg over hundreds of seeds for the settings of the sweep (the criterion that had fixed `finger_effort = 6`).

@@ -202,7 +202,7 @@ def test_where_a_reset_diverges(isaac_pool, reports_dir):
             a2 = trace_of_reset(env, seed, rnd)
             run_script(env, seed=5, rnd=0)
             b = trace_of_reset(env, seed, rnd)
-            floor = max(float(v.max()) for g, v in trace_differences(a, a2).items())
+            floor = max(float(v[1:].max()) for g, v in trace_differences(a, a2).items())      # from record 1: record 0 is the state left by the previous episode (a and a again follow different ones)
             diff = trace_differences(a, b)
             joints, bodies, phases = a["joint_names"], a["body_names"], a["phases"]
             print(f"\n== start seed={seed} round={rnd}: {len(phases) - 2} physics steps in the reset; floor (identical history): {floor:.1e};"

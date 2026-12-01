@@ -29,7 +29,7 @@ clone_in_fabric: false
 # FORGE's reset acts on ALL environments and steps the physics, so the environments of a server start their episodes together
 # (a round, with the real reset) and each runs its own episode; one that ended waits, held in place, until the others have ended,
 # then the next round starts (src/envs/episode_manager.py). The start state of every environment is a function of
-# (seed, round, num_envs) up to a small dependence on the previous episode (see reset_passes); the same sequence of resets and
+# (seed, round, num_envs) exactly (reset_rebuild: 2 removes the dependence on the previous episode); the same sequence of resets and
 # steps from a fresh server is bit-identical, so a run is replayed exactly by running the same sequence again.
 env_seed: 0               # default seed of the sequence of rounds (a client reset(seed=...) overrides it)
 auto_reset: true          # the next round starts by itself when the last episode of the round ends (false: the client resets)
@@ -75,19 +75,25 @@ disable_sleep: false
 # PhysX deterministic GPU solver: identical results for an identical sequence of resets and steps. Must be the same for ALL
 # the data of an experiment.
 enhanced_determinism: true
-# The reset (reseed + reset) is done this many times. Measured (L40S, Robotiq, 4 envs, tests/test_isaac_fidelity.py): the reset
-# is clean until the gripper closes on the peg; there float-level differences are amplified: after another episode 6 to 8
-# environments of 24 start somewhere else, by a median of 0.01 - 0.06 mm on the peg and, rarely, by 1 - 11 mm (joints up to
-# 1.4e-2 rad); none with the Franka. expo-ft measured 1.5 -> 0.2 mm on one seed with 2 passes instead of 1; a third pass gave
-# nothing more. Every pass costs one real reset.
-# NOT FIXED, on purpose (tests/test_isaac_finger_sweep.py, 4 envs x 6 starts): the count stays at 6-8 environments of 24 for
-# finger_damping 20 / 100 / 500, finger_stiffness 2000, physx_friction_correlation_distance 0.0005,
-# physx_friction_offset_threshold 0.002; finger_effort 3 gives 7/24 and worst 1.2 mm but halves the tactile force and loses pegs;
-# physx_solver_type 0 (PGS) breaks the grasp (peg dropped in 18 of 24). The cause is state inside PhysX's contact solver that none
-# of these parameters reaches; what is left (the mimic joints / collision shapes of the Robotiq asset) was judged not worth
-# redoing the demos and SFT for. What holds: the same sequence of resets and steps from a fresh server is bit-identical, so
-# compare conditions on the same sequence of rounds. physx_<field> sets any field of Isaac Lab's PhysxCfg (server restart).
+# The reset (reseed + reset) is done `reset_passes` times, and before every pass the PhysX scene is created again (`reset_rebuild: 2`).
+# Why: the Robotiq closing on the object amplifies state that PhysX keeps INSIDE the scene (nothing readable from Python differs
+# before the gripper closes), so without it the start of a (seed, round) depended on the previous episode: after another episode
+# 8 environments of 24 (PegInsert), 22/24 (GearMesh) and 24/24 (NutThread) started elsewhere, by up to 5 / 21 / 7 mm on the held
+# object (tests/test_isaac_fidelity.py, tests/test_isaac_finger_sweep.py). With reset_rebuild 2 + reset_passes 2: 0/24 on the three
+# tasks, exactly 0.0 mm and 0.0 rad, and the fidelity tests (exact equality, no tolerance) pass 9/9 per task. The first pass still
+# diverges at the first pad / object contact; the LAST pass starts from a fresh PhysX scene with the same visible state, closes the
+# gripper again and erases it. reset_passes 1 is not enough (measured), 3 gives nothing more.
+# reset_rebuild 0 = off (old behaviour), 1 = once before the first pass (partial: nut 11/24),
+# 2 = before every pass. Franka: not needed (it never depended on the previous episode).
+# Cost (NutThread, 450 steps, tests/test_isaac_cost.py): one scene creation takes 2.1 s (1 env) to 2.8 s (64 envs), two per reset,
+# so a reset costs 4.3 to 5.7 s more (about 2 % of a 450-step round); the memory of the server does not grow over
+# 100 rounds / 200 rebuilds (tests/test_isaac_reset_drift.py: +66 MiB once, then flat). Not run to thousands of rounds yet.
+# Other parameters were tried and do NOT change the count (4 envs x 6 starts): finger_damping 20 / 100 / 500, finger_stiffness 2000,
+# physx_friction_correlation_distance 0.0005, physx_friction_offset_threshold 0.002, parking the assets before the reset, the
+# friction; finger_effort 3 halves the tactile force and loses objects; physx_solver_type 0 (PGS) breaks the grasp. The same
+# sequence of resets and steps from a fresh server is also bit-identical, whatever these settings.
 reset_passes: 2
+reset_rebuild: 2
 
 # -- Server --------------------------------------------------------------------------------------------------------------
 server_host: "0.0.0.0"
