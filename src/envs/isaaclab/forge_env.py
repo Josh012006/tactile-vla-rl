@@ -455,7 +455,30 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         print(f"[env_server] park_assets: held asset at +{PARK_HEIGHT_HELD} m, fixed asset at +{PARK_HEIGHT_FIXED} m, "
               f"{steps} physics step(s) done", flush=True)      # trial only: proves in the server log that the parking ran
 
-    def reset_lockstep(self, seed=None, passes: int = 1, parking_steps: int = 0):
+    def rebuild_world(self):
+        """EXPERIMENT (server setting `reset_rebuild`, default off): destroy the PhysX scene and create it again, so that nothing the
+        solver kept from the previous episodes is left. What differs between a start after a fresh server and after another episode is
+        state INSIDE PhysX (docs/envs/isaaclab_env.md N1: nothing readable from Python differs before the gripper closes; the same sequence
+        from a fresh server is bit-identical). `sim.reset()` (soft=False) is what DirectRLEnv.__init__ calls once: the timeline is stopped
+        and played, the assets drop their views and create them again (AssetBase._initialize_callback), the PxScene is built again from
+        the USD. What FORGE sets AFTER that call in its own __init__ and that lives in PhysX (the startup events, the link inertias,
+        the three frictions) is done again, in the same order. Python side nothing changes: the reset that follows writes every state.
+        Not verified on the cluster: first measure with SWEEP="reset_rebuild=1" (tests/test_isaac_finger_sweep.py, `differ` must be 0)."""
+        import time
+        from isaaclab_tasks.direct.factory import factory_utils
+        t0 = time.perf_counter()
+        self.sim.reset()
+        if self.cfg.events and "startup" in self.event_manager.available_modes:
+            self.event_manager.apply(mode="startup")
+        factory_utils.set_body_inertias(self._robot, self.scene.num_envs)
+        self._set_default_dynamics_parameters()
+        if self._zone_sync is not None:                      # views of the fallback zone sync were made on the scene that is gone
+            self._init_zone_sync()
+        if not (self._robot.is_initialized and self._held_asset.is_initialized and self._fixed_asset.is_initialized):
+            raise RuntimeError("rebuild_world: an asset was not initialised again by sim.reset()")
+        print(f"[env_server] rebuild_world: PhysX scene created again in {time.perf_counter() - t0:.2f} s", flush=True)
+
+    def reset_lockstep(self, seed=None, passes: int = 1, parking_steps: int = 0, rebuild: bool = False):
         """The REAL FORGE reset of ALL environments together, then one hold step so the cameras show the new state.
         This is the only reset of the server: it starts a round (episode_manager.py).
 
@@ -470,6 +493,7 @@ class ForgeEnvJointPosPi05(ForgeEnv):
           little on the episode that ran before (measured on the Robotiq, see the task YAML).
         parking_steps: if > 0, `park_assets(parking_steps)` runs once before the first pass (setting `reset_parking_steps`;
           0 = the reset as it always was).
+        rebuild: if True, `rebuild_world()` runs once before the first pass (setting `reset_rebuild`; False = the reset as it always was).
         After the reset one hold step is taken so that the TiledCameras have rendered the new state (DirectRLEnv.reset
         renders nothing unless cfg.rerender_on_reset is set). Its cost: one control step of physics, as before.
         """
@@ -477,6 +501,8 @@ class ForgeEnvJointPosPi05(ForgeEnv):
             raise ValueError(f"passes must be >= 1, got {passes}")
         if parking_steps < 0:
             raise ValueError(f"parking_steps must be >= 0, got {parking_steps}")
+        if rebuild:
+            self.rebuild_world()
         if parking_steps > 0:
             self.park_assets(parking_steps)
         for _ in range(passes):

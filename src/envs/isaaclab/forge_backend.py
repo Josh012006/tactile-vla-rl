@@ -134,6 +134,17 @@ def build_env(cfg: dict, device: str = "cuda:0"):
         for name, asset in (("held asset", env._held_asset), ("fixed asset", env._fixed_asset), ("robot", env._robot)):
             m = material_summary(asset.root_physx_view.get_material_properties().cpu().numpy())
             print(f"[env_server] materials {name}: {m['shapes']} shapes, static friction min/mean/max {m['static']}, dynamic {m['dynamic']}", flush=True)
+        try:      # how PhysX combines two frictions is a property of the USD materials (average < min < multiply < max: the highest priority of the two wins)
+            from pxr import Usd
+            from isaaclab.sim.utils.stage import get_current_stage
+            modes = {}
+            for prim in Usd.PrimRange(get_current_stage().GetPrimAtPath("/World/envs/env_0")):
+                if "PhysicsMaterialAPI" in prim.GetAppliedSchemas():
+                    attr = prim.GetAttribute("physxMaterial:frictionCombineMode")
+                    modes[str(prim.GetPath()).replace("/World/envs/env_0/", "")] = (attr.Get() if attr and attr.HasValue() else "average (default)")
+            print(f"[env_server] friction combine modes of env_0: {modes}", flush=True)
+        except Exception as e:
+            print(f"[env_server] friction combine modes: not read ({e!r})", flush=True)
     print(f"[env_server] robot={profile.name}  num_envs={env.num_envs}  camera={env._camera_size}px  "
           f"arm PD={stiffness:g}/{damping:g}  step_dt={env.step_dt:.4f}s ({1.0 / env.step_dt:.1f} Hz)", flush=True)
     return env, profile
@@ -142,7 +153,7 @@ def build_env(cfg: dict, device: str = "cuda:0"):
 class ForgeSim:
     """episode_manager.SimAdapter for a ForgeEnvJointPosPi05."""
 
-    def __init__(self, env, profile, gripper_obs: str, reset_passes: int, reset_parking_steps: int = 0):
+    def __init__(self, env, profile, gripper_obs: str, reset_passes: int, reset_parking_steps: int = 0, reset_rebuild: bool = False):
         if gripper_obs not in GRIPPER_OBS_MODES:
             raise ValueError(f"gripper_obs must be one of {GRIPPER_OBS_MODES}, got {gripper_obs!r}")
         if int(reset_passes) < 1:
@@ -151,12 +162,14 @@ class ForgeSim:
             raise ValueError(f"reset_parking_steps must be >= 0, got {reset_parking_steps}")
         self.env, self.profile, self.gripper_obs, self.reset_passes = env, profile, gripper_obs, int(reset_passes)
         self.reset_parking_steps = int(reset_parking_steps)       # EXPERIMENT, 0 = off: ForgeEnvJointPosPi05.park_assets
+        self.reset_rebuild = bool(reset_rebuild)                  # EXPERIMENT, False = off: ForgeEnvJointPosPi05.rebuild_world (PhysX scene created again at every reset)
         self.num_envs = env.num_envs
         self._trace_armed, self._trace = False, None     # debug ops trace_next_reset / reset_trace
 
     # -- SimAdapter ------------------------------------------------------------------------------------------------------
     def reset(self, seed: int):
-        run = lambda: self.env.reset_lockstep(seed=int(seed), passes=self.reset_passes, parking_steps=self.reset_parking_steps)
+        run = lambda: self.env.reset_lockstep(seed=int(seed), passes=self.reset_passes, parking_steps=self.reset_parking_steps,
+                                              rebuild=self.reset_rebuild)
         if self._trace_armed:
             self._trace_armed = False
             self._trace = self._traced(run)
@@ -401,7 +414,7 @@ def build_backend(cfg: dict, device: str = "cuda:0"):
     """(ManagerBackend, env): the environment, the manager and the protocol layer."""
     env, profile = build_env(cfg, device)
     sim = ForgeSim(env, profile, cfg.get("gripper_obs", "normalized"), int(cfg.get("reset_passes", 1)),
-                   int(cfg.get("reset_parking_steps", 0)))
+                   int(cfg.get("reset_parking_steps", 0)), bool(cfg.get("reset_rebuild", False)))
     manager = VectorEnvManager(
         sim, max_steps=int(cfg["max_steps_per_episode"]), success_hold_steps=int(cfg.get("success_hold_steps", 1)),
         auto_reset=bool(cfg.get("auto_reset", True)), seed=int(cfg.get("env_seed", 0)))

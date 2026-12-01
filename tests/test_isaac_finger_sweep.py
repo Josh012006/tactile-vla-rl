@@ -4,7 +4,8 @@
     SWEEP="default;finger_damping=50;finger_effort=3,finger_stiffness=2000" SWEEP_TAG=b SWEEP_STARTS=6 ...   # other settings
 Settings are `field=value` (several, comma-separated, form one setting; settings are separated by ;): the finger fields of the task
 YAML (finger_stiffness, finger_damping, finger_effort, fingerpad_length [PegInsert only], robot_friction / held_friction [FORGE 0.75 / 0.75, 0.01 for the nut]) and physx_<field> = any field of Isaac Lab's PhysxCfg
-(physx_solver_type=0, physx_friction_correlation_distance=0.0005, ...). About 7 minutes per setting: keep a job to 3 settings
+(physx_solver_type=0, physx_friction_correlation_distance=0.0005, ...). reset_rebuild=1: the PhysX scene is created again at every reset (EXPERIMENT, 0 = off);
+the `differ` column must then be 0/24 if the history lives inside PhysX's scene. About 7 minutes per setting: keep a job to 3 settings
 (the interactive allocation is killed at its time limit) and give each job its own SWEEP_TAG: reports/finger_sweep_<tag>.json.
 
 MEASUREMENT, no threshold. Why: the start state of a (seed, round) depends a little on the episode that ran before, because the
@@ -35,7 +36,7 @@ DEFAULT_SWEEP = "finger_effort=3;physx_friction_correlation_distance=0.0005;phys
 STARTS = int(os.environ.get("SWEEP_STARTS", "6"))
 STEPS = 24                       # scripted steps used to see the peg slip in the hand
 SLIP_MM = 5.0                    # slip beyond this (mm) counts as a lost peg
-ALLOWED = {"finger_stiffness", "finger_damping", "finger_effort", "fingerpad_length", "robot_friction", "held_friction"}
+ALLOWED = {"finger_stiffness", "finger_damping", "finger_effort", "fingerpad_length", "robot_friction", "held_friction", "reset_rebuild", "print_materials"}
 
 
 def parse_sweep(spec):

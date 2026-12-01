@@ -29,7 +29,8 @@ def test_the_three_task_yamls_differ_only_in_what_belongs_to_the_task():
         assert cfg["name"] == f"{task}_forge" and cfg["task_name"] == FORGE_IDS[task]
         assert cfg["language_instruction"] == PROMPTS[task] != peg["language_instruction"]
         different = {k for k in set(cfg) | set(peg) if cfg.get(k) != peg.get(k)}
-        assert different == {"name", "task_name", "language_instruction", "max_steps_per_episode"}          # robot, gains, cameras, rate, port: the same, the scripts are the same
+        extra = {"nut_thread": {"robot_friction"}}.get(task, set())                                  # FORGE's nut has a friction of 0.01 (half of the peg's pad friction): its YAML raises the robot's
+        assert different == {"name", "task_name", "language_instruction", "max_steps_per_episode"} | extra          # robot, gains, cameras, rate, port: the same, the scripts are the same
     assert task_yaml("gear_mesh")["max_steps_per_episode"] == 300 and task_yaml("nut_thread")["max_steps_per_episode"] == 450      # FORGE's 20 s and 30 s at 15 Hz
     assert peg["max_steps_per_episode"] == 150
     assert len({task_yaml(t)["language_instruction"] for t in TASKS}) == 3

@@ -6,7 +6,7 @@
 #
 # The task: the nut (held in the gripper at reset) has to be put on the bolt. FORGE calls the episode a success when the nut is centred on the bolt (xy < 2.5 mm) and down by about one thread pitch (z below fixed_asset.thread_pitch * success_threshold): it has to be TURNED onto the thread, not only pushed.
 #
-# EVERYTHING BELOW THE FIRST THREE FIELDS IS CARRIED OVER FROM PegInsert and NOT MEASURED FOR THIS TASK: the robot's grip (finger_effort 6.0 and fingerpad_length 0.0056 were chosen
+# EVERYTHING BELOW THE FIRST THREE FIELDS IS CARRIED OVER FROM PegInsert and NOT MEASURED FOR THIS TASK (except robot_friction, see its comment): the robot's grip (finger_effort 6.0 and fingerpad_length 0.0056 were chosen
 # so that the PEG is neither crushed nor lost and is held high enough, see src/envs/isaaclab/robots.py), the PD gains, reset_passes, the episode length (450 steps = FORGE's
 # own 30 s at 15 Hz, against 150 = 10 s for PegInsert). Check them on the cluster before collecting demos with it:
 #   pytest tests/test_isaac_fidelity.py --isaac --isaac-config configs/task/nut_thread_forge.yaml -s
@@ -48,6 +48,14 @@ robot: "robotiq_2f85_tsf"
 # robot_usd: "third_party/robotiq/_build/my_robot.usda"
 # tactile_exclude_zone_joints: true      # fallback if PhysX refuses the number of links of the articulation
 # reset_grip_open_width: 0.0065          # not used (see the EXPO-FT notes); kept for experiments
+
+# Friction of the robot's bodies (FORGE: 0.75). FORGE gives the NUT a friction of 0.01 (factory_tasks_cfg.py NutM16; the peg and the gear have 0.75), which
+# leaves the pad / nut pair at about half of PegInsert's once PhysX averages the two. With 1.5 the pair is back at ~0.75 and the nut does not slide out of the
+# hand. Measured (tests/test_isaac_finger_sweep.py, 4 envs x 6 starts, reports/finger_sweep_fric2.json); FORGE's values: 8/24 nuts lost, slip 3.87 mm.
+#   robot_friction 1.5: 2/24 lost, slip 1.34 mm, tactile peak 152 N      robot_friction 3.0: 0/24 lost, slip 0.83 mm BUT a tactile peak of 24 000 N (the contact blows up)
+#   held_friction 0.75 (the nut itself, robot 0.75): 1/24 lost, slip 1.19 mm -- not kept: it also makes the nut / bolt pair stickier, and the nut has to turn on the bolt.
+# The residual of the start state (differ 24/24) is unchanged by any friction (src/envs/isaaclab/robots.py apply_friction).
+robot_friction: 1.5
 
 # -- Cameras (the main VRAM driver after the physics: 2 TiledCameras per environment) ----------------------------------------
 camera_size: 224          # px, square. The VLA input is 224 x 224: lowering it changes what the model sees.
