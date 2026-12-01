@@ -394,3 +394,13 @@ def test_grasp_friction_replaces_the_held_and_the_robot_materials_and_nothing_el
         apply_grasp_friction(events, 0.0)
     with pytest.raises(ValueError, match="held_physics_material"):
         apply_grasp_friction(SimpleNamespace(), 1.0)
+
+
+def test_the_material_summary_ignores_the_shapes_an_asset_does_not_have():
+    from src.envs.isaaclab.robots import material_summary
+    props = np.zeros((2, 4, 3))                                     # 2 instances, room for 4 shapes, 2 used
+    props[:, 0] = (0.75, 0.75, 0.0)
+    props[:, 1] = (1.5, 1.0, 0.0)
+    m = material_summary(props)
+    assert m["shapes"] == 4 and m["static"] == (0.75, 1.125, 1.5) and m["dynamic"] == (0.75, 0.875, 1.0)
+    assert material_summary(np.zeros((3, 2, 3))) == {"shapes": 0, "static": None, "dynamic": None}

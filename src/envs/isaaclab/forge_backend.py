@@ -33,7 +33,7 @@ from ..backend import ManagerBackend
 from ..episode_manager import VectorEnvManager
 from .forge_env import CAMERA_SIZE, GRIPPER_OPEN_WIDTH, ForgeEnvJointPosPi05
 from .robot_assets import ensure_robot_usd
-from .robots import TACTILE_COLS, TACTILE_ROWS, apply_grasp_friction, apply_to_env_cfg, profile_from_yaml, robot_info
+from .robots import TACTILE_COLS, TACTILE_ROWS, apply_grasp_friction, apply_to_env_cfg, material_summary, profile_from_yaml, robot_info
 
 log = logging.getLogger("forge_backend")
 
@@ -129,6 +129,10 @@ def build_env(cfg: dict, device: str = "cuda:0"):
     env = ForgeEnvJointPosPi05(
         cfg=env_cfg, render_mode=None, gripper_can_open=cfg.get("gripper_can_open", True), robot_profile=profile,
         camera_size=int(cfg.get("camera_size", CAMERA_SIZE)))
+    if cfg.get("print_materials") or cfg.get("grasp_friction") is not None:      # what PhysX really holds after FORGE's startup events
+        for name, asset in (("held asset", env._held_asset), ("fixed asset", env._fixed_asset), ("robot", env._robot)):
+            m = material_summary(asset.root_physx_view.get_material_properties().cpu().numpy())
+            print(f"[env_server] materials {name}: {m['shapes']} shapes, static friction min/mean/max {m['static']}, dynamic {m['dynamic']}", flush=True)
     print(f"[env_server] robot={profile.name}  num_envs={env.num_envs}  camera={env._camera_size}px  "
           f"arm PD={stiffness:g}/{damping:g}  step_dt={env.step_dt:.4f}s ({1.0 / env.step_dt:.1f} Hz)", flush=True)
     return env, profile

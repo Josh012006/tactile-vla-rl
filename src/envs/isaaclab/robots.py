@@ -177,3 +177,16 @@ def apply_grasp_friction(events, value: float):
         term.params["static_friction_range"] = (value, value)
         term.params["dynamic_friction_range"] = (value, value)
     return events
+
+
+def material_summary(props) -> dict:
+    """What the physics materials of an asset really are, read back from PhysX: `props` is `root_physx_view.get_material_properties()`,
+    shape (instances, max_shapes, 3) = static friction, dynamic friction, restitution (shapes an asset does not have are all zero and
+    are left out). Returns {"shapes": n, "static": (min, mean, max), "dynamic": (min, mean, max)} over the shapes of all instances."""
+    import numpy as np
+    arr = np.asarray(props, dtype=np.float64).reshape(-1, 3)
+    arr = arr[(arr[:, 0] != 0.0) | (arr[:, 1] != 0.0)]
+    if len(arr) == 0:
+        return {"shapes": 0, "static": None, "dynamic": None}
+    return {"shapes": int(len(arr)), "static": (float(arr[:, 0].min()), float(arr[:, 0].mean()), float(arr[:, 0].max())),
+            "dynamic": (float(arr[:, 1].min()), float(arr[:, 1].mean()), float(arr[:, 1].max()))}
