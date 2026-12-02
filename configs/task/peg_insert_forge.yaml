@@ -88,6 +88,10 @@ enhanced_determinism: true
 # sequence of resets and steps from a fresh server is also bit-identical, whatever these settings.
 reset_passes: 2
 reset_rebuild: 2
+# Wrist camera check (src/envs/wrist_check.py, docs/envs/isaaclab_env.md N7): after a reset, if a wrist image is not a view from the hand (seen: a whole episode with a
+# dark slab and a white cross instead of the fingers, gear_mesh pilot 2 seed 101 and the teleop client), the reset is redone up to this many times (same seed: the start
+# state does not depend on it), then the server stops. 0 = no check. Robotiq profiles only (the reference image is the Robotiq wrist camera's).
+wrist_check: 3
 
 # -- Server --------------------------------------------------------------------------------------------------------------
 server_host: "0.0.0.0"
