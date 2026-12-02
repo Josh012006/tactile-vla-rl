@@ -1,7 +1,8 @@
-"""Scripted ("waypoint") demonstrations for FORGE PegInsert, recorded through the env server.
+"""Scripted ("waypoint") demonstrations for the FORGE tasks (--task peg_insert | gear_mesh | nut_thread), recorded through the env server.
 
-Runs in .venv (client side), AFTER the env server is up (jobs/env_server.sh --set num_envs=1 --set success_hold_steps=5 --set
-gripper_can_open=false: the script checks it and exits with the fix otherwise, see single_env.py). It drives the SAME
+Runs in .venv (client side), AFTER the env server of THE SAME TASK is up (ENV_CONFIG=configs/task/<task>_forge.yaml bash jobs/env_server.sh --set num_envs=1
+--set success_hold_steps=5 --set gripper_can_open=false: the script checks the settings and the task and exits with the fix otherwise, see single_env.py;
+jobs/job_demos.sh does it all from --task). It drives the SAME
 server as the policy does, so every demo is recorded with exactly the observations and the
 actions pi05_droid_jointpos sees / produces at evaluation time:
 
@@ -28,6 +29,21 @@ Four waypoints, expressed as target offsets, visited in order:
                  there and corrects), so the peg never reaches the rim off-centre
     4. insert  : go down SLOWLY inside the hole, still correcting x, y every step, pressing slightly past the
                  final depth so the peg bottoms out
+
+What changes with the task (--task, default peg_insert). The object in the gripper and the fixed one are different, the logic is the same:
+
+    peg_insert, gear_mesh   the four waypoints above. `hole_depth` is the height of the fixed asset the server reports (the socket / the shaft of the
+                            gear base): offset z = hole_depth is a held object just above it. The success test is FORGE's: xy < 2.5 mm and z below
+                            height x success_threshold. GearMesh is the PegInsert code on the medium gear and its shaft; the teeth of the two other gears
+                            are not part of the plan (nothing has been measured on them: the first run of a seed tells).
+    nut_thread              the same four waypoints bring the nut onto the bolt (centred to --turn-xy-mm, pressed to the target plane: z below FORGE's
+                            0.75 mm), then a fifth one, `turn`, which is what the teleoperator does with the E key: the hand turns clockwise
+                            --turn-deg-per-step per step about the vertical (the same quaternion arithmetic as teleop_client.py: the commanded yaw never leads the
+                            yaw reached by more than --turn-yaw-lead-deg), x y are held by the offset, the fingertip's HEIGHT is held by the hand pose
+                            (a single IK solve pushes a turning hand down by 0.1 mm per degree: scripts/demos/yaw_check.py) with a light press of
+                            --turn-press-mm per step as long as z is above -turn-press-floor-mm (the pads of the hand touch the base of the bolt at about -7 mm).
+                            FORGE's success needs the hand yaw below 0 as well (it starts near +93 degrees): the server's `inserted` flag says it, the
+                            episode ends 5 steps after it. The nut sinks 5 to 7 mm during the turn, as in teleoperation (docs/demos.md, "NutThread teleoperation").
 
 Speed of the phases. Each waypoint caps the peg move per control step. The arm only follows a fraction of
 each commanded change (~36% with the 400 / 60 PD gains of the YAML), so the real speed is about cap x 0.36 and,
@@ -101,11 +117,15 @@ label (after the MAX_JOINT_STEP clip) and `noisy`; clean demos get a zero `noise
 norm-stats scripts read only the usual arrays, so they work on these folders unchanged. replay_demos.py replays
 the clean labels, so it does not reproduce the noise. Use a separate --out folder for a noisy dataset.
 
-Usage (server already running, started as above):
-    python -m scripts.demos.collect_waypoint_demos --out demos/isaaclab/ForgePegInsert_Robotiq_scripted --num-episodes 50
+Usage (server of the task already running, started as above):
+    python -m scripts.demos.collect_waypoint_demos --task peg_insert --out demos/isaaclab/ForgePegInsert_Robotiq_scripted --num-episodes 50
     # with noise: 35% of the 50 demos get a 4-step burst
-    python -m scripts.demos.collect_waypoint_demos --out demos/isaaclab/ForgePegInsert_Robotiq_noisy --num-episodes 50 --noise-fraction 0.35
-    # or all at once, server included, in a Slurm job:   sbatch jobs/job_demos.sh collect --out demos/isaaclab/ForgePegInsert_Robotiq_scripted --num-episodes 50
+    python -m scripts.demos.collect_waypoint_demos --task peg_insert --out demos/isaaclab/ForgePegInsert_Robotiq_noisy --num-episodes 50 --noise-fraction 0.35
+    # the other tasks: the same flags (--out defaults to demos/isaaclab/Forge<Task>)
+    python -m scripts.demos.collect_waypoint_demos --task gear_mesh --out demos/isaaclab/ForgeGearMesh_Robotiq_scripted --num-episodes 50
+    python -m scripts.demos.collect_waypoint_demos --task nut_thread --out demos/isaaclab/ForgeNutThread_Robotiq_scripted --num-episodes 50
+    # or all at once, server included (its task YAML follows --task), in a Slurm job:
+    sbatch jobs/job_demos.sh collect --task nut_thread --out demos/isaaclab/ForgeNutThread_Robotiq_scripted --num-episodes 50
 """
 import argparse
 import json
@@ -116,6 +136,8 @@ from typing import Callable, NamedTuple
 import numpy as np
 
 from scripts.demos.single_env import SingleEnv
+from scripts.demos.yaw_check import quat_mul, rotation_since, yaw_quat    # the quaternion arithmetic of teleop_client.py, checked by yaw_check
+from src.envs.task_geometry import TASKS
 
 # ---- Waypoint parameters (metres unless stated) -----------------------------------------------
 HOVER_MARGIN = 0.010      # peg base is kept this far above the hole's top edge before going in
@@ -132,6 +154,16 @@ BANNER_H = 32             # height (px) of the text strip under the video frames
 NOISE_STREAM = 0x4E015E   # second entry of the per-attempt noise seed [seed, NOISE_STREAM]: own stream, never touches `rng`
 NOISE_PHASES = ("lift", "align")   # the only phases with full noise (the others get --noise-insert-scale)
 SIGMA_DEFAULT = {"burst": 0.01, "white": 0.003}   # rad, see --action-noise-sigma
+
+# NutThread, phase `turn` (defaults of the --turn-* flags; measured by teleoperation on seed 100, docs/demos.md)
+TURN_XY_MM = 0.3          # the nut is centred on the bolt to this (mm) and pressed to FORGE's z threshold before the hand starts to turn
+TURN_DEG_PER_STEP = 1.0   # at 3 degrees per step the wrist turned only 1.1 degrees per step (yaw_check); at 1 it follows with a lag of ~2 degrees
+TURN_YAW_LEAD_DEG = 3.0   # the commanded yaw never leads the yaw the hand reached by more than this (the wrist has a limit: no wind-up)
+TURN_MAX_DEG = 150.0      # never command more than this clockwise: FORGE's window is ~93 to ~218 degrees, success ends the episode long before
+TURN_Z_LEAD_MM = 3.0      # largest correction (mm) of the fingertip height per step while turning
+TURN_PRESS_MM = 0.3       # light press (mm per step) on the nut while turning ...
+TURN_PRESS_FLOOR_MM = 6.0 # ... only while the offset z is above -this (the pads touch the base of the bolt at about -7.4 mm)
+TASK_DIRS = {"peg_insert": "ForgePegInsert", "gear_mesh": "ForgeGearMesh", "nut_thread": "ForgeNutThread"}
 
 
 class Waypoint(NamedTuple):
@@ -157,11 +189,14 @@ class Caps(NamedTuple):
     insert_z: float = 0.003
 
 
-def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, caps=Caps()):
-    """speed scales the per-step caps of `lift`, `align` and `descend`; `insert` keeps its slow caps."""
+def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, caps=Caps(), turn_at=None):
+    """speed scales the per-step caps of `lift`, `align` and `descend`; `insert` keeps its slow caps.
+    turn_at = (xy_tol, z_tol) in m adds the fifth waypoint of NutThread, `turn`: `insert` hands over to it once the nut is centred to xy_tol and below z_tol
+    (FORGE's z threshold), and `turn` holds x, y by the offset (the hand's turn and its height are run_episode's: they are not an offset goal)."""
     hover_z = hole_depth + hover_margin                  # offset z of the "above the hole" point
     stop_z = hole_depth + DESCEND_STOP                   # where the fast descent ends
-    return [
+    insert_done = (lambda o: False) if turn_at is None else (lambda o: np.linalg.norm(o[:2]) < turn_at[0] and o[2] < turn_at[1])
+    waypoints = [
         Waypoint("lift",    lambda o: (o[0], o[1], hover_z),  0.0,  caps.lift_z * speed,  # keep x, y: straight up
                  lambda o: o[2] >= hover_z - 0.002),
         Waypoint("align",   lambda o: (0.0, 0.0, hover_z),    caps.align_xy * speed,  caps.align_z * speed,
@@ -169,8 +204,11 @@ def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, 
         Waypoint("descend", lambda o: (0.0, 0.0, stop_z),     caps.descend_xy * speed,  caps.descend_z * speed,
                  lambda o: o[2] <= stop_z + 0.002 and np.linalg.norm(o[:2]) < DESCEND_HANDOFF_XY),
         Waypoint("insert",  lambda o: (0.0, 0.0, -INSERT_PUSH), caps.insert_xy, caps.insert_z,  # slow, x, y tight
-                 lambda o: False),                                                # last one: never "done"
+                 insert_done),                                                    # the last one is never "done"
     ]
+    if turn_at is not None:
+        waypoints.append(Waypoint("turn", lambda o: (0.0, 0.0, o[2]), caps.insert_xy, 0.0, lambda o: False))
+    return waypoints
 
 
 # Observation entries saved at every step -> name in the .npz file
@@ -247,9 +285,12 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         lift_z=args.lift_max_z_mm * 1e-3, align_xy=args.align_max_xy_mm * 1e-3, align_z=args.align_max_z_mm * 1e-3,
         descend_xy=args.descend_max_xy_mm * 1e-3, descend_z=args.descend_max_z_mm * 1e-3,
         insert_xy=args.insert_max_xy_mm * 1e-3, insert_z=args.insert_max_z_mm * 1e-3)
-    waypoints = make_waypoints(geom["hole_depth"], args.align_tol_mm * 1e-3, hover_margin, speed, caps)
+    turns = args.task == "nut_thread"            # NutThread: after the insert, the hand turns (phase `turn`)
+    turn_at = (args.turn_xy_mm * 1e-3, geom["success_z"]) if turns else None
+    waypoints = make_waypoints(geom["hole_depth"], args.align_tol_mm * 1e-3, hover_margin, speed, caps, turn_at)
     wp = 0
     entered = {waypoints[0].name: 0}             # step at which each waypoint was entered (for the log)
+    yaw_cmd, turn_ref_z, turn_steps, turned_deg = 0.0, None, 0, 0.0    # `turn`: commanded yaw (rad, counter-clockwise), height held, steps, yaw reached (deg)
 
     recorded = {**RECORDED, **{k: v for k, v in RECORDED_OPTIONAL.items() if k in obs}}
     frames = {name: [] for name in recorded.values()}
@@ -273,10 +314,29 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         if args.noise_mm > 0 and w.name in ("lift", "align"):   # optional variety, never near / in the hole
             peg_delta[:2] += rng.normal(0.0, args.noise_mm * 1e-3, 2)
 
+        # NutThread, `turn`: what the E key of the teleoperation client does. The hand turns clockwise by a fixed angle per step (never further ahead of the yaw it
+        # reached than --turn-yaw-lead-deg), x y stay held by the offset above, and the fingertip height is held by the hand pose: the turn of a hand pushes it down.
+        target_quat = quat0
+        if w.name == "turn":
+            hand = debug("fingertip_pose")                                  # where the hand is now (read on the server: no extra physics)
+            hand_z, turned_deg = float(hand["pos"][2]), rotation_since(quat0, hand["quat"])[0]
+            if turn_ref_z is None:
+                turn_ref_z = hand_z
+            if turned_deg > -args.turn_max_deg:                             # clockwise = negative yaw; stop turning at the safety limit, the hold goes on
+                yaw_cmd -= np.deg2rad(args.turn_deg_per_step)
+            lead = np.deg2rad(args.turn_yaw_lead_deg)
+            yaw_cmd = float(np.clip(yaw_cmd, np.deg2rad(turned_deg) - lead, np.deg2rad(turned_deg) + lead))
+            target_quat = quat_mul(yaw_quat(yaw_cmd), quat0)
+            z_lead = args.turn_z_lead_mm * 1e-3
+            press = args.turn_press_mm * 1e-3 if offset[2] > -args.turn_press_floor_mm * 1e-3 else 0.0
+            peg_delta[2] = float(np.clip(turn_ref_z - hand_z, -z_lead, z_lead)) - press
+            turn_ref_z = hand_z + peg_delta[2]                              # the next step corrects what this one did not reach
+            turn_steps += 1
+
         # The peg is rigidly held, so moving the peg by peg_delta = moving the fingertip by peg_delta.
         # The server returns the 7 absolute joint targets that do it (FORGE's own DLS IK).
         q_meas = np.asarray(obs["observation/joint_position"], dtype=np.float64)
-        q_ik = np.asarray(debug("ik_joint_target", delta_pos=peg_delta, target_quat=quat0)["q_target"], dtype=np.float64)
+        q_ik = np.asarray(debug("ik_joint_target", delta_pos=peg_delta, target_quat=target_quat)["q_target"], dtype=np.float64)
         # --cmd-gain > 1 compensates a sluggish arm: it follows only a fraction of each (relative) target
         # change, so asking for G times more makes the peg move at about the intended speed.
         dq = args.cmd_gain * (q_ik - q_meas)
@@ -310,7 +370,9 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         actions.append(action)
         if args.video_dir:
             mm = offset * 1000.0
-            text = f"t={t:3d}  {w.name:6s}  xy={np.hypot(mm[0], mm[1]):6.2f} mm  z={mm[2]:5.1f} mm"
+            text = f"t={t:3d}  {w.name:7s}  xy={np.hypot(mm[0], mm[1]):6.2f} mm  z={mm[2]:5.1f} mm"
+            if turns and w.name == "turn":
+                text += f"  hand {turned_deg:+6.1f} deg"
             if np.any(noise != 0.0):
                 video.append(video_frame(obs, f"{text}  NOISE {np.linalg.norm(noise) * 1e3:4.1f} mrad", (255, 170, 40)))
             else:
@@ -348,7 +410,10 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         "clipped_steps": clipped_steps,
         "hover_margin_mm": round(hover_margin * 1000, 2),
         "approach_speed_factor": round(speed, 3),
+        "task": args.task,
     }
+    if turns:                                    # turned_deg: the hand yaw reached before the LAST step (clockwise = negative), the one FORGE tests is the server's `inserted`
+        info.update({"turn_steps": turn_steps, "turned_deg": round(turned_deg, 1)})
     if args.noise_fraction > 0:
         info.update({
             "noisy": bool(noisy),
@@ -420,7 +485,9 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--host", default="localhost", help="Env server (see the top of the file for how to start it).")
     p.add_argument("--port", type=int, default=8102)
-    p.add_argument("--out", default="demos/isaaclab/ForgePegInsert")
+    p.add_argument("--task", choices=TASKS, default="peg_insert",
+                   help="FORGE task the server runs (its YAML: configs/task/<task>_forge.yaml). Checked against the server, which exits with the fix on a mismatch.")
+    p.add_argument("--out", default=None, help="Folder of the demos. Default: demos/isaaclab/Forge<Task> (ForgePegInsert, ForgeGearMesh, ForgeNutThread).")
     p.add_argument("--num-episodes", type=int, default=20, help="Successful demos to keep.")
     p.add_argument("--max-attempts", type=int, default=None, help="Default: 2 x num-episodes.")
     p.add_argument("--seed", type=int, default=0, help="Attempt i uses reset seed (seed + i): reproducible.")
@@ -462,6 +529,18 @@ def main(argv=None):
     p.add_argument("--insert-max-z-mm", type=float, default=c.insert_z * 1e3,
                    help="Largest z move per step in `insert`, inside the hole (mm). Raise it (e.g. 3) to shorten "
                         "the slow part, if the peg does not jam.")
+    p.add_argument("--turn-xy-mm", type=float, default=TURN_XY_MM,
+                   help="NutThread only: the nut must be centred on the bolt to this (mm) and below FORGE's z threshold before the hand starts to turn.")
+    p.add_argument("--turn-deg-per-step", type=float, default=TURN_DEG_PER_STEP, help="NutThread only: clockwise turn of the hand per control step (degrees).")
+    p.add_argument("--turn-yaw-lead-deg", type=float, default=TURN_YAW_LEAD_DEG,
+                   help="NutThread only: the commanded yaw never leads the yaw the hand reached by more than this (degrees; the wrist has a limit).")
+    p.add_argument("--turn-max-deg", type=float, default=TURN_MAX_DEG,
+                   help="NutThread only: never turn further than this clockwise (degrees). FORGE's success window is about 93 to 218 degrees of clockwise turn on seed 100.")
+    p.add_argument("--turn-z-lead-mm", type=float, default=TURN_Z_LEAD_MM,
+                   help="NutThread only: largest correction (mm per step) that holds the fingertip height while the hand turns.")
+    p.add_argument("--turn-press-mm", type=float, default=TURN_PRESS_MM, help="NutThread only: light press on the nut while it turns (mm per step; 0 = none).")
+    p.add_argument("--turn-press-floor-mm", type=float, default=TURN_PRESS_FLOOR_MM,
+                   help="NutThread only: no press once the offset z is below minus this (mm): the pads of the hand touch the base of the bolt at about -7.4 mm.")
     p.add_argument("--save-failures", action="store_true", help="Also save failed attempts (as fail_*.npz).")
     p.add_argument("--align-tol-mm", type=float, default=ALIGN_TOL_MM,
                    help="xy error (mm) below which `align` is done and `insert` starts.")
@@ -488,7 +567,7 @@ def main(argv=None):
     max_attempts = args.max_attempts or 2 * args.num_episodes
     n_noisy = int(round(args.noise_fraction * args.num_episodes))
     quota = {"clean": args.num_episodes - n_noisy, "noisy": n_noisy}      # successful demos wanted of each kind
-    out = Path(args.out)
+    out = Path(args.out or f"demos/isaaclab/{TASK_DIRS[args.task]}")
     rng = np.random.default_rng(args.seed)
 
     prompt = env.prompt
@@ -497,18 +576,25 @@ def main(argv=None):
         run_probe(env, args)
         return
 
+    geom = env.debug("task_geometry")
+    if geom.get("task") not in (None, args.task):            # a server older than the check does not say which task it runs: no check
+        raise SystemExit(f"the env server at {args.host}:{args.port} runs the task {geom['task']!r}, this script was asked for --task {args.task}.\n"
+                         f"Restart the server with ENV_CONFIG=configs/task/{args.task}_forge.yaml (jobs/job_demos.sh does it from --task), or change --task.")
     out.mkdir(parents=True, exist_ok=True)
     video_dir = Path(args.video_dir) if args.video_dir else None
     if video_dir:
         video_dir.mkdir(parents=True, exist_ok=True)
-    geom = env.debug("task_geometry")
-    print(f"connected: {args.host}:{args.port}  hole depth={geom['hole_depth'] * 1000:.0f} mm  "
+    print(f"connected: {args.host}:{args.port}  task {args.task}  hole depth={geom['hole_depth'] * 1000:.0f} mm  "
           f"success: xy<{geom['success_xy'] * 1000:.1f} mm, z<{geom['success_z'] * 1000:.1f} mm"
           + (f", hand yaw<{np.rad2deg(geom['success_yaw']):.0f} deg" if geom.get("success_yaw") is not None else "") + "  "
           f"align tolerance {args.align_tol_mm:g} mm  command gain {args.cmd_gain:g}")
     print(f"per-step caps (mm): lift z {args.lift_max_z_mm:g} | align xy {args.align_max_xy_mm:g} z {args.align_max_z_mm:g}"
           f" | descend xy {args.descend_max_xy_mm:g} z {args.descend_max_z_mm:g}"
           f" | insert xy {args.insert_max_xy_mm:g} z {args.insert_max_z_mm:g}   hover margin {args.hover_margin_mm:g} mm")
+    if args.task == "nut_thread":
+        print(f"turn (after the insert, nut centred to {args.turn_xy_mm:g} mm and below {geom['success_z'] * 1000:.2f} mm): {args.turn_deg_per_step:g} deg per step clockwise "
+              f"(never {args.turn_yaw_lead_deg:g} deg ahead of the hand, at most {args.turn_max_deg:g} deg) | height held to {args.turn_z_lead_mm:g} mm per step "
+              f"| press {args.turn_press_mm:g} mm per step above z = -{args.turn_press_floor_mm:g} mm")
 
     if args.noise_fraction > 0:
         what = (f"{args.noise_bursts} burst(s) of {args.noise_burst_len} steps" if args.noise_mode == "burst"
@@ -533,6 +619,8 @@ def main(argv=None):
             arrays, info, video = run_episode(env, seed, geom, args, rng, noisy=noisy)
             tag = "OK  " if info["success"] else "FAIL"
             extra = f"  [noisy: {info['noise_steps']} noise steps]" if noisy else ""
+            if "turned_deg" in info:
+                extra += f"  hand turned {info['turned_deg']:+.0f} deg in {info['turn_steps']} steps"
             print(f"[{tag}] seed {seed:4d}  {info['steps']:3d} steps  final offset (mm) {info['final_offset_mm']}"
                   f"  max|F| {info['max_force_N']:.1f} N  gripper drift {info['gripper_drift_mm']:.2f} mm"
                   f"  waypoints {info['waypoint_entered_at_step']}  clipped {info['clipped_steps']}{extra}"

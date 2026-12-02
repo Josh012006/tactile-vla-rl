@@ -30,8 +30,15 @@ run whose experiment has a `task` refuses demonstrations of another prompt (`doc
 | replay of a task's demonstrations | `ENV_CONFIG=configs/task/gear_mesh_forge.yaml sbatch --export=ALL jobs/job_demos.sh replay --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --save-videos` ; add `--save-trace` to record, step by step, the hand height, how the held object turns / slides in the fingers and the distance of the finger links to the top of the fixed object's base (`<demos-dir>/replay_traces/`, a summary in the report, a fourth line in the videos) |
 | normalisation statistics of a task (pi0.5) | `python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --output-dir assets/norm_stats/gear_mesh --asset-id pi05_teleop` |
 
-**Not available yet:** scripted and noisy demonstrations (`collect_waypoint_demos.py` follows PegInsert's waypoints; a scripted GearMesh is probably the same code, a scripted NutThread needs the turn described below),
-and every physical value of the two YAMLs (grip, gains, episode length): see `docs/envs/isaaclab_env.md`, section 2.
+**Scripted and noisy demonstrations of a task** use the same `collect_waypoint_demos.py` with `--task` (`peg_insert` by default, `gear_mesh`, `nut_thread`); the job starts the server of that task
+from the same flag: `sbatch jobs/job_demos.sh collect --task nut_thread --out demos/isaaclab/ForgeNutThread_Robotiq_scripted --num-episodes 50` (add `--noise-fraction 0.35 --action-noise-sigma 0.06` for the noisy set;
+`--out` defaults to `demos/isaaclab/Forge<Task>`). The script asks the server which task it runs (`task_geometry`) and exits with the fix if it is not the one of `--task`.
+- GearMesh: the PegInsert waypoints (lift, align, descend, insert) on the medium gear and its shaft, FORGE's success test being the same (xy, z). Nothing was measured on the teeth of the two other gears: a pilot of 3 to 5 seeds says whether they matter.
+- NutThread: the same four waypoints, then a fifth, `turn`, that does what the E key does: the hand turns clockwise 1 degree per step (`--turn-deg-per-step`) with the same two guards as the client (the commanded yaw never leads the hand by more than `--turn-yaw-lead-deg`, 3),
+  x y held by the offset, the fingertip's height held by the hand pose (`--turn-z-lead-mm`), a light press of `--turn-press-mm` (0.3 mm per step) while z is above -`--turn-press-floor-mm` (6 mm). It starts once the nut is centred to `--turn-xy-mm` (0.3 mm) and below FORGE's z threshold,
+  and the episode ends 5 steps after FORGE's success (hand yaw below 0, after about 93 degrees). The index records `turned_deg` and `turn_steps`. On the real simulator these defaults come from the teleoperation measurements below; they have not been run by the script yet (pilot pending).
+
+Every physical value of the two YAMLs (grip, gains, episode length) is still unmeasured: see `docs/envs/isaaclab_env.md`, section 2.
 
 **NutThread teleoperation, what was measured (December 2026, seed 100).** `yaw_check.py`: the hand follows Q / E at 1 degree per step, the nut turns with the hand without slipping, 180 degrees clockwise were reached without clipping, the counter-clockwise limit is about 53 degrees.
 The first nut episode went down 6 mm while the hand turned and no key was pressed: the single damped IK solve moves the fingertip while it turns the hand (commanded z of -0.2 mm per step; 0.100 mm per degree turned in the air). `--ik-iterations N` (client, `yaw_check.py`)

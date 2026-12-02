@@ -29,9 +29,11 @@ def success_z(task_name: str, fixed_asset_cfg: Any, success_threshold: float) ->
 
 
 def task_geometry(task_name: str, fixed_asset_cfg: Any, success_threshold: float, ee_success_yaw: Optional[float] = None) -> Dict[str, float]:
-    """{"hole_depth": height of the fixed asset (m), "success_xy", "success_z"}: the keys the demo tools and the teleop client read (the name
-    `hole_depth` is the one PegInsert gave it; for the other tasks it is the height of the fixed asset all the same)."""
-    geometry = {"hole_depth": float(fixed_asset_cfg.height), "success_xy": SUCCESS_XY, "success_z": success_z(task_name, fixed_asset_cfg, success_threshold)}
+    """{"task", "hole_depth": height of the fixed asset (m), "success_xy", "success_z"}: the keys the demo tools and the teleop client read (the name
+    `hole_depth` is the one PegInsert gave it; for the other tasks it is the height of the fixed asset all the same). `task` lets a script check that the
+    server runs the task it was written for."""
+    geometry = {"task": task_name, "hole_depth": float(fixed_asset_cfg.height), "success_xy": SUCCESS_XY,
+                "success_z": success_z(task_name, fixed_asset_cfg, success_threshold)}
     if task_name == "nut_thread" and ee_success_yaw is not None:
         geometry["success_yaw"] = float(ee_success_yaw)           # rad: FORGE's wrapped hand yaw must be BELOW this (the nut only)
     return geometry

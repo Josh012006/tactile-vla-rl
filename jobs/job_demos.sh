@@ -1,7 +1,9 @@
 #!/bin/bash
 # Demonstrations and checks of the robot on an L40S: the Isaac Lab env server (ONE environment) and the client script, in one job.
-#   sbatch jobs/job_demos.sh collect    --out demos/isaaclab/ForgePegInsert_Robotiq_scripted --num-episodes 50
-#   sbatch jobs/job_demos.sh collect    --out demos/isaaclab/ForgePegInsert_Robotiq_noisy --num-episodes 50 --noise-fraction 0.35 --action-noise-sigma 0.06
+#   sbatch jobs/job_demos.sh collect    --task peg_insert --out demos/isaaclab/ForgePegInsert_Robotiq_scripted --num-episodes 50
+#   sbatch jobs/job_demos.sh collect    --task gear_mesh  --out demos/isaaclab/ForgeGearMesh_Robotiq_scripted --num-episodes 50
+#   sbatch jobs/job_demos.sh collect    --task nut_thread --out demos/isaaclab/ForgeNutThread_Robotiq_noisy --num-episodes 50 --noise-fraction 0.35 --action-noise-sigma 0.06
+#   sbatch jobs/job_demos.sh collect    --task nut_thread --out reports/pilot_nut --num-episodes 3 --max-attempts 5 --seed 100 --video-dir reports/pilot_nut/videos     # a pilot: 3 to 5 seeds
 #   sbatch jobs/job_demos.sh replay     --demos-dir demos/isaaclab/ForgePegInsert_Robotiq_teleop --save-videos --video-first 20
 #   sbatch jobs/job_demos.sh robot_check --out reports/robot_check_tsf
 #   sbatch jobs/job_demos.sh yaw_check   --out logs/yaw_check_nut_thread        # turns the hand as the teleop client's Q / E do and measures it (scripts/demos/yaw_check.py)
@@ -11,10 +13,10 @@
 #   robot_check     : gripper_can_open=true                          (it opens and closes the gripper)
 #   yaw_check       : gripper_can_open=false
 # Extra server settings: DEMO_SERVER_SETS="--set robot=robotiq_2f85 --set reset_passes=3" sbatch --export=ALL jobs/job_demos.sh ...
-# The task YAML is configs/task/peg_insert_forge.yaml (ENV_CONFIG=... to change it): its robot is robotiq_2f85_tsf, so the demos carry the taxels. Another task:
-#   ENV_CONFIG=configs/task/gear_mesh_forge.yaml sbatch --export=ALL jobs/job_demos.sh replay --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --save-videos
-# (a replay needs the server of the task the demonstrations are of: its object, its reset, its prompt; collect_waypoint_demos.py's waypoints are PegInsert's: scripted
-#  and noisy demonstrations of the other tasks are not available yet).
+# The task of the server: --task peg_insert|gear_mesh|nut_thread picks configs/task/<task>_forge.yaml (peg_insert when it is not given; ENV_CONFIG=<yaml> wins over it). `collect` also
+# receives --task and checks it against the server; the other tools do not take it (the job removes it for them: replay, yaw_check and robot_check read the task from the server,
+# but a replay needs the server of the task the demonstrations are of: its object, its reset, its prompt). The YAML's robot is robotiq_2f85_tsf, so the demos carry the taxels.
+#   sbatch jobs/job_demos.sh replay --task gear_mesh --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --save-videos
 # Teleoperation is not a job: see jobs/job_teleop_server.sh (the client runs on your PC).
 # Output: logs/slurm/demos_<jobid>.out (the tool), logs/slurm/demos_server_<jobid>.log (Isaac Lab), and what the tool writes (demos in
 # the `demos` link, videos and reports where its flags say).
@@ -35,6 +37,19 @@ cd "${SLURM_SUBMIT_DIR:-$HOME/projects/tactile-vla-rl}" || exit 1
 mkdir -p logs/slurm reports
 [ $# -ge 1 ] || { echo "usage: sbatch jobs/job_demos.sh <collect|replay|robot_check|yaw_check> [tool arguments]" >&2; exit 1; }
 TOOL="$1"; shift
+TASK=""; ARGS=()
+while [ $# -gt 0 ]; do                       # --task is the job's (it picks the server's task YAML); only `collect` gets it too
+    case "$1" in
+        --task) [ $# -ge 2 ] || { echo "ERROR: --task needs a value (peg_insert, gear_mesh or nut_thread)" >&2; exit 1; }; TASK="$2"; shift 2 ;;
+        --task=*) TASK="${1#--task=}"; shift ;;
+        *) ARGS+=("$1"); shift ;;
+    esac
+done
+if [ -n "$TASK" ]; then
+    export ENV_CONFIG="${ENV_CONFIG:-configs/task/${TASK}_forge.yaml}"      # read by jobs/env_server.sh
+    [ -f "$ENV_CONFIG" ] || { echo "ERROR: no task YAML $ENV_CONFIG (--task is peg_insert, gear_mesh or nut_thread)" >&2; exit 1; }
+    [ "$TOOL" = collect ] && ARGS+=(--task "$TASK")
+fi
 case "$TOOL" in
     collect)     MODULE=collect_waypoint_demos; SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
     replay)      MODULE=replay_demos;           SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
@@ -62,4 +77,5 @@ done
 grep -q "\[env_server\] ready" "$SERVER_LOG" || { echo "ERROR: the env server did not become ready in 30 min"; tail -30 "$SERVER_LOG"; exit 1; }
 
 source .venv/bin/activate
-python -m "scripts.demos.$MODULE" --port "$PORT" "$@"
+echo "task YAML: ${ENV_CONFIG:-configs/task/peg_insert_forge.yaml}"
+python -m "scripts.demos.$MODULE" --port "$PORT" ${ARGS[@]+"${ARGS[@]}"}

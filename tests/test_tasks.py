@@ -60,7 +60,8 @@ def test_the_success_height_is_the_hole_depth_for_peg_and_gear_and_the_thread_pi
     assert success_z("peg_insert", fixed, 0.04) == pytest.approx(0.0008)
     assert success_z("gear_mesh", fixed, 0.04) == pytest.approx(0.0008)
     assert success_z("nut_thread", fixed, 0.375) == pytest.approx(0.0015 * 0.375)                          # NOT height * threshold: the nut only goes down by about a pitch
-    assert task_geometry("nut_thread", fixed, 0.375) == {"hole_depth": 0.02, "success_xy": SUCCESS_XY, "success_z": pytest.approx(0.0015 * 0.375)}
+    assert task_geometry("nut_thread", fixed, 0.375) == {"task": "nut_thread", "hole_depth": 0.02, "success_xy": SUCCESS_XY, "success_z": pytest.approx(0.0015 * 0.375)}
+    assert task_geometry("gear_mesh", fixed, 0.04)["task"] == "gear_mesh"                                      # the demo scripts check it against the task they were asked for
     assert task_geometry("nut_thread", fixed, 0.375, 0.0)["success_yaw"] == 0.0                                # the nut only: FORGE also asks for the hand yaw below this (rad)
     assert "success_yaw" not in task_geometry("gear_mesh", fixed, 0.04, 0.0) and "success_yaw" not in task_geometry("peg_insert", fixed, 0.04, 0.0)
     with pytest.raises(NotImplementedError, match="known tasks"):

@@ -30,6 +30,7 @@ class FakeDemoEnv:
     """What SingleEnv offers, with a kinematic peg: `ik_joint_target` returns q + the commanded move on joints 0-2, `step` moves the peg by
     what the joints moved. FORGE's geometry: offset z = 25 mm is the rim of the hole, inserted = xy < 2.5 mm and z < 12.5 mm."""
     prompt, max_steps = "Insert the peg into the socket.", 150
+    task, success_z = "peg_insert", 0.0125
 
     def __init__(self, *args, hold=5, **kwargs):
         self.hold, self.q, self.offset, self.t, self.run = hold, np.zeros(7), np.zeros(3), 0, 0
@@ -48,12 +49,19 @@ class FakeDemoEnv:
                 P.FT_FORCE: np.zeros(3, np.float32), P.PEG_SOCKET_OFFSET: self.offset.astype(np.float32),
                 P.TACTILE: np.zeros((2, 7, 4), np.float32)}
 
+    def plant(self, action):
+        """What the arm really does with a joint target (here: exactly it)."""
+        return action
+
+    def is_inserted(self):
+        return bool(np.hypot(*self.offset[:2]) < 0.0025 and self.offset[2] < self.success_z)
+
     def step(self, action):
-        action = np.asarray(action, np.float64)
+        action = self.plant(np.asarray(action, np.float64))
         self.offset = self.offset + (action[:3] - self.q[:3])
         self.q = action[:7].copy()
         self.t += 1
-        inserted = bool(np.hypot(*self.offset[:2]) < 0.0025 and self.offset[2] < 0.0125)
+        inserted = self.is_inserted()
         self.run = self.run + 1 if inserted else 0
         terminated, truncated = self.run >= self.hold, self.t >= self.max_steps and self.run < self.hold
         self.last = Status(terminated or truncated, inserted, terminated, truncated, terminated, self.t)
@@ -75,7 +83,7 @@ class FakeDemoEnv:
                     "fixed_pos": np.array([0.5, 0.0, 0.05]), "fixed_quat": q(0.0), "body_pos": body, "body_names": ["panda_hand", "panda_leftfinger", "panda_rightfinger"],
                     "geometry": {"task": "nut_thread", "held_height": 0.01, "fixed_base_height": 0.01, "fixed_height": 0.025, "thread_pitch": 0.002}}
         if kind == "task_geometry":
-            return {"hole_depth": 0.025, "success_xy": 0.0025, "success_z": 0.0125}
+            return {"task": self.task, "hole_depth": 0.025, "success_xy": 0.0025, "success_z": self.success_z}
         if kind == "ik_joint_target":
             dq = np.zeros(7)
             dq[:3] = np.asarray(kw["delta_pos"], np.float64).reshape(3)
@@ -83,10 +91,57 @@ class FakeDemoEnv:
         raise AssertionError(kind)
 
 
+class FakeGearEnv(FakeDemoEnv):
+    """GearMesh: the same kinematics, its own task name and prompt (FORGE's success test is the peg's)."""
+    prompt, task = "Mesh the gear with the other gears.", "gear_mesh"
+
+
+class FakeNutEnv(FakeDemoEnv):
+    """NutThread. Joint 3 stands for the wrist: it follows the commanded yaw with a lag (as the real wrist does: 80% of the way per step). The hand starts at 93 degrees
+    (FORGE's yaw) and FORGE's success also asks that this yaw is below 0. A hand that turns sinks by SINK_PER_DEG per degree turned (the IK drift measured with
+    yaw_check) unless the script holds its height: the nut goes down with it, it is rigidly held."""
+    prompt, max_steps, task, success_z = "Thread the nut onto the bolt.", 300, "nut_thread", 0.00075
+    quat_start = tc.yaw_quat(np.deg2rad(93.0))
+    SINK_PER_DEG = 1e-4
+
+    def plant(self, action):
+        action = action.copy()
+        action[3] = self.q[3] + 0.8 * (action[3] - self.q[3])
+        action[2] -= self.SINK_PER_DEG * abs(np.rad2deg(action[3] - self.q[3]))
+        return action
+
+    def quat(self):
+        return tc.quat_mul(tc.yaw_quat(self.q[3]), self.quat_start)
+
+    def is_inserted(self):
+        return super().is_inserted() and tc.forge_yaw(self.quat()) < 0.0
+
+    def debug(self, kind, **kw):
+        if kind == "fingertip_pose":
+            return {"pos": np.array([0.5, 0.0, 0.3]) + self.q[:3], "quat": self.quat()}
+        if kind == "task_geometry":
+            return {**super().debug(kind), "success_yaw": 0.0}
+        if kind == "ik_joint_target":
+            out = super().debug(kind, **kw)
+            out["q_target"][3] = np.deg2rad(replay_yaw(self.quat_start, kw["target_quat"]))        # the wrist is asked for this yaw (rad) from where it started
+            return out
+        return super().debug(kind, **kw)
+
+
+def replay_yaw(q0, q):
+    """The yaw (degrees, counter-clockwise) that took the orientation q0 to q."""
+    from scripts.demos.yaw_check import rotation_since
+    return rotation_since(q0, q)[0]
+
+
 @pytest.fixture
 def fake_env(monkeypatch):
     for module in (collect, replay_demos):
         monkeypatch.setattr(module, "SingleEnv", FakeDemoEnv)
+
+
+def use_fake(monkeypatch, fake):
+    monkeypatch.setattr(collect, "SingleEnv", fake)
 
 
 def _demos(folder):
@@ -193,6 +248,60 @@ def test_waypoints_go_lift_align_descend_insert():
     below_rim = np.array([0.003, 0.0, 0.015])
     assert not wps[0].reached(below_rim) and wps[0].reached(np.array([0.003, 0.0, 0.035]))     # lift ends 10 mm above the rim
     assert wps[1].reached(np.array([0.0, 0.0, 0.035])) and not wps[1].reached(np.array([0.001, 0.0, 0.035]))
+
+
+def test_the_nut_gets_a_fifth_waypoint_that_takes_over_once_it_is_centred_and_down():
+    wps = collect.make_waypoints(0.025, 0.0002, turn_at=(0.0003, 0.00075))
+    assert [w.name for w in wps] == ["lift", "align", "descend", "insert", "turn"]
+    insert, turn = wps[3], wps[4]
+    assert not insert.reached(np.array([0.0, 0.0, 0.002])) and not insert.reached(np.array([0.0005, 0.0, 0.0]))     # not down yet / not centred yet
+    assert insert.reached(np.array([0.0001, 0.0, 0.0005])) and not turn.reached(np.array([0.0, 0.0, -0.005]))       # the turn is the last one
+    assert turn.max_z == 0.0 and turn.max_xy == collect.Caps().insert_xy                                            # xy by the offset, z left to the hand-height hold
+
+
+def test_scripted_gear_mesh_demos_are_recorded_with_the_task_in_the_index(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeGearEnv)
+    out = tmp_path / "gear"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "2", "--seed", "5"])
+    z = np.load(sorted(out.glob("ep_*.npz"))[0])
+    assert str(z["prompt"]) == FakeGearEnv.prompt and np.all(z["actions"][:, 7] == 1.0)
+    index = [json.loads(line) for line in (out / "index.jsonl").read_text().splitlines()]
+    assert len(index) == 2 and all(r["success"] and r["task"] == "gear_mesh" for r in index)
+    assert "turn" not in index[0]["waypoint_entered_at_step"] and "turned_deg" not in index[0]        # only the nut turns
+
+
+def test_scripted_nut_demos_turn_the_hand_clockwise_until_forge_says_success_and_hold_its_height(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeNutEnv)
+    out = tmp_path / "nut"
+    collect.main(["--task", "nut_thread", "--out", str(out), "--num-episodes", "2", "--seed", "5"])
+    index = [json.loads(line) for line in (out / "index.jsonl").read_text().splitlines()]
+    assert len(index) == 2 and all(r["success"] and r["task"] == "nut_thread" for r in index)
+    r = index[0]
+    assert list(r["waypoint_entered_at_step"]) == ["lift", "align", "descend", "insert", "turn"]
+    assert -112.0 < r["turned_deg"] < -90.0 and r["turn_steps"] > 80                    # FORGE's yaw goes below 0 after ~93 degrees; the episode ends 5 steps later
+    assert -7.0 < r["final_offset_mm"][2] < 0.75 and np.hypot(*r["final_offset_mm"][:2]) < 0.5                  # centred, down, and not pushed into the pads (-7.4 mm)
+    z = np.load(sorted(out.glob("ep_*.npz"))[0])
+    wrist = z["actions"][:, 3]                                                          # the yaw asked of the "wrist": 0 until the turn, then steadily clockwise, 1 degree per step at most
+    assert wrist[0] == 0.0 and wrist.min() < -np.deg2rad(90.0) and np.all(np.diff(wrist) < np.deg2rad(0.1))
+    assert np.all(np.diff(wrist) > -np.deg2rad(1.0) - 1e-6)
+    # without the height hold the same hand sinks 0.1 mm per degree turned: ~ -10 mm after the turn
+    out2 = tmp_path / "nut_free"
+    collect.main(["--task", "nut_thread", "--out", str(out2), "--num-episodes", "1", "--seed", "5", "--turn-z-lead-mm", "0", "--turn-press-mm", "0"])
+    free = json.loads((out2 / "index.jsonl").read_text().splitlines()[0])
+    assert free["final_offset_mm"][2] < -8.0 < r["final_offset_mm"][2]
+
+
+def test_a_server_of_another_task_is_refused_with_the_fix(monkeypatch, tmp_path, fake_env):
+    with pytest.raises(SystemExit, match=r"ENV_CONFIG=configs/task/nut_thread_forge.yaml"):
+        collect.main(["--task", "nut_thread", "--out", str(tmp_path / "x"), "--num-episodes", "1"])
+    assert not (tmp_path / "x").exists()                                                # nothing was created for a run that never started
+
+
+def test_the_default_folder_follows_the_task(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeGearEnv)
+    monkeypatch.chdir(tmp_path)
+    collect.main(["--task", "gear_mesh", "--num-episodes", "1"])
+    assert list((tmp_path / "demos/isaaclab/ForgeGearMesh").glob("ep_0000_seed0.npz"))
 
 
 # -------------------------------------------------------------------------------------------------------------- the teleop op, saving
