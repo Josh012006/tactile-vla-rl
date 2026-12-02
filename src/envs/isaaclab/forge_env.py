@@ -538,8 +538,10 @@ class ForgeEnvJointPosPi05(ForgeEnv):
                 "huge value so that _get_dones never reports a timeout: episodes are ended by the server only.")
 
     def inserted(self):
-        """(num_envs,) bool: FORGE's own "inserted" test at the CURRENT state (xy < 2.5 mm and z below its threshold)."""
-        return self._get_curr_successes(success_threshold=self.cfg_task.success_threshold, check_rot=False)
+        """(num_envs,) bool: FORGE's own "inserted" test at the CURRENT state (xy < 2.5 mm and z below its threshold). For NutThread it is FORGE's
+        full success test, the one its own `_get_rewards` and success prediction use: `check_rot=True` also asks that the hand's wrapped yaw is below
+        `ee_success_yaw` (the hand starts at about 105 degrees and has to turn that far clockwise). The same test for the three tasks otherwise."""
+        return self._get_curr_successes(success_threshold=self.cfg_task.success_threshold, check_rot=self.cfg_task.name == "nut_thread")
 
     def peg_socket_offset(self):
         """(num_envs, 3) metres, env frame: held peg base minus its TARGET pose in the socket. Same quantities as

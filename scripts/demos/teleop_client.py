@@ -706,7 +706,8 @@ def main():
     geom = env.debug("task_geometry")
     print(f"connected to {env.uri}   task: {task_name or '(not told by the server: PegInsert assumed)'}   prompt: {prompt!r}")
     print(f"hole depth {geom['hole_depth'] * 1000:.0f} mm   success: xy < {geom['success_xy'] * 1000:.1f} mm, "
-          f"z < {geom['success_z'] * 1000:.1f} mm")
+          f"z < {geom['success_z'] * 1000:.1f} mm" + (f", and the hand's FORGE yaw below {np.rad2deg(geom['success_yaw']):.0f} deg (it starts near 105: turn it clockwise, E)"
+                                                       if geom.get("success_yaw") is not None else ""))
     env.measure_rtt()
     print(f"network round trip (empty call): {env.mean_ms('rtt'):.1f} ms")
 

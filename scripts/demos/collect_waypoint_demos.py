@@ -503,7 +503,8 @@ def main(argv=None):
         video_dir.mkdir(parents=True, exist_ok=True)
     geom = env.debug("task_geometry")
     print(f"connected: {args.host}:{args.port}  hole depth={geom['hole_depth'] * 1000:.0f} mm  "
-          f"success: xy<{geom['success_xy'] * 1000:.1f} mm, z<{geom['success_z'] * 1000:.1f} mm  "
+          f"success: xy<{geom['success_xy'] * 1000:.1f} mm, z<{geom['success_z'] * 1000:.1f} mm"
+          + (f", hand yaw<{np.rad2deg(geom['success_yaw']):.0f} deg" if geom.get("success_yaw") is not None else "") + "  "
           f"align tolerance {args.align_tol_mm:g} mm  command gain {args.cmd_gain:g}")
     print(f"per-step caps (mm): lift z {args.lift_max_z_mm:g} | align xy {args.align_max_xy_mm:g} z {args.align_max_z_mm:g}"
           f" | descend xy {args.descend_max_xy_mm:g} z {args.descend_max_z_mm:g}"
@@ -574,4 +575,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     main()
-

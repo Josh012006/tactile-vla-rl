@@ -53,7 +53,7 @@ server therefore serves the runs with and without touch.
 **Dynamics.** Arm PD gains 400 / 60 (FORGE sets them to zero), Isaac Lab's timeout disabled (episode tracking is done on the server side, per
 environment), deterministic GPU PhysX solver (`enhanced_determinism: true`).
 
-**Episodes.** Sparse reward 1.0 where FORGE says "inserted" (xy < 2.5 mm and z below its threshold), `terminated` = success (held for
+**Episodes.** Sparse reward 1.0 where FORGE says "inserted" (xy < 2.5 mm and z below its threshold; for NutThread also the hand's wrapped yaw below 0, FORGE's `check_rot`, see the task table), `terminated` = success (held for
 `success_hold_steps` steps), `truncated` = timeout at `max_steps_per_episode`. By default the gripper does not open (`gripper_can_open: false`:
 `action[:, 7]` is ignored, the gripper stays at the grasp width of the reset), because the zero-shot pi05_droid_jointpos tends to open and drop the
 peg.
@@ -65,7 +65,14 @@ peg.
 |---|---|---|---|---|---|
 | PegInsert | `configs/task/peg_insert_forge.yaml` | `Isaac-Forge-PegInsert-Direct-v0` | "Insert the peg into the socket." | 150 | `fixed.height * success_threshold` |
 | GearMesh | `configs/task/gear_mesh_forge.yaml` | `Isaac-Forge-GearMesh-Direct-v0` | "Mesh the gear with the other gears." | 300 | `fixed.height * success_threshold` |
-| NutThread | `configs/task/nut_thread_forge.yaml` | `Isaac-Forge-NutThread-Direct-v0` | "Screw the nut onto the bolt." | 450 | `fixed.thread_pitch * success_threshold` (`src/envs/task_geometry.py`) |
+| NutThread | `configs/task/nut_thread_forge.yaml` | `Isaac-Forge-NutThread-Direct-v0` | "Screw the nut onto the bolt." | 450 | `fixed.thread_pitch * success_threshold` (`src/envs/task_geometry.py`), **and** the hand's FORGE yaw below 0 |
+
+**When success is declared** (the same test for the three tasks, FORGE's own `_get_curr_successes`, thresholds read in Isaac Lab's `factory_tasks_cfg.py`, not measured on a server): at the first control step (15 Hz) where the held object is within
+2.5 mm of its target axis (xy) AND at most this high above its fully seated pose: 1.0 mm for the peg (0.025 m x 0.04) and for the gear (0.02 m x 0.05), 0.75 mm for the nut (thread pitch 0.002 m x 0.375);
+with `success_hold_steps: 1` the episode then ends in success. Meshing with the other gears is not tested separately: sitting down on its shaft is the success. **NutThread adds FORGE's
+`check_rot`**: the hand's yaw (wrapped to (-125, 235] degrees) must be below `ee_success_yaw` = 0; the hand starts at about 105 degrees (1.83 rad, +-0.26 rad of noise) and FORGE's rotation is
+unidirectional, so the hand has to turn at least that far clockwise seen from above (key E of the teleop client). `ForgeEnvJointPosPi05.inserted()` applies it (before 1 December 2026 it did not),
+and `task_geometry` reports `success_yaw` for that task. The demos, the SFT and the RL of the nut start after that date, so nothing was collected with the old test.
 
 Everything else in the two new YAMLs is PegInsert's and **was not measured for them**: the Robotiq grip (`finger_effort`, `fingerpad_length`, chosen so that the *peg* is neither crushed nor lost),
 the PD gains, the camera. `reset_passes` and `reset_rebuild` **were measured** on the three tasks (section 7). The observation key `peg_socket_offset` is kept for the three tasks (held object minus target pose), so that the demonstrations, the policy and

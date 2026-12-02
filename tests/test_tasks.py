@@ -45,12 +45,24 @@ def test_the_three_task_yamls_recreate_the_physx_scene_before_every_reset_pass()
         assert cfg["reset_rebuild"] == 2 and cfg["reset_passes"] == 2, task
 
 
+def test_the_inserted_flag_of_the_nut_includes_forges_hand_yaw_condition():
+    """FORGE's own success for NutThread is `_get_curr_successes(..., check_rot=True)` (factory_env `_get_rewards`, forge_env success prediction): the hand's yaw must
+    be below ee_success_yaw. The server's `inserted()` is what ends an episode in success, so it has to ask for it too; the source is read because Isaac Lab cannot run here."""
+    import re
+    src = (REPO / "src" / "envs" / "isaaclab" / "forge_env.py").read_text()
+    body = src[src.index("    def inserted(self):"):]
+    body = body[:body.index("    def ", 10)]
+    assert re.search(r'check_rot=self\.cfg_task\.name == "nut_thread"', body), body
+
+
 def test_the_success_height_is_the_hole_depth_for_peg_and_gear_and_the_thread_pitch_for_the_nut():
     fixed = SimpleNamespace(height=0.02, thread_pitch=0.0015)
     assert success_z("peg_insert", fixed, 0.04) == pytest.approx(0.0008)
     assert success_z("gear_mesh", fixed, 0.04) == pytest.approx(0.0008)
     assert success_z("nut_thread", fixed, 0.375) == pytest.approx(0.0015 * 0.375)                          # NOT height * threshold: the nut only goes down by about a pitch
     assert task_geometry("nut_thread", fixed, 0.375) == {"hole_depth": 0.02, "success_xy": SUCCESS_XY, "success_z": pytest.approx(0.0015 * 0.375)}
+    assert task_geometry("nut_thread", fixed, 0.375, 0.0)["success_yaw"] == 0.0                                # the nut only: FORGE also asks for the hand yaw below this (rad)
+    assert "success_yaw" not in task_geometry("gear_mesh", fixed, 0.04, 0.0) and "success_yaw" not in task_geometry("peg_insert", fixed, 0.04, 0.0)
     with pytest.raises(NotImplementedError, match="known tasks"):
         success_z("other", fixed, 1.0)
     assert set(TASKS) == set(FORGE_IDS)

@@ -230,7 +230,7 @@ class ForgeSim:
             return self._ik_joint_target(request["delta_pos"], request["target_quat"])
         if kind == "task_geometry":
             task = env.cfg_task
-            return task_geometry(task.name, task.fixed_asset_cfg, task.success_threshold)
+            return task_geometry(task.name, task.fixed_asset_cfg, task.success_threshold, getattr(task, "ee_success_yaw", None))
         if kind == "fingertip_pose":              # FORGE's own computation from the simulated rigid-body pose
             return {"pos": env.fingertip_midpoint_pos.cpu().numpy(), "quat": env.fingertip_midpoint_quat.cpu().numpy()}
         if kind == "vram":
