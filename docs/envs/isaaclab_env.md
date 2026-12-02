@@ -73,6 +73,8 @@ with `success_hold_steps: 1` the episode then ends in success. Meshing with the 
 `check_rot`**: the hand's yaw (wrapped to (-125, 235] degrees) must be below `ee_success_yaw` = 0; the hand starts at about 105 degrees (1.83 rad, +-0.26 rad of noise) and FORGE's rotation is
 unidirectional, so the hand has to turn at least that far clockwise seen from above (key E of the teleop client). `ForgeEnvJointPosPi05.inserted()` applies it (before 1 December 2026 it did not),
 and `task_geometry` reports `success_yaw` for that task. The demos, the SFT and the RL of the nut start after that date, so nothing was collected with the old test.
+Because of the wrap, the condition holds for a clockwise turn of about 105 to 230 degrees from the start (the yaw is in (-125, 0)); a further turn brings it back above 0 (derived from `wrap_yaw`, to be seen on the first nut
+episode: the teleop client shows the FORGE yaw live, `forge_yaw` in `scripts/demos/teleop_client.py`).
 
 Everything else in the two new YAMLs is PegInsert's and **was not measured for them**: the Robotiq grip (`finger_effort`, `fingerpad_length`, chosen so that the *peg* is neither crushed nor lost),
 the PD gains, the camera. `reset_passes` and `reset_rebuild` **were measured** on the three tasks (section 7). The observation key `peg_socket_offset` is kept for the three tasks (held object minus target pose), so that the demonstrations, the policy and

@@ -249,7 +249,7 @@ def test_q_and_e_turn_the_hand_by_the_rate_and_fine_and_fast_scale_it(client):
     assert client.build_yaw(inp(yaw_right=True), 3.0) == pytest.approx(-np.deg2rad(3.0))
     assert client.build_yaw(inp(yaw_left=True, yaw_right=True), 3.0) == 0.0
     assert client.build_yaw(inp(yaw_left=True, fine=True), 4.0) == pytest.approx(np.deg2rad(1.0))
-    assert client.build_yaw(inp(yaw_right=True, fast=True), 4.0) == pytest.approx(-np.deg2rad(10.0))
+    assert client.build_yaw(inp(yaw_right=True, fast=True), 4.0) == pytest.approx(-np.deg2rad(8.0))        # Ctrl: x2 on the yaw (the moves keep x2.5)
     assert inp(yaw_left=True).any() and inp(yaw_right=True).any()                                            # a turn alone is a step
 
 
@@ -289,6 +289,105 @@ def test_a_step_sends_the_orientation_held_turned_by_the_yaw_so_far_and_the_demo
     assert session.info()["yaw_deg"] == pytest.approx(15.0, abs=0.05) and session.idle_steps == 1          # a turn is not an idle step; only the first, motionless one is
     session.start(101)
     assert session.yaw == 0.0                                                                               # a new episode starts from the held orientation again
+
+
+class FakeHand(FakeTeleopEnv):
+    """A hand that sends its pose back like the server now does: its wrist stops at `limit` degrees (counter-clockwise), and it drifts `drift_mm` in x at every step
+    (what a turned wrist did in yaw_check), on top of the move it was asked for."""
+
+    def __init__(self, limit_deg=53.0, drift_mm=0.5):
+        super().__init__()
+        self.limit, self.drift = np.deg2rad(limit_deg), drift_mm * 1e-3
+        self.pos, self.quat0 = np.zeros(3), np.array([0.0, 1.0, 0.0, 0.0])
+        self.quat = self.quat0.copy()
+
+    def debug(self, name, **kw):
+        if name == "fingertip_pose":
+            return {"pos": self.pos.copy(), "quat": self.quat.copy()}
+        return super().debug(name, **kw)
+
+    def teleop_step(self, delta, quat, cmd_gain, max_joint_step):
+        from scripts.demos.teleop_client import quat_mul, rotation_since, yaw_quat
+        asked = np.deg2rad(rotation_since(self.quat0, quat)[0])
+        reached = float(np.clip(asked, -10.0, self.limit))
+        self.quat = quat_mul(yaw_quat(reached), self.quat0)
+        self.pos = self.pos + np.asarray(delta, dtype=np.float64) + (np.array([self.drift, 0.0, 0.0]) if asked != 0.0 else 0.0)
+        out = super().teleop_step(delta, quat, cmd_gain, max_joint_step)
+        return {**out, "pose": (self.pos.copy(), self.quat.copy())}
+
+
+def _hand_session(client, env, **kw):
+    args = SimpleNamespace(view="wrist", flip_x=False, flip_y=False, rotate_deg=0.0, cmd_gain=1.0, max_joint_step=0.05, max_steps=1000, out_dir="x",
+                           yaw_lead_deg=3.0, pos_lead_mm=3.0, **kw)
+    session = client.Session(env, args)
+    session.start(100)
+    return session
+
+
+def test_the_commanded_yaw_never_leads_the_hand_by_more_than_the_lead_so_it_cannot_wind_up(client):
+    env = FakeHand(limit_deg=53.0)
+    session = _hand_session(client, env)
+    for _ in range(90):                                                                                    # Q held for 90 degrees: the wrist stops at 53
+        session.step(np.zeros(3), np.deg2rad(1.0))
+    assert session.turned_deg() == pytest.approx(53.0, abs=0.1)
+    assert np.rad2deg(session.yaw) == pytest.approx(56.0, abs=0.1)                                         # 53 + the lead of 3, not 90
+    assert session.yaw_limited_steps > 30
+    for _ in range(3):                                                                                     # E for 3 steps: the hand leaves the limit at once (it used to need ~40)
+        session.step(np.zeros(3), -np.deg2rad(1.0))
+    assert np.rad2deg(session.yaw) == pytest.approx(53.0, abs=0.1)
+    env2 = FakeHand(limit_deg=53.0)
+    wound = _hand_session(client, env2)
+    wound.args.yaw_lead_deg = 0.0                                                                          # off: the old behaviour
+    for _ in range(90):
+        wound.step(np.zeros(3), np.deg2rad(1.0))
+    assert np.rad2deg(wound.yaw) == pytest.approx(90.0, abs=0.1)
+
+
+def test_a_turned_hand_is_brought_back_to_where_it_was_but_a_hand_that_never_turned_is_left_alone(client):
+    held = _hand_session(client, FakeHand(limit_deg=300.0, drift_mm=0.5))
+    for _ in range(60):
+        held.step(np.zeros(3), -np.deg2rad(1.0))
+    assert np.linalg.norm(held.pos[:2]) * 1000 < 1.0                                                       # 60 steps of 0.5 mm drift = 30 mm if nothing held it
+    free = _hand_session(client, FakeHand(limit_deg=300.0, drift_mm=0.5))
+    free.args.pos_lead_mm = 0.0
+    for _ in range(60):
+        free.step(np.zeros(3), -np.deg2rad(1.0))
+    assert np.linalg.norm(free.pos[:2]) * 1000 == pytest.approx(30.0, abs=0.5)
+    still = _hand_session(client, FakeHand(drift_mm=0.0))
+    still.step(np.array([0.002, 0.0, 0.001]))                                                              # no turn: the operator's move, exactly
+    assert np.allclose(still.env.sent[-1][0], [0.002, 0.0, 0.001])
+    moving = _hand_session(client, FakeHand(limit_deg=300.0, drift_mm=0.5))
+    moving.step(np.zeros(3), np.deg2rad(1.0))
+    moving.step(np.array([0.004, 0.0, -0.002]), np.deg2rad(1.0))                                           # the operator's own move is not capped by the lead, and z is never corrected
+    assert moving.env.sent[-1][0][0] == pytest.approx(0.004 - 0.0005, abs=1e-6) and moving.env.sent[-1][0][2] == pytest.approx(-0.002)
+    capped = _hand_session(client, FakeHand(limit_deg=300.0, drift_mm=0.0))
+    capped.step(np.zeros(3), np.deg2rad(1.0))
+    capped.env.pos = capped.env.pos + [0.02, 0.0, 0.0]                                                     # pushed 20 mm away: the correction is the lead at most (3 mm), not 20
+    capped.pos = capped.env.pos.copy()
+    capped.step(np.zeros(3), np.deg2rad(1.0))
+    assert np.linalg.norm(capped.env.sent[-1][0][:2]) == pytest.approx(0.003, abs=1e-6)
+
+
+def test_a_server_that_does_not_send_the_pose_gets_no_guard_and_no_stale_correction(client):
+    env = FakeTeleopEnv()                                                                                  # its fingertip_pose has no position and its steps no pose
+    args = SimpleNamespace(view="wrist", flip_x=False, flip_y=False, rotate_deg=0.0, cmd_gain=1.0, max_joint_step=0.05, max_steps=100, out_dir="x",
+                           yaw_lead_deg=3.0, pos_lead_mm=3.0)
+    session = client.Session(env, args)
+    session.start(100)
+    for _ in range(10):
+        session.step(np.zeros(3), np.deg2rad(5.0))
+    assert np.rad2deg(session.yaw) == pytest.approx(50.0, abs=0.01) and session.yaw_limited_steps == 0
+    assert all(np.allclose(d, 0.0) for d, _ in env.sent)
+
+
+def test_forge_yaw_reads_the_euler_yaw_of_the_hand_and_wraps_it_as_forge_does(client):
+    q0 = client.quat_mul(client.yaw_quat(1.83), np.array([0.0, 1.0, 0.0, 0.0]))                           # hand_init_orn of NutThread: roll pi, yaw 1.83 (~105 deg)
+    assert client.forge_yaw(q0) == pytest.approx(1.83, abs=1e-6)
+    assert client.forge_yaw(client.quat_mul(client.yaw_quat(-2.5), q0)) == pytest.approx(1.83 - 2.5, abs=1e-6)     # E by 143 deg: below 0, FORGE's success side
+    assert client.forge_yaw(client.quat_mul(client.yaw_quat(-1.83), q0)) == pytest.approx(0.0, abs=1e-6)          # E by the start yaw: the boundary
+    assert client.forge_yaw(client.quat_mul(client.yaw_quat(-4.0), q0)) < 0.0                                     # E by 229 deg: still wrapped (above 235 deg = negative)
+    assert client.forge_yaw(client.quat_mul(client.yaw_quat(-4.5), q0)) == pytest.approx(2 * np.pi - 2.67, abs=1e-6)   # E by 258 deg: past the wrap, positive again: not a success
+    assert client.forge_yaw(client.quat_mul(client.yaw_quat(0.5), q0)) == pytest.approx(2.33, abs=1e-6)          # Q: more positive
 
 
 # -- scripts/demos/yaw_check.py: the yaw test of the teleop client, without a PC ------------------------------------------------------------

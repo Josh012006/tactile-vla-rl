@@ -161,6 +161,27 @@ def test_teleop_step_is_one_ik_step_then_one_physics_step():
     assert out["all_done"] and out["truncated"].tolist() == [False] and sim.reset_calls == [0]
 
 
+def test_the_teleop_step_returns_the_fingertip_pose_read_on_the_server_only_when_asked():
+    mgr, sim = make_manager(num_envs=1, max_steps=10, hold=5, auto_reset=True)
+    asked = []
+
+    def debug_fn(request):
+        asked.append(request["kind"])
+        if request["kind"] == "fingertip_pose":
+            return {"pos": np.array([[0.1, 0.2, 0.3]], np.float32), "quat": np.array([[0.0, 1.0, 0.0, 0.0]], np.float32)}
+        q_now = sim.q0[:, None] * np.ones((1, 7), np.float32)
+        return {"q_now": q_now, "q_target": q_now}
+
+    backend = ManagerBackend(mgr, sim.obs_spec(), robot={"name": "fake"}, debug_fn=debug_fn)
+    backend.reset({"seed": 0})
+    request = {"kind": "teleop_step", "delta_pos": np.zeros((1, 3), np.float32), "target_quat": np.zeros((1, 4), np.float32), "cmd_gain": 1.0, "max_joint_step": 0.05}
+    out = backend.debug(request)
+    assert "fingertip_pos" not in out and "fingertip_pose" not in asked                                    # an old client: nothing more is asked of the simulator
+    out = backend.debug({**request, "with_pose": True})
+    assert out["fingertip_pos"].tolist() == [pytest.approx([0.1, 0.2, 0.3], abs=1e-6)] and out["fingertip_quat"].shape == (1, 4)
+    assert asked.index("fingertip_pose") > asked.index("ik_joint_target")                                   # the pose AFTER the step
+
+
 def test_a_move_above_the_joint_step_is_scaled_as_a_whole_and_not_clipped_joint_by_joint():
     from src.envs.backend import limited_joint_step
     dq = np.array([[0.5, 0.05, -0.02, 0, 0, 0, 0.0], [0.01, 0.02, 0, 0, 0, 0, 0.03]])

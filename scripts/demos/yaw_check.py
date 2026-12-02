@@ -6,7 +6,7 @@ Client, runs in .venv, AFTER the env server is up with the task to test (ONE env
     python -m scripts.demos.yaw_check --out logs/yaw_check_nut_thread
     # or in a Slurm job, server included:   ENV_CONFIG=configs/task/nut_thread_forge.yaml sbatch jobs/job_demos.sh yaw_check --out logs/yaw_check_nut_thread
 
-What it does: from the held orientation of the reset it turns the target by `--rate-deg` per step (the client's `--yaw-rate-deg`, 3 degrees) up to `--total-deg`, then
+What it does: from the held orientation of the reset it turns the target by `--rate-deg` per step (the client's `--yaw-rate-deg`, 1 degree since December 2026; 3 before) up to `--total-deg`, then
 turns back to 0, the hand's position target unchanged. Each step is the client's: the IK target of the server's `ik_joint_target`, the action = measured joints +
 limited_joint_step(IK target - measured, max_joint_step), gripper closed (the same arithmetic as src/envs/backend.py `_teleop_step`: `--clip scale`, the client's; `--clip joint` is the
 per-joint clip it had before, to compare). `--hold-position` also asks the IK for the fingertip's position at the reset (the client asks for "where it is now", which never brings it back). Printed every few steps and written to

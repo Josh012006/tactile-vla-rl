@@ -73,11 +73,13 @@ Controls (Tab first: the mouse must be captured, otherwise nothing moves):
     arrow keys   the same directions: Up / Down / Left / Right = towards the top / bottom / left / right of the wrist
                  image. --key-xy-mm per step, repeated while the key is down; they add up with the mouse.
     W / S        peg up / down
-    Q / E        turn the hand about the vertical, --yaw-rate-deg per step while the key is down (Q = counter-clockwise seen from above, E = clockwise).
+    Q / E        turn the hand about the vertical, --yaw-rate-deg (1 degree) per step while the key is down (Q = counter-clockwise seen from above, E = clockwise).
                  The wrist-image directions of the mouse and the arrows turn with the hand. Needed for NutThread, harmless elsewhere (never pressed = fixed
-                 orientation, as before).
+                 orientation, as before). Two guards, both measured with scripts/demos/yaw_check.py: the commanded yaw never leads the one the hand reached by more than
+                 --yaw-lead-deg (3): the wrist stops at about 53 degrees on the Q side, and the command used to wind up far beyond it; and once the hand has been turned,
+                 its horizontal position is held (the correction is at most --pos-lead-mm = 3 mm): the fingertip used to drift 25-35 mm over 180 degrees.
     Shift        fine mode   (x 0.25: for the last millimetres)
-    Ctrl         fast mode   (x 2.5)
+    Ctrl         fast mode   (x 2.5; the yaw keys x 2)
     Space        one step with no move (let the arm settle)
     C            AUTO steps on / off (the simulation steps at every loop, also without input)
     Enter        after a SUCCESS: save the demo on the cluster and start the next seed
@@ -232,15 +234,18 @@ class RemoteEnv:
 
     def teleop_step(self, delta_pos, target_quat, cmd_gain, max_joint_step):
         """One control step in ONE round trip: IK + step + observation + flags (ManagerBackend._teleop_step). Returns
-        obs (the observation after the step, {key: array}), action (8,), clipped, and the step's flags."""
+        obs (the observation after the step, {key: array}), action (8,), clipped, the step's flags, and pose = (fingertip position (3,), quaternion (4,)) after the step."""
         r = self._call("teleop_step", "debug", kind="teleop_step", delta_pos=np.asarray(delta_pos, dtype=np.float32).reshape(1, 3),
                        target_quat=np.asarray(target_quat, dtype=np.float32).reshape(1, 4), cmd_gain=float(cmd_gain),
-                       max_joint_step=float(max_joint_step))["result"]
+                       max_joint_step=float(max_joint_step), with_pose=True)["result"]
         if isinstance(r, dict) and "error" in r and len(r) == 1:
             raise RuntimeError(r["error"])
-        return {"obs": {k: np.array(v[0]) for k, v in r["obs"].items()}, "action": np.asarray(r["action"])[0],
-                "clipped": bool(r["clipped"][0]), "inserted": bool(r["inserted"][0]), "terminated": bool(r["terminated"][0]),
-                "truncated": bool(r["truncated"][0])}
+        out = {"obs": {k: np.array(v[0]) for k, v in r["obs"].items()}, "action": np.asarray(r["action"])[0],
+               "clipped": bool(r["clipped"][0]), "inserted": bool(r["inserted"][0]), "terminated": bool(r["terminated"][0]),
+               "truncated": bool(r["truncated"][0])}
+        if "fingertip_pos" in r:                      # a server older than the yaw guards does not send it: the client then has neither guard
+            out["pose"] = (np.asarray(r["fingertip_pos"][0], dtype=np.float64), np.asarray(r["fingertip_quat"][0], dtype=np.float64))
+        return out
 
     def save_demo(self, out_dir, npz_bytes, seed, info, success):
         """The server writes the .npz (already built, compressed) in out_dir (relative to the project root there)."""
@@ -331,6 +336,42 @@ def yaw_quat(angle):
     return np.array([np.cos(angle / 2.0), 0.0, 0.0, np.sin(angle / 2.0)])
 
 
+def quat_conj(q):
+    return np.array([q[0], -q[1], -q[2], -q[3]])
+
+
+def rotation_since(q0, q):
+    """(yaw, tilt) in degrees of the rotation that took the orientation q0 to q, in the fixed frame: yaw = its component about the vertical (swing-twist about z,
+    counter-clockwise seen from above), tilt = what is left. The same as scripts/demos/yaw_check.py (this file has to be alone on the PC)."""
+    rel = quat_mul(np.asarray(q, dtype=np.float64), quat_conj(np.asarray(q0, dtype=np.float64)))
+    rel = rel / np.linalg.norm(rel)
+    if rel[0] < 0:
+        rel = -rel
+    twist = np.array([rel[0], 0.0, 0.0, rel[3]])
+    norm = np.linalg.norm(twist)
+    if norm < 1e-9:                                      # a half turn about a horizontal axis: all tilt
+        return 0.0, 180.0
+    twist = twist / norm
+    yaw = 2.0 * np.arctan2(twist[3], twist[0])
+    swing = quat_mul(rel, quat_conj(twist))
+    tilt = 2.0 * np.arctan2(np.linalg.norm(swing[1:]), abs(swing[0]))
+    return float(np.rad2deg(yaw)), float(np.rad2deg(tilt))
+
+
+FORGE_YAW_WRAP = np.deg2rad(235.0)      # FORGE's `wrap_yaw`: an angle above this counts as negative (angle - 2 pi)
+YAW_FAST_SCALE = 2.0                    # Ctrl on the yaw keys (the moves use 2.5): 2 degrees per step at the default rate; at 3 the hand turned only 1.1 degrees per step (yaw_check)
+WRIST_WARN_DEG = 45.0                   # the HUD turns red beyond this: the wrist stopped at 53-57 degrees on the Q side (counter-clockwise) in yaw_check on NutThread
+
+
+def forge_yaw(q):
+    """The hand yaw FORGE tests for NutThread (rad): Euler yaw of the fingertip quaternion (w, x, y, z) taken in [0, 2 pi) as torch_utils.get_euler_xyz does, then
+    FORGE's wrap_yaw (above 235 degrees: minus 2 pi). Success needs it below `ee_success_yaw` (0): it starts near +105 degrees, so the hand turns clockwise (E) by at least
+    that much; and a turn of more than ~230 degrees clockwise brings it back to a positive value (the wrap), so it has to stop before."""
+    w, x, y, z = np.asarray(q, dtype=np.float64)
+    yaw = float(np.arctan2(2.0 * (w * z + x * y), w * w + x * x - y * y - z * z) % (2.0 * np.pi))
+    return yaw - 2.0 * np.pi if yaw > FORGE_YAW_WRAP else yaw
+
+
 def default_out_dir(task):
     """Where the demos of a task go on the cluster: Forge<Task>_Robotiq_teleop (peg_insert -> ForgePegInsert, gear_mesh -> ForgeGearMesh, nut_thread -> ForgeNutThread).
     A server that does not say its task (older than this client) is the PegInsert one."""
@@ -376,8 +417,8 @@ def build_delta(inp, axes, xy_gain_mm, z_rate_mm, max_xy_mm, max_z_mm, key_xy_mm
 
 
 def build_yaw(inp, yaw_rate_deg):
-    """The rotation (rad) about the vertical of one control step, from Q (+) / E (-); both down = none. Fine / fast scale it as they scale the moves."""
-    scale = 0.25 if inp.fine else (2.5 if inp.fast else 1.0)
+    """The rotation (rad) about the vertical of one control step, from Q (+) / E (-); both down = none. Fine scales it as it scales the moves, Ctrl by YAW_FAST_SCALE."""
+    scale = 0.25 if inp.fine else (YAW_FAST_SCALE if inp.fast else 1.0)
     return float(np.deg2rad(yaw_rate_deg * scale * (int(inp.yaw_left) - int(inp.yaw_right))))
 
 
@@ -396,7 +437,12 @@ class Session:
     def start(self, seed):
         self.seed = seed
         self.obs = self.env.reset(seed)
-        self.quat0 = self.env.debug("fingertip_pose")["quat"]       # orientation held for the whole episode
+        pose0 = self.env.debug("fingertip_pose")
+        self.quat0 = pose0["quat"]                                  # orientation held for the whole episode
+        self.pos = np.asarray(pose0["pos"], dtype=np.float64).reshape(-1)[:3] if "pos" in pose0 else None     # where the fingertip is (m), updated by every step
+        self.quat = np.asarray(self.quat0, dtype=np.float64)        # its orientation now
+        self.ref_xy = None if self.pos is None else self.pos[:2].copy()    # where the last step asked it to be (horizontally)
+        self.yaw_limited_steps = 0                                  # steps where the yaw guard held the command back
         if getattr(self, "wrist_rot", None) is None:                # camera of the server's robot (asked once)
             robot = self.env.debug("robot_info")
             rot = robot.get("wrist_rot_ros_in_fingertip") if isinstance(robot, dict) else None
@@ -430,8 +476,28 @@ class Session:
             self.frames[name].append(np.asarray(self.obs[key]))
         if dyaw:
             self.yaw += float(dyaw)
+            lead = np.deg2rad(getattr(self.args, "yaw_lead_deg", 0.0))
+            if lead > 0 and self.pos is not None:                   # anti-windup: not further ahead of the hand than `lead` (the wrist has a limit)
+                turned = np.deg2rad(self.turned_deg())
+                limited = float(np.clip(self.yaw, turned - lead, turned + lead))
+                self.yaw_limited_steps += int(limited != self.yaw)
+                self.yaw = limited
         target_quat = quat_mul(yaw_quat(self.yaw), self.quat0) if self.yaw else self.quat0       # the orientation held, turned by the yaw so far
-        r = self.env.teleop_step(delta, target_quat, self.args.cmd_gain, self.args.max_joint_step)
+        sent = np.asarray(delta, dtype=np.float64).copy()
+        lead_xy = getattr(self.args, "pos_lead_mm", 0.0) * 1e-3
+        if lead_xy > 0 and self.pos is not None and self.yaw != 0.0:    # a turned hand drifts: bring it back to where the last step wanted it (xy only: z is the operator's)
+            error = self.ref_xy - self.pos[:2]
+            norm = float(np.linalg.norm(error))
+            if norm > lead_xy:
+                error = error * (lead_xy / norm)
+            sent[:2] += error
+        if self.pos is not None:
+            self.ref_xy = self.pos[:2] + sent[:2]
+        r = self.env.teleop_step(sent, target_quat, self.args.cmd_gain, self.args.max_joint_step)
+        if r.get("pose") is not None:
+            self.pos, self.quat = r["pose"]
+        else:
+            self.pos = None                                         # an older server: no pose, so neither guard (they would work from a stale one)
         self.t_last = time.perf_counter()
         self.actions.append(np.asarray(r["action"], dtype=np.float32))
         if dyaw and self.args.view == "wrist":                      # the wrist camera turned with the hand: so do the directions of the mouse
@@ -450,6 +516,14 @@ class Session:
         if self.step_count >= self.args.max_steps:
             self.over = True
 
+    def turned_deg(self):
+        """How far the hand has really turned about the vertical since the start of the episode (degrees, counter-clockwise positive)."""
+        return rotation_since(self.quat0, self.quat)[0]
+
+    def forge_yaw_deg(self):
+        """The hand yaw FORGE tests for NutThread (degrees, see forge_yaw)."""
+        return float(np.rad2deg(forge_yaw(self.quat)))
+
     def arrays(self):
         out = {name: np.stack(values) for name, values in self.frames.items()}
         out["actions"] = np.stack(self.actions)
@@ -462,7 +536,8 @@ class Session:
                 "idle_steps": int(self.idle_steps), "clipped_steps": int(self.clipped_steps),
                 "wall_seconds": round(float(self.t_last - self.t_first), 1) if self.t_first else 0.0,
                 "final_offset_mm": [round(float(v), 2) for v in final], "max_force_N": round(self.max_force, 2),
-                "yaw_deg": round(float(np.rad2deg(self.yaw)), 1)}
+                "yaw_deg": round(float(np.rad2deg(self.yaw)), 1),
+                "turned_deg": round(self.turned_deg(), 1), "forge_yaw_deg": round(self.forge_yaw_deg(), 1), "yaw_limited_steps": int(self.yaw_limited_steps)}
 
     def save(self):
         """Send the finished episode to the server, which writes it on the cluster. True when it worked."""
@@ -663,8 +738,15 @@ def main():
     # size of the moves
     p.add_argument("--xy-gain-mm", type=float, default=0.1, help="Peg move (mm) per mouse pixel, in the horizontal plane.")
     p.add_argument("--z-rate-mm", type=float, default=4.0, help="Peg move (mm) per step while W / S is down.")
-    p.add_argument("--yaw-rate-deg", type=float, default=3.0,
-                   help="Rotation of the hand about the vertical (degrees) per step while Q / E is down (Shift x0.25, Ctrl x2.5). NutThread needs it; 0 disables the keys.")
+    p.add_argument("--yaw-rate-deg", type=float, default=1.0,
+                   help="Rotation of the hand about the vertical (degrees) per step while Q / E is down (Shift x0.25, Ctrl x2). NutThread needs it; 0 disables the keys. "
+                        "At 3 degrees the wrist turned only 1.1 degrees per step and the hand drifted 18 mm (scripts/demos/yaw_check.py); at 1 it follows with a lag of ~2 degrees.")
+    p.add_argument("--yaw-lead-deg", type=float, default=3.0,
+                   help="The commanded yaw never leads the yaw the hand reached by more than this (degrees): the wrist stops at ~53 degrees on the Q side and the command wound up "
+                        "to the end of the key press. 0 = off.")
+    p.add_argument("--pos-lead-mm", type=float, default=3.0,
+                   help="Once the hand is turned, its horizontal position is held: the error left by the last step (hand drift) is corrected, up to this many mm per step "
+                        "(on top of your own move). 0 = off, as before (the hand drifted 25-35 mm over 180 degrees). Needs a server that sends the fingertip pose.")
     p.add_argument("--key-xy-mm", type=float, default=2.0,
                    help="Peg move (mm) per step while an arrow key is down (Shift x0.25, Ctrl x2.5).")
     p.add_argument("--max-xy-mm", type=float, default=10.0, help="Largest horizontal move per step (mm).")
@@ -686,7 +768,7 @@ def main():
     # keys whose short taps (between two slow steps) must not be missed: remembered until the next step
     LATCHED_KEYS = (pygame.K_w, pygame.K_s, pygame.K_q, pygame.K_e, pygame.K_SPACE, pygame.K_LEFT, pygame.K_RIGHT, pygame.K_UP, pygame.K_DOWN)
     size = 224 * args.scale
-    hud_height = 284
+    hud_height = 308
     panel_w = 0 if args.no_tactile else max(224, args.tactile_width)      # taxel panel column, right of the cameras
     panel_h = panel_w // 2
     screen = pygame.display.set_mode((max(2 * size + panel_w, 1000), size + hud_height))
@@ -854,9 +936,21 @@ def main():
         d = session.last_delta * 1000.0 + 0.0            # "+ 0.0": no "-0.00" for a negative zero
         force = session.force_n()
         y = draw_text(screen, font, 10, y,
-                      f"last move (mm)  x {d[0]:+6.2f}  y {d[1]:+6.2f}  z {d[2]:+6.2f}   hand yaw {np.rad2deg(session.yaw):+6.1f} deg"
+                      f"last move (mm)  x {d[0]:+6.2f}  y {d[1]:+6.2f}  z {d[2]:+6.2f}"
                       f"{'   JOINT CLIP' if session.last_clipped else ''}"
                       f"      contact force {force:5.2f} N", WARN if force > 2.0 else TEXT)
+        turned = session.turned_deg()
+        yaw_text = f"hand yaw  command {np.rad2deg(session.yaw):+6.1f}   reached {turned:+6.1f} deg"
+        yaw_colour = TEXT
+        if turned > WRIST_WARN_DEG:
+            yaw_text, yaw_colour = yaw_text + "   WRIST NEAR ITS LIMIT (counter-clockwise, ~53 deg)", BAD
+        elif session.yaw_limited_steps and abs(np.rad2deg(session.yaw) - turned) >= args.yaw_lead_deg - 0.05:
+            yaw_text, yaw_colour = yaw_text + "   (the hand cannot follow)", WARN
+        if geom.get("success_yaw") is not None:
+            forge = session.forge_yaw_deg()
+            yaw_text += f"      FORGE yaw {forge:+7.1f} deg (success below {np.rad2deg(geom['success_yaw']):.0f})"
+            yaw_colour = GOOD if forge < np.rad2deg(geom["success_yaw"]) and yaw_colour == TEXT else yaw_colour
+        y = draw_text(screen, font, 10, y, yaw_text, yaw_colour)
         total = env.mean_ms("teleop_step")
         y = draw_text(screen, font, 10, y,
                       f"saved this run: {saved_count}   (success hold {session.success_run}/{HOLD_AFTER_SUCCESS})"

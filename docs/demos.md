@@ -26,13 +26,14 @@ run whose experiment has a `task` refuses demonstrations of another prompt (`doc
 | What | Command |
 |---|---|
 | teleoperation server of a task | `sbatch jobs/job_teleop_server.sh gear_mesh` (or `nut_thread`; `ENV_CONFIG=<yaml>` for any other file), then the two commands it prints |
-| teleoperation client | the same `teleop_client.py`: it reads the task from the server and writes in `demos/isaaclab/Forge<Task>_Robotiq_teleop` (`--out-dir` to change it); **Q / E turn the hand** about the vertical (`--yaw-rate-deg`, 3 degrees per step), the nut has to be screwed on |
+| teleoperation client | the same `teleop_client.py`: it reads the task from the server and writes in `demos/isaaclab/Forge<Task>_Robotiq_teleop` (`--out-dir` to change it); **Q / E turn the hand** about the vertical (`--yaw-rate-deg`, 1 degree per step, Ctrl x2, Shift x0.25), the nut has to be screwed on. Two guards, measured with `yaw_check.py` (December 2026): the commanded yaw never leads the one the hand reached by more than `--yaw-lead-deg` (3; the wrist stops at about 53 degrees counter-clockwise, Q, and the command used to wind up), and a turned hand has its horizontal position held (`--pos-lead-mm`, 3; the fingertip drifted 25-35 mm over 180 degrees). They need the server of this version (it sends the fingertip pose); the screen shows the commanded yaw, the one reached and FORGE's yaw (NutThread) |
 | replay of a task's demonstrations | `ENV_CONFIG=configs/task/gear_mesh_forge.yaml sbatch --export=ALL jobs/job_demos.sh replay --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --save-videos` |
 | normalisation statistics of a task (pi0.5) | `python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --output-dir assets/norm_stats/gear_mesh --asset-id pi05_teleop` |
 
 **Not available yet:** scripted and noisy demonstrations (`collect_waypoint_demos.py` follows PegInsert's waypoints: how a scripted GearMesh / NutThread is done, the nut needs a turn, is open),
-and every physical value of the two YAMLs (grip, gains, episode length): see `docs/envs/isaaclab_env.md`, section 2. The teleoperated yaw is untested: whether the held object turns about the
-fingertip or about its own axis, and the sign of Q / E, are to be seen with the first episode.
+and every physical value of the two YAMLs (grip, gains, episode length): see `docs/envs/isaaclab_env.md`, section 2. The teleoperated yaw was measured without the nut screwed on (`yaw_check.py`: the hand follows at 1 degree per step in both directions, the object turns with the hand
+without slipping, 180 degrees clockwise were reached without clipping; the counter-clockwise limit is about 53 degrees); how many turns the thread takes, and how the nut goes down
+while the hand turns, are to be seen with the first nut episode (the screen shows `z`, the distance left, and FORGE's yaw).
 
 ## The server must be set up for these tools
 
