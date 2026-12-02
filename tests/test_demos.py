@@ -146,6 +146,17 @@ class FakeStuckGearEnv(FakeNutEnv):
         return FakeDemoEnv.is_inserted(self)
 
 
+class FakeSteadyErrorGearEnv(FakeStuckGearEnv):
+    """The stuck gear of pilot 3: once it is on the tip of the shaft (below 26 mm) the arm cannot bring the gear closer than 0.5 mm to the axis (xy hovered at 0.4 to 0.65 mm in the three failures)."""
+    FLOOR = 0.0005
+
+    def step(self, action):
+        super().step(action)
+        xy = self.offset[:2]
+        if self.offset[2] < 0.026 and np.hypot(*xy) < self.FLOOR:
+            self.offset[:2] = self.FLOOR * (xy / np.hypot(*xy) if np.hypot(*xy) > 1e-9 else np.array([1.0, 0.0]))
+
+
 def replay_yaw(q0, q):
     """The yaw (degrees, counter-clockwise) that took the orientation q0 to q."""
     from scripts.demos.yaw_check import rotation_since
@@ -281,7 +292,7 @@ def test_the_gear_waits_to_be_centred_before_it_is_pushed_down():
     insert = collect.make_waypoints(0.024, 0.0002, insert_gate=0.0004)[3]
     assert insert.goal(np.array([0.0010, 0.0, 0.020]))[2] == 0.020                                  # 1 mm off the axis: keeps its height (and the xy goal is the axis)
     assert tuple(insert.goal(np.array([0.0010, 0.0, 0.020]))[:2]) == (0.0, 0.0)
-    assert insert.goal(np.array([0.0001, 0.0, 0.020]))[2] < 0.0                                     # centred: pushed down
+    assert insert.goal(np.array([0.0001, 0.0, 0.020]))[2] < 0.020                                   # centred: pushed down
     assert collect.make_waypoints(0.025, 0.0002)[3].goal(np.array([0.0010, 0.0, 0.020]))[2] < 0.0   # PegInsert is unchanged: no gate
 
 
@@ -300,6 +311,30 @@ def test_a_gear_stopped_by_its_teeth_is_found_by_turning_the_hand_back_and_forth
     wrist = np.rad2deg(z["actions"][:, 3])
     moving = np.diff(wrist)[np.abs(np.diff(wrist)) > 1e-6]
     assert np.all(np.sign(moving) == np.sign(moving[0]))                                              # one way until the teeth were found: no jolt between two directions
+
+
+def test_the_push_fades_with_the_distance_instead_of_stopping_at_a_hard_gate():
+    insert = collect.make_waypoints(0.024, 0.0002, insert_gate=0.0004, insert_fade=0.001)[3]
+    full = insert.goal(np.array([0.0002, 0.0, 0.020]))[2]
+    half = insert.goal(np.array([0.0007, 0.0, 0.020]))[2]
+    none = insert.goal(np.array([0.0012, 0.0, 0.020]))[2]
+    assert full == 0.020 - collect.Caps().insert_z and 0.020 - full > 0.020 - half > 0.0 and none == 0.020      # full push, half the speed at 0.7 mm, keeps its height beyond 1 mm
+    assert insert.goal(np.array([0.0005, 0.0, 0.0]))[2] == -collect.INSERT_PUSH                                      # at the bottom the press is the same as the other tasks'
+    hard = collect.make_waypoints(0.024, 0.0002, insert_gate=0.0004)[3]
+    assert hard.goal(np.array([0.0005, 0.0, 0.020]))[2] == 0.020                                                    # no fade given: the old hard gate
+
+
+def test_a_gear_hovering_at_half_a_millimetre_is_pushed_and_searched_not_left_waiting(monkeypatch, tmp_path):
+    """Pilot 3: three failures at xy 0.4 to 0.65 mm, never pushed, never turned (the gate and the stall test both asked for xy < 0.4 mm)."""
+    use_fake(monkeypatch, FakeSteadyErrorGearEnv)
+    out = tmp_path / "hover"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--seed", "5"])
+    r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
+    assert r["success"] and r["search_steps"] >= 3
+    out2 = tmp_path / "hover_old"
+    collect.main(["--task", "gear_mesh", "--out", str(out2), "--num-episodes", "1", "--seed", "5", "--save-failures",
+                  "--insert-fade-mm", "0.4", "--stall-xy-mm", "0.4"])       # the old behaviour: it hovers until the episode ends
+    assert not (out2 / "index.jsonl").exists() or not [l for l in (out2 / "index.jsonl").read_text().splitlines() if json.loads(l)["success"]]
 
 
 def test_an_aligned_gear_goes_down_without_turning(monkeypatch, tmp_path):

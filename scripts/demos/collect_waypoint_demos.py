@@ -35,8 +35,8 @@ What changes with the task (--task, default peg_insert). The object in the gripp
     peg_insert              the four waypoints above. `hole_depth` is the height of the fixed asset the server reports (the socket): offset z = hole_depth is a held object
                             just above it. The success test is FORGE's: xy < 2.5 mm and z below height x success_threshold.
     gear_mesh               the same, with three changes found by the first pilot on seeds 100 to 104 (1 of 5 meshed): the top of the shaft is ~4 mm above the fixed asset's
-                            height (GEAR_RIM_EXTRA_MM: the fast descent stops above it); `insert` pushes down only while the gear is within 0.4 mm of the axis (else it keeps its height and
-                            centres); and when `insert` stalls (z down by less than --stall-mm over --stall-steps steps, the gear centred for all of them) the hand turns SLOWLY ONE way
+                            height (GEAR_RIM_EXTRA_MM: the fast descent stops above it); `insert` pushes at full speed within 0.4 mm of the axis, fading to nothing at 1.0 mm (a hard gate deadlocked pilot 3), else it keeps its height and
+                            centres; and when `insert` stalls (z down by less than --stall-mm over --stall-steps steps, the gear centred for all of them) the hand turns SLOWLY ONE way
                             about the vertical (--search-deg-per-step, to --search-max-deg, then the other way) while it keeps pressing, until the gear goes down: the teeth of the gear are not
                             always in line with the two others and the offset does not tell the yaw. The gear is held ~30 mm from the fingertip: the turn slows down as it leaves the axis
                             (--search-xy-stop-mm). The index records `search_steps` and `search_range_deg`.
@@ -173,7 +173,10 @@ TURN_PRESS_FLOOR_MM = 6.0 # ... only while the offset z is above -this (the pads
 # the other gears (z = 12.7 and 9.5 mm). So: (1) the shaft's tip is ~4 mm above the fixed asset's height, the fast descent must stop above it; (2) the insertion waits until the gear is centred;
 # (3) when it stalls, the hand turns back and forth (growing amplitude) while pressing, which is what the operator does to find the teeth.
 GEAR_RIM_EXTRA_MM = 4.0   # the gear touched the shaft at z = 23.8 to 23.9 mm for a fixed asset 20 mm high
-GEAR_INSERT_GATE_MM = 0.4 # no downward push while the gear is further from the shaft than this (mm)
+GEAR_INSERT_GATE_MM = 0.4 # full downward push while the gear is closer to the shaft than this (mm) ...
+GEAR_INSERT_FADE_MM = 1.0 # ... the push fades linearly to nothing at this distance (mm). A hard gate at 0.4 mm deadlocked pilot 3: the gear hovered at 0.4 to 0.65 mm of the axis (the arm's steady-state error), so it was never pushed
+                          # and the search never started (3 of 5 failed, none turned).
+GEAR_STALL_XY_MM = 1.0    # the insertion counts as stalled (and the search may start) when the gear is within this of the axis (mm) over the stall steps: looser than the push gate, which the gear did not reach
 SEARCH_STALL_MM, SEARCH_STALL_STEPS = 0.5, 8      # stalled = z went down by less than this (mm) over this many steps of `insert`, the gear being centred for all of them
 SEARCH_DEG_PER_STEP, SEARCH_MAX_DEG = 0.6, 15.0   # the search turns the hand ONE way at this speed while pressing, to +/- this angle, then the other way (a triangle, no jolts).
 SEARCH_XY_STOP_MM = 1.0                           # The second pilot (1.5 degrees per step, amplitude growing and reversing at every step) took the gear 5 to 20 mm off the axis: the gear is held
@@ -205,19 +208,24 @@ class Caps(NamedTuple):
     insert_z: float = 0.003
 
 
-def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, caps=Caps(), turn_at=None, insert_gate=None):
+def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, caps=Caps(), turn_at=None, insert_gate=None, insert_fade=None):
     """speed scales the per-step caps of `lift`, `align` and `descend`; `insert` keeps its slow caps.
     turn_at = (xy_tol, z_tol) in m adds the fifth waypoint of NutThread, `turn`: `insert` hands over to it once the nut is centred to xy_tol and below z_tol
     (turn_at[1]), and `turn` holds x, y by the offset (the hand's turn and its height are run_episode's: they are not an offset goal).
-    insert_gate (m): `insert` only pushes down while the object is within this of the axis, else it keeps its height and corrects x y (GearMesh); None = always pushes (PegInsert, NutThread).
+    insert_gate (m): `insert` pushes down at full speed while the object is within this of the axis (GearMesh); None = always pushes (PegInsert, NutThread).
+    insert_fade (m): beyond the gate the push fades linearly to nothing at this distance, then `insert` keeps its height and corrects x y; None = no fade (hard gate at insert_gate).
     The first parameter is the height (m) of the top of the fixed object above the target: the fixed asset's height, plus GEAR_RIM_EXTRA_MM for the gear."""
     hover_z = hole_depth + hover_margin                  # offset z of the "above the hole" point
     stop_z = hole_depth + DESCEND_STOP                   # where the fast descent ends
     def insert_goal(o):
-        if insert_gate is not None and np.linalg.norm(o[:2]) > insert_gate:
+        if insert_gate is None:
+            return (0.0, 0.0, -INSERT_PUSH)
+        xy = np.linalg.norm(o[:2])
+        fade = insert_fade if insert_fade is not None and insert_fade > insert_gate else insert_gate
+        push = 1.0 if xy <= insert_gate else (0.0 if xy >= fade or fade <= insert_gate else (fade - xy) / (fade - insert_gate))   # 1 = full push, 0 = keep the height
+        if push == 0.0:
             return (0.0, 0.0, o[2])                                                  # not centred: keep the height, correct x y
-        return (0.0, 0.0, -INSERT_PUSH)
-
+        return (0.0, 0.0, max(-INSERT_PUSH, o[2] - push * caps.insert_z))            # push = 1 is the goal of the other tasks (the cap clips it); less pushes slower
     insert_done = (lambda o: False) if turn_at is None else (lambda o: np.linalg.norm(o[:2]) < turn_at[0] and o[2] < turn_at[1])
     waypoints = [
         Waypoint("lift",    lambda o: (o[0], o[1], hover_z),  0.0,  caps.lift_z * speed,  # keep x, y: straight up
@@ -313,7 +321,8 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
     turn_at = (args.turn_xy_mm * 1e-3, args.turn_z_mm * 1e-3) if turns else None
     rim = geom["hole_depth"] + (args.rim_extra_mm if args.rim_extra_mm is not None else (GEAR_RIM_EXTRA_MM if searches else 0.0)) * 1e-3
     gate = (args.insert_gate_mm if args.insert_gate_mm is not None else GEAR_INSERT_GATE_MM) * 1e-3 if searches else None
-    waypoints = make_waypoints(rim, args.align_tol_mm * 1e-3, hover_margin, speed, caps, turn_at, gate)
+    fade = args.insert_fade_mm * 1e-3 if searches else None
+    waypoints = make_waypoints(rim, args.align_tol_mm * 1e-3, hover_margin, speed, caps, turn_at, gate, fade)
     wp = 0
     entered = {waypoints[0].name: 0}             # step at which each waypoint was entered (for the log)
     yaw_cmd, turn_ref_z, turn_steps, turned_deg = 0.0, None, 0, 0.0    # `turn`: commanded yaw (rad, counter-clockwise), height held, steps, yaw reached (deg)
@@ -365,7 +374,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         if searches and w.name == "insert":
             z_insert.append(float(offset[2]))
             xy_err = float(np.hypot(offset[0], offset[1]))
-            centred_run = centred_run + 1 if xy_err < gate else 0
+            centred_run = centred_run + 1 if xy_err < args.stall_xy_mm * 1e-3 else 0
             if not searching and centred_run >= args.stall_steps and len(z_insert) > args.stall_steps and z_insert[-1 - args.stall_steps] - z_insert[-1] < args.stall_mm * 1e-3:
                 searching = True
             elif searching and len(z_insert) > 3 and z_insert[-4] - z_insert[-1] > 1.5e-3:
@@ -589,6 +598,10 @@ def main(argv=None):
                    help=f"Height (mm) of the top of the fixed object above the fixed asset's height. Default: {GEAR_RIM_EXTRA_MM:g} for gear_mesh (the shaft's tip), 0 otherwise.")
     p.add_argument("--insert-gate-mm", type=float, default=None,
                    help=f"GearMesh only: no downward push in `insert` while the gear is further from the axis than this (mm). Default {GEAR_INSERT_GATE_MM:g}.")
+    p.add_argument("--insert-fade-mm", type=float, default=GEAR_INSERT_FADE_MM,
+                   help=f"GearMesh only: beyond --insert-gate-mm the downward push fades linearly to nothing at this distance from the axis (mm). Default {GEAR_INSERT_FADE_MM:g}.")
+    p.add_argument("--stall-xy-mm", type=float, default=GEAR_STALL_XY_MM,
+                   help=f"GearMesh only: the insertion can count as stalled (and the search start) when the gear is within this of the axis (mm). Default {GEAR_STALL_XY_MM:g}.")
     p.add_argument("--stall-mm", type=float, default=SEARCH_STALL_MM, help="GearMesh only: `insert` is stalled when z went down by less than this (mm) ...")
     p.add_argument("--stall-steps", type=int, default=SEARCH_STALL_STEPS, help="GearMesh only: ... over this many steps, the gear being centred. The hand then turns back and forth.")
     p.add_argument("--search-deg-per-step", type=float, default=SEARCH_DEG_PER_STEP,
