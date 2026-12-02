@@ -562,68 +562,6 @@ def test_more_ik_solves_leave_less_translation_when_the_hand_is_only_asked_to_tu
     assert refined_dq(batch, jac_batch, solve_batch, 3).shape == (2, 7)
 
 
-# -- scripts/demos/tmp_thread_check.py (TEMPORARY): the nut turned with nobody on the keys ---------------------------------------------------
-class FakeThreadEnv:
-    """A hand that follows its joint targets exactly (joints 0-2 = position, joint 6 = yaw), holding a nut 24 mm above the target plane and 3 / -2 mm off the bolt axis;
-    a turn pushes the fingertip down by 0.1 mm per step divided by the number of IK solves (the damping's coupling)."""
-    prompt = "p"
-
-    def __init__(self, *_a, **_k):
-        self.reset(0)
-
-    def reset(self, seed):
-        self.pos, self.yaw, self.q0 = np.array([0.5, 0.0, 0.2]), 0.0, np.array([0.0, 1.0, 0.0, 0.0])
-        return self.observation()
-
-    def observation(self):
-        off = np.array([0.003, -0.002, 0.024]) + (self.pos - [0.5, 0.0, 0.2])
-        return {"extra/peg_socket_offset": off.astype(np.float32), "extra/ft_force": np.zeros(3, np.float32)}
-
-    def status(self):
-        inserted = bool(self.observation()["extra/peg_socket_offset"][2] < 0.00075 and np.rad2deg(self.yaw) < -95.0)       # FORGE: z below 0.75 mm and the hand yaw past the start
-        return SimpleNamespace(done=False, inserted=inserted)
-
-    def debug(self, kind, **kw):
-        from scripts.demos import yaw_check as Y
-        if kind == "robot_info":
-            return {"name": "fake", "task": "nut_thread"}
-        if kind == "fingertip_pose":
-            return {"quat": Y.quat_mul(Y.yaw_quat(self.yaw), self.q0), "pos": self.pos.copy()}
-        assert kind == "ik_joint_target"
-        goal = np.deg2rad(Y.rotation_since(self.q0, np.asarray(kw["target_quat"], dtype=np.float64).reshape(4))[0])
-        q = np.concatenate([self.pos, [0.0, 0.0, 0.0, self.yaw]])
-        move = np.zeros(7)
-        move[:3] = np.asarray(kw["delta_pos"], dtype=np.float64).reshape(3)
-        move[6] = goal - self.yaw
-        if abs(move[6]) > 1e-9:
-            move[2] -= 1e-4 / kw["ik_iterations"]
-        return {"q_now": q.reshape(1, 7), "q_target": (q + move).reshape(1, 7)}
-
-    def step(self, action):
-        self.pos, self.yaw = np.asarray(action[:3], dtype=np.float64), float(action[6])
-
-
-def test_the_temporary_thread_check_tells_a_drift_from_a_thread(tmp_path, monkeypatch, capsys):
-    from scripts.demos import tmp_thread_check as T
-    monkeypatch.setattr(T, "SingleEnv", FakeThreadEnv)
-    assert T.main(["--out", str(tmp_path), "--configs", "1", "6", "1+holdz", "--total-deg", "110", "--air-deg", "20", "--fit-deg", "20", "--settle-steps", "3"]) == 0
-    out = capsys.readouterr().out
-    result = json.loads((tmp_path / "tmp_thread_check.json").read_text())
-    by = {s["label"]: s for s in result["summaries"]}
-    assert set(by) == {"air 1", "thread 1", "air 6", "thread 6", "air 1+holdz", "thread 1+holdz", "success push 2", "success push 4", "success push 2 + S 0.3"}
-    assert by["air 1"]["descent_mm_per_deg"] == pytest.approx(0.1, abs=0.005) and by["thread 6"]["descent_mm_per_deg"] == pytest.approx(0.1 / 6, abs=0.005)
-    assert by["thread 1"]["verdict"].startswith("descent far above") and by["thread 6"]["verdict"].startswith("in between")
-    assert abs(by["thread 1+holdz"]["descent_mm_per_deg"]) < 0.002 and by["thread 1+holdz"]["verdict"].startswith("no descent")      # holding z cancels the drift (and would cancel a thread too: the table says it)
-    assert by["thread 1"]["reached_plane"] is True and by["thread 1"]["nut_offset_z_start_mm"] < 1.0                                  # the descent did what W / S do, xy first
-    assert by["thread 1"]["settle_creep_mm"] == pytest.approx(0.0, abs=1e-6) and by["air 1"]["turned_deg"] == pytest.approx(-20.0, abs=0.1)
-    good = by["success push 2"]                                                                              # the demo protocol: centred, pushed to the plane, turned with z held
-    assert good["success"] is True and good["longest_inserted_run"] >= 5 and good["reached_plane"] is True and good["nut_offset_z_start_mm"] < 0.3
-    assert good["verdict"].startswith("FORGE success reached and kept")
-    assert by["success push 2 + S 0.3"]["nut_offset_z_end_mm"] < good["nut_offset_z_end_mm"] - 10.0                       # S held 0.3 mm per step for 110 steps goes down 33 mm: the check reports it
-    assert "TEMPORARY" in out and "verdict" in out and "success push 2" in out and (tmp_path / "tmp_thread_check.json").is_file()
-    assert T.parse_config("3") == (3, False) and T.parse_config("1+holdz") == (1, True)
-
-
 # -- scripts/probe_long_run.py: who flew away --------------------------------------------------------------------------------------------
 def test_the_long_run_probe_tells_an_object_that_left_the_hand_from_a_fixed_asset_that_moved():
     from scripts import probe_long_run as L

@@ -758,10 +758,10 @@ def main():
                         "(on top of your own move). 0 = off, as before (the hand drifted 25-35 mm over 180 degrees). Needs a server that sends the fingertip pose.")
     p.add_argument("--z-lead-mm", type=float, default=3.0,
                    help="Once the hand is turned, its height is held too: the error left by the last step is corrected, up to this many mm per step (W / S still move it). 0 = off. "
-                        "Without it the IK pushed the fingertip down by 0.1 mm per degree turned (scripts/demos/tmp_thread_check.py: 0.004 mm per degree with it, in the air).")
+                        "Without it the IK pushed the fingertip down by 0.1 mm per degree turned (measured in the air: 0.004 mm per degree with it, 0.100 without).")
     p.add_argument("--ik-iterations", type=int, default=1,
                    help="Damped solves of the IK per step (1 = FORGE's single one). A turn of the hand with one solve pushes the fingertip down by 0.2-0.3 mm per step (seen on NutThread: the "
-                        "nut went down while turning with no W / S pressed); 3 solves bring it back to the position it was asked for (scripts/demos/tmp_thread_check.py measures it).")
+                        "nut went down while turning with no W / S pressed); 3 solves cut it to 0.042 mm per degree and no further: --z-lead-mm is the fix, this option stays at 1.")
     p.add_argument("--key-xy-mm", type=float, default=2.0,
                    help="Peg move (mm) per step while an arrow key is down (Shift x0.25, Ctrl x2.5).")
     p.add_argument("--max-xy-mm", type=float, default=10.0, help="Largest horizontal move per step (mm).")
