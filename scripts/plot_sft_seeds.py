@@ -1,0 +1,471 @@
+"""Success-rate curves of SFT runs trained with several seeds: ONE curve per configuration (model x demos), with the uncertainty that the seeds show.
+
+    python -m scripts.plot_sft_seeds --out runs/sft/peg_insert/curves_seeds
+    python -m scripts.plot_sft_seeds --out /some/folder --runs-root runs/sft/peg_insert --glob '*_seed4[234]' --seeds 42 43 44 --anatomy-step 4000
+    python -m scripts.plot_sft_seeds --out /some/folder --runs-root runs/sft/gear_mesh --eval-subdir eval_500 --n-episodes 500 --title "GearMesh, SFT"
+
+What it reads. Run folders `<runs-root>/<config>_seed<N>` (the naming convention of scripts/sft.py: `<task>_<model>_lora_<demos>_seed<N>`), and in each of them the complete results of the
+evaluation folder `<eval-subdir>` (`results/<step>.json`, written by scripts.eval_sft once every episode of a checkpoint is done). Runs with the same `<config>` and different seeds make one
+curve. No simulation, no GPU, no model: JSON and matplotlib only.
+
+What a point is (one configuration, one checkpoint; S seeds, n episodes each, the SAME n episodes for every seed and checkpoint).
+    p_s    = successes_s / n                                     the success rate of seed s
+    mean   = (p_1 + ... + p_S) / S                               the value plotted (= the success rate over the S * n episodes together)
+    s^2    = sum_s (p_s - mean)^2 / (S - 1)                      spread between the seeds
+    v_bin  = (1 / S) sum_s p_s (1 - p_s) / n                     the evaluation noise ONE seed has anyway (binomial)
+    SE     = sqrt(max(s^2, v_bin) / S)                           the band is +-1 SE
+    ci95   = t(S - 1) * SE                                       the interval at 95 % (Student; reported in curves.json and table.md, not drawn)
+The spread between the seeds contains both sources of noise: the training (another seed, another run) and the evaluation (n episodes). The binomial standard error that the single-run curves
+show (scripts.eval_sft) only has the second one. With S = 3 the estimate of s has two degrees of freedom and can be small by chance when the seeds happen to agree: the floor v_bin keeps the
+band from going below the evaluation noise that is always there. A checkpoint is plotted only when EVERY seed has a complete result for it (a seed still being evaluated removes the point,
+it does not make a mean of fewer seeds); a result with more than --n-episodes episodes is cut to its first n (the episodes are a fixed list, so the first n are the same episodes everywhere).
+
+What it writes in --out (the folder is created):
+    overview.{png,pdf}         one panel per (task, model), one colour per demos type: the mean with its +-1 SE band
+    per_config.{png,pdf}       one panel per configuration: every seed (thin lines), the mean (thick) and the band: what the seeds do
+    anatomy_<config>_<step>.{png,pdf}   with --anatomy-step: how one point is made (the seeds, the mean, +-1 SE, the 95 % interval); one file per configuration
+    curves.json                every number (per seed, mean, SE, 95 % half-width) per configuration, and the rule above
+    table.md                   what goes on a slide: one row per checkpoint, one column per configuration, "mean +- SE" in %
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from src.eval.curve import TITLE_FONT_SIZE, wrapped_title  # noqa: E402
+
+DEFAULT_RUNS_ROOT = "runs/sft/peg_insert"
+DEFAULT_EVAL_SUBDIR = "eval_500"
+DEFAULT_N_EPISODES = 500
+RUN_RE = re.compile(r"^(?P<config>.+)_seed(?P<seed>\d+)$")                                      # <config>_seed<N>
+CONFIG_RE = re.compile(r"^(?P<task>.+?)_(?P<model>pi05|pi0_fast|pi0)_(?P<mode>lora|full)_(?P<demos>.+)$")   # <task>_<model>_<lora|full>_<demos>
+MODEL_LABEL = {"pi05": "pi0.5", "pi0": "pi0", "pi0_fast": "pi0-FAST"}
+MODEL_ORDER = ["pi05", "pi0", "pi0_fast"]
+DEMOS_ORDER = ["teleop", "noisy", "scripted"]
+DEMOS_COLOR = {"teleop": "#1F5FBF", "noisy": "#E27415", "scripted": "#525863"}
+FALLBACK_COLORS = ["#2A9D8F", "#8E44AD", "#C0392B", "#7F8C8D"]                                   # demos types that have no fixed colour
+SEED_LINESTYLES = ["-", "--", ":", "-."]
+# Student's t, two-sided 95 %, by degrees of freedom; a df between two tabulated ones takes the lower one (the larger t: never too narrow).
+T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 15: 2.131, 20: 2.086, 30: 2.042}
+RULE = ("point = mean of the S seeds' success rates; band = +-1 SE with SE = sqrt(max(s^2, v_bin) / S), s^2 = variance of the seeds' rates (S - 1 degrees of freedom), "
+        "v_bin = mean of p (1 - p) / n; ci95 = t(S - 1) * SE")
+
+
+# -- the numbers ------------------------------------------------------------------------------------------------------------------------------
+def t_critical(df: int) -> float:
+    """Student's t for a two-sided 95 % interval with `df` degrees of freedom (1.96 above 30)."""
+    if df < 1:
+        raise ValueError("at least 2 seeds are needed for an interval")
+    if df > 30:
+        return 1.96
+    return T95[max(k for k in T95 if k <= df)]
+
+
+def aggregate(p: np.ndarray, n: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`p`: (S seeds, T checkpoints) success rates, each out of n episodes. Returns (mean, se, ci95 half-width), each of length T. See the module docstring for the rule."""
+    p = np.asarray(p, dtype=float)
+    if p.ndim != 2 or p.shape[0] < 2:
+        raise ValueError(f"the success rates must be (seeds, checkpoints) with at least 2 seeds, got shape {p.shape}")
+    seeds = p.shape[0]
+    mean = p.mean(axis=0)
+    spread = p.var(axis=0, ddof=1)
+    binomial = (p * (1 - p) / n).mean(axis=0)
+    se = np.sqrt(np.maximum(spread, binomial) / seeds)
+    return mean, se, t_critical(seeds - 1) * se
+
+
+# -- the runs ---------------------------------------------------------------------------------------------------------------------------------
+def split_run_name(name: str) -> Optional[Tuple[str, int]]:
+    """`peg_insert_pi05_lora_noisy_seed43` -> (`peg_insert_pi05_lora_noisy`, 43); None when the name does not end in `_seed<N>`."""
+    m = RUN_RE.match(name)
+    return (m.group("config"), int(m.group("seed"))) if m else None
+
+
+def parse_config(name: str) -> dict:
+    """task, model, mode and demos of a configuration name; a name that does not follow the convention keeps itself as its task and demos label."""
+    m = CONFIG_RE.match(name)
+    if m:
+        return m.groupdict()
+    return {"task": "", "model": "", "mode": "", "demos": name}
+
+
+def find_runs(runs_root: Path, patterns: Sequence[str]) -> Tuple[Dict[str, Dict[int, Path]], List[str]]:
+    """config -> {seed: run folder} for the folders of `runs_root` that match one of the glob `patterns` and end in `_seed<N>` (and hold a config.json). Also the names skipped."""
+    found: Dict[str, Dict[int, Path]] = {}
+    skipped: List[str] = []
+    for pattern in patterns:
+        for folder in sorted(runs_root.glob(pattern)):
+            if not (folder.is_dir() and (folder / "config.json").is_file()):
+                continue
+            parts = split_run_name(folder.name)
+            if parts is None:
+                skipped.append(folder.name)
+                continue
+            config, seed = parts
+            found.setdefault(config, {})[seed] = folder
+    return found, skipped
+
+
+def load_results(run_dir: Path, eval_subdir: str, n_episodes: int) -> Dict[int, Tuple[np.ndarray, List[int]]]:
+    """step -> (success of the first `n_episodes` episodes, their episode seeds), for the COMPLETE results of the run's evaluation folder that hold at least `n_episodes` episodes."""
+    folder = run_dir / eval_subdir / "results"
+    out: Dict[int, Tuple[np.ndarray, List[int]]] = {}
+    if not folder.is_dir():
+        return out
+    for path in sorted(folder.glob("*.json")):
+        data = json.loads(path.read_text())
+        if int(data.get("n_episodes", 0)) < n_episodes:
+            continue
+        out[int(data["step"])] = (np.array([bool(x) for x in data["successes"][:n_episodes]]), [int(s) for s in data["seeds"][:n_episodes]])
+    return out
+
+
+@dataclass
+class Curve:
+    name: str                 # the configuration, e.g. peg_insert_pi05_lora_noisy
+    task: str
+    model: str
+    demos: str
+    seeds: List[int]
+    steps: List[int]          # the checkpoints that EVERY seed has
+    p: np.ndarray             # (len(seeds), len(steps)) success rates
+    mean: np.ndarray
+    se: np.ndarray
+    ci95: np.ndarray
+    n: int
+
+    @property
+    def panel(self) -> Tuple[str, str]:
+        return (self.task, self.model)
+
+    @property
+    def label(self) -> str:
+        return self.demos
+
+
+def build_curves(runs: Dict[str, Dict[int, Path]], seeds: Sequence[int], eval_subdir: str, n_episodes: int, notes: List[str]) -> List[Curve]:
+    """One Curve per configuration that has every seed of `seeds` and at least one checkpoint complete for all of them. `notes` collects what was left out and why.
+    Raises ValueError when two results do not hold the same episodes (they would not be comparable)."""
+    reference: Optional[List[int]] = None
+    curves: List[Curve] = []
+    for name in sorted(runs):
+        missing = [s for s in seeds if s not in runs[name]]
+        if missing:
+            notes.append(f"{name}: no run for seed(s) {missing}: left out")
+            continue
+        per_seed = {s: load_results(runs[name][s], eval_subdir, n_episodes) for s in seeds}
+        for s in seeds:
+            for step, (_, episode_seeds) in per_seed[s].items():
+                if reference is None:
+                    reference = episode_seeds
+                elif episode_seeds != reference:
+                    raise ValueError(f"{runs[name][s].name}, step {step}: its episodes (their seeds) are not the ones of the other results: the evaluations are not comparable")
+        steps = sorted(set.intersection(*(set(per_seed[s]) for s in seeds)))
+        for s in seeds:
+            extra = sorted(set(per_seed[s]) - set(steps))
+            if extra:
+                notes.append(f"{name} seed {s}: step(s) {extra} left out (not complete for every seed)")
+        if not steps:
+            notes.append(f"{name}: no checkpoint is complete for every seed ({eval_subdir}, {n_episodes} episodes): left out")
+            continue
+        p = np.array([[per_seed[s][t][0].mean() for t in steps] for s in seeds])
+        mean, se, ci = aggregate(p, n_episodes)
+        info = parse_config(name)
+        curves.append(Curve(name, info["task"], info["model"], info["demos"], list(seeds), steps, p, mean, se, ci, n_episodes))
+    return curves
+
+
+def order_key_panel(panel: Tuple[str, str]) -> Tuple[str, int, str]:
+    task, model = panel
+    return (task, MODEL_ORDER.index(model) if model in MODEL_ORDER else len(MODEL_ORDER), model)
+
+
+def order_key_demos(demos: str) -> Tuple[int, str]:
+    return (DEMOS_ORDER.index(demos) if demos in DEMOS_ORDER else len(DEMOS_ORDER), demos)
+
+
+def group_panels(curves: Sequence[Curve]) -> List[Tuple[Tuple[str, str], List[Curve]]]:
+    """[(panel, curves)] with the panels and the curves in the order of the figures (models pi0.5 then pi0-FAST; demos teleop, noisy, scripted, the others after)."""
+    panels: Dict[Tuple[str, str], List[Curve]] = {}
+    for c in curves:
+        panels.setdefault(c.panel, []).append(c)
+    return [(k, sorted(panels[k], key=lambda c: order_key_demos(c.demos))) for k in sorted(panels, key=order_key_panel)]
+
+
+def colors_for(curves: Sequence[Curve]) -> Dict[str, str]:
+    """demos type -> colour: the fixed ones for teleop / noisy / scripted, then the fallbacks in order for any other."""
+    colors: Dict[str, str] = {}
+    spare = iter(FALLBACK_COLORS)
+    for demos in sorted({c.demos for c in curves}, key=order_key_demos):
+        colors[demos] = DEMOS_COLOR.get(demos) or next(spare, "#000000")
+    return colors
+
+
+def panel_title(panel: Tuple[str, str]) -> str:
+    task, model = panel
+    return " ".join(x for x in (task.replace("_", " "), MODEL_LABEL.get(model, model)) if x) or "all runs"
+
+
+def pct(x: float) -> str:
+    return f"{100 * x:.1f}"
+
+
+# -- the figures ------------------------------------------------------------------------------------------------------------------------------
+def pyplot():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    return plt
+
+
+def rc_context():
+    plt = pyplot()
+    return plt.rc_context({"font.size": 11, "axes.titlesize": 12, "axes.labelsize": 11, "xtick.labelsize": 10, "ytick.labelsize": 10, "legend.fontsize": 10})
+
+
+def y_limit(curves: Sequence[Curve], ymax: Optional[float]) -> float:
+    """The top of the y axis, in %: the requested one, else the highest value drawn (a seed or the band) rounded up to the next 10, at least 10."""
+    if ymax is not None:
+        return float(ymax)
+    top = max(max(float(c.p.max()), float((c.mean + c.se).max())) for c in curves)
+    return max(10.0, 10.0 * math.ceil(100 * top / 10.0 - 1e-9))
+
+
+def style_axis(ax, ylim: float, xlabel: bool, ylabel: bool) -> None:
+    ax.set_ylim(-0.03 * ylim, ylim)
+    ax.grid(True, alpha=0.4, linestyle="--")
+    if xlabel:
+        ax.set_xlabel("SFT training iteration (0 = initial state of the run)")
+    if ylabel:
+        ax.set_ylabel("Success rate (%)")
+
+
+def draw_mean(ax, c: Curve, color: str, with_seeds: bool) -> None:
+    steps = np.array(c.steps)
+    ax.fill_between(steps, 100 * np.maximum(0.0, c.mean - c.se), 100 * np.minimum(1.0, c.mean + c.se), color=color, alpha=0.18, linewidth=0)
+    if with_seeds:
+        for i, row in enumerate(c.p):
+            ax.plot(steps, 100 * row, color=color, linewidth=1.0, alpha=0.65, linestyle=SEED_LINESTYLES[i % len(SEED_LINESTYLES)])
+    ax.plot(steps, 100 * c.mean, color=color, linewidth=2.4, marker="o", markersize=3.5, solid_capstyle="round")
+
+
+def default_title(curves: Sequence[Curve], seeds: Sequence[int], n: int) -> str:
+    tasks = sorted({c.task for c in curves if c.task})
+    where = ", ".join(t.replace("_", " ") for t in tasks)
+    return (f"SFT{', ' + where if where else ''}: success rate vs. checkpoint, mean of {len(seeds)} seeds ({', '.join(str(s) for s in seeds)}), "
+            f"band = ±1 SE across seeds, {n} episodes per checkpoint")
+
+
+def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float]):
+    """One panel per (task, model), at most 3 per row; one coloured curve per demos type: the mean and its band."""
+    plt = pyplot()
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    panels = group_panels(curves)
+    cols = min(3, len(panels))
+    rows = math.ceil(len(panels) / cols)
+    colors = colors_for(curves)
+    ylim = y_limit(curves, ymax)
+    with rc_context():
+        fig, axes = plt.subplots(rows, cols, figsize=(5.4 * cols, 4.3 * rows + 0.9), squeeze=False, sharey=True)
+        for k, (panel, group) in enumerate(panels):
+            ax = axes[k // cols][k % cols]
+            for c in group:
+                draw_mean(ax, c, colors[c.demos], with_seeds=False)
+            ax.set_title(panel_title(panel), weight="bold")
+            style_axis(ax, ylim, xlabel=(k // cols == rows - 1), ylabel=(k % cols == 0))
+        for k in range(len(panels), rows * cols):
+            axes[k // cols][k % cols].axis("off")
+        handles = [Line2D([0], [0], color=colors[d], linewidth=2.4, marker="o", markersize=4, label=d) for d in sorted(colors, key=order_key_demos)]
+        handles.append(Patch(facecolor="#888888", alpha=0.25, label="±1 SE across seeds"))
+        fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False, bbox_to_anchor=(0.5, 0.0))
+        fig.suptitle(wrapped_title(title), fontsize=TITLE_FONT_SIZE, fontweight="bold", y=0.995)
+        fig.tight_layout(rect=(0, 0.07, 1, 0.96))
+    return fig
+
+
+def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float]):
+    """One panel per configuration (rows = (task, model), columns = demos): every seed, the mean and the band."""
+    plt = pyplot()
+    from matplotlib.lines import Line2D
+    panels = group_panels(curves)
+    cols = max(len(g) for _, g in panels)
+    colors = colors_for(curves)
+    ylim = y_limit(curves, ymax)
+    with rc_context():
+        fig, axes = plt.subplots(len(panels), cols, figsize=(4.4 * cols, 3.5 * len(panels) + 0.9), squeeze=False, sharey=True)
+        for r, (panel, group) in enumerate(panels):
+            for k in range(cols):
+                ax = axes[r][k]
+                if k >= len(group):
+                    ax.axis("off")
+                    continue
+                c = group[k]
+                draw_mean(ax, c, colors[c.demos], with_seeds=True)
+                ax.set_title(f"{panel_title(panel)} · {c.demos}", weight="bold", fontsize=11)
+                style_axis(ax, ylim, xlabel=(r == len(panels) - 1), ylabel=(k == 0))
+        seeds = curves[0].seeds
+        handles = [Line2D([0], [0], color="#444444", linewidth=1.0, alpha=0.7, linestyle=SEED_LINESTYLES[i % len(SEED_LINESTYLES)], label=f"seed {s}") for i, s in enumerate(seeds)]
+        handles.append(Line2D([0], [0], color="#444444", linewidth=2.4, marker="o", markersize=4, label="mean (band: ±1 SE)"))
+        fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False, bbox_to_anchor=(0.5, 0.0))
+        fig.suptitle(wrapped_title(title), fontsize=TITLE_FONT_SIZE, fontweight="bold", y=0.995)
+        fig.tight_layout(rect=(0, 0.07, 1, 0.96))
+    return fig
+
+
+def figure_anatomy(c: Curve, step: int):
+    """How the point of configuration `c` at checkpoint `step` is made: the seeds' success rates, their mean with +-1 SE, and the 95 % interval."""
+    plt = pyplot()
+    j = c.steps.index(step)
+    color = colors_for([c])[c.demos]
+    values = 100 * c.p[:, j]
+    mean, se, ci = 100 * c.mean[j], 100 * c.se[j], 100 * c.ci95[j]
+    with rc_context():
+        fig, ax = plt.subplots(figsize=(7.0, 4.4))
+        xs = np.arange(len(values))
+        ax.scatter(xs, values, s=60, color=color, zorder=3)
+        for x, v, s in zip(xs, values, c.seeds):
+            ax.annotate(f"{v:.1f}", (x, v), textcoords="offset points", xytext=(0, 9), ha="center", fontsize=10)
+        xm = len(values) + 0.6
+        ax.hlines(mean, -0.6, xm, color=color, linewidth=1.0, linestyle="--", zorder=1)
+        ax.errorbar([xm], [mean], yerr=[[se], [se]], fmt="o", color=color, markersize=9, linewidth=5, alpha=0.9, capsize=0, zorder=3)
+        ax.annotate(f"mean {mean:.1f}\n±1 SE = {se:.1f}", (xm, mean), textcoords="offset points", xytext=(16, -4), fontsize=10, va="center")
+        xc = xm + 1.5
+        ax.errorbar([xc], [mean], yerr=[[ci], [ci]], fmt="none", ecolor="#888888", elinewidth=1.5, capsize=7, zorder=2)
+        ax.annotate(f"95 %: ±{ci:.1f}\n(t, {len(values) - 1} df)", (xc, mean + ci), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=10)
+        ax.set_xticks(list(xs) + [xm, xc])
+        ax.set_xticklabels([f"seed {s}" for s in c.seeds] + ["point", "95 % interval"])
+        ax.set_xlim(-0.6, xc + 1.0)
+        low, high = min(values.min(), mean - ci), max(values.max(), mean + ci)
+        pad = 0.15 * (high - low + 1e-9)
+        ax.set_ylim(low - pad, high + 2.2 * pad)                                          # room for the label above the interval
+        ax.set_ylabel("Success rate (%)")
+        ax.grid(True, axis="y", alpha=0.4, linestyle="--")
+        ax.set_title(wrapped_title(f"{c.name}, checkpoint {step}: {c.n} episodes per seed"), fontsize=TITLE_FONT_SIZE, fontweight="bold")
+        fig.tight_layout()
+    return fig
+
+
+def save_figure(fig, out_dir: Path, stem: str, formats: Sequence[str]) -> List[Path]:
+    plt = pyplot()
+    written = []
+    for fmt in formats:
+        path = out_dir / f"{stem}.{fmt}"
+        fig.savefig(path, dpi=200, bbox_inches="tight")
+        written.append(path)
+    plt.close(fig)
+    return written
+
+
+# -- the numbers on disk ----------------------------------------------------------------------------------------------------------------------
+def curves_payload(curves: Sequence[Curve], eval_subdir: str, n: int) -> dict:
+    return {"rule": RULE, "eval_subdir": eval_subdir, "n_episodes": n,
+            "configs": {c.name: {"task": c.task, "model": c.model, "demos": c.demos, "seeds": c.seeds, "steps": c.steps,
+                                 "success_rate_by_seed": {str(s): [float(x) for x in c.p[i]] for i, s in enumerate(c.seeds)},
+                                 "mean": [float(x) for x in c.mean], "se": [float(x) for x in c.se], "ci95_half_width": [float(x) for x in c.ci95]}
+                        for c in curves}}
+
+
+def table_markdown(curves: Sequence[Curve]) -> str:
+    """One row per checkpoint (on the left), one column per configuration: `mean +- SE` in %, `-` where the configuration has no complete point."""
+    ordered = [c for _, group in group_panels(curves) for c in group]
+    steps = sorted({t for c in ordered for t in c.steps})
+    header = "| step | " + " | ".join(f"{panel_title(c.panel)} {c.demos}" for c in ordered) + " |"
+    lines = [header, "|---|" + "---|" * len(ordered)]
+    for t in steps:
+        cells = []
+        for c in ordered:
+            cells.append(f"{pct(c.mean[c.steps.index(t)])} ± {pct(c.se[c.steps.index(t)])}" if t in c.steps else "-")
+        lines.append(f"| {t} | " + " | ".join(cells) + " |")
+    seeds = ", ".join(str(s) for s in ordered[0].seeds)
+    lines += ["", f"Success rate in %, mean of seeds {seeds} ± 1 SE across seeds ({ordered[0].n} episodes per seed and checkpoint). {RULE}."]
+    return "\n".join(lines) + "\n"
+
+
+# -- the command ------------------------------------------------------------------------------------------------------------------------------
+def resolve_dir(value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() or path.exists() else ROOT / value
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", required=True, metavar="DIR", help="folder where the figures, curves.json and table.md are written (created if needed)")
+    ap.add_argument("--runs-root", default=DEFAULT_RUNS_ROOT, metavar="DIR", help=f"folder that holds the run folders <config>_seed<N> (default {DEFAULT_RUNS_ROOT})")
+    ap.add_argument("--glob", nargs="+", default=["*_seed*"], metavar="PATTERN", help="shell patterns on the run folder names inside --runs-root (default '*_seed*'; quote them)")
+    ap.add_argument("--seeds", type=int, nargs="+", metavar="N", help="the training seeds to use (default: the seeds that EVERY configuration has); a configuration without one of them is left out")
+    ap.add_argument("--eval-subdir", default=DEFAULT_EVAL_SUBDIR, metavar="NAME", help=f"evaluation folder of each run (default {DEFAULT_EVAL_SUBDIR})")
+    ap.add_argument("--n-episodes", type=int, default=DEFAULT_N_EPISODES, metavar="N", help=f"episodes per checkpoint (default {DEFAULT_N_EPISODES}): results with fewer are ignored, with more are cut to the first N")
+    ap.add_argument("--title", help="title of the figures (small font, wrapped); default: describes the seeds, the band and the number of episodes")
+    ap.add_argument("--ymax", type=float, metavar="PERCENT", help="top of the y axis in % (default: the highest value drawn, rounded up to the next 10)")
+    ap.add_argument("--anatomy-step", type=int, nargs="+", metavar="STEP", help="also draw how the point of this checkpoint is made, one figure per configuration (anatomy_<config>_<step>)")
+    ap.add_argument("--formats", nargs="+", default=["png", "pdf"], metavar="EXT", help="image formats (default: png pdf)")
+    args = ap.parse_args(argv)
+
+    runs_root = resolve_dir(args.runs_root)
+    if not runs_root.is_dir():
+        raise SystemExit(f"no runs folder {runs_root}")
+    runs, skipped = find_runs(runs_root, args.glob)
+    if skipped:
+        print(f"ignored (the name does not end in _seed<N>): {', '.join(skipped)}")
+    if not runs:
+        raise SystemExit(f"no run folder matches {args.glob} in {runs_root} (a run folder has a config.json and a name ending in _seed<N>)")
+    notes: List[str] = []
+    if args.seeds:
+        seeds = sorted(set(args.seeds))
+    else:
+        seeds = sorted(set.intersection(*(set(v) for v in runs.values())))
+        for name, found in sorted(runs.items()):
+            unused = sorted(set(found) - set(seeds))
+            if unused:
+                notes.append(f"{name}: seed(s) {unused} not used (not every configuration has them; --seeds chooses)")
+    if len(seeds) < 2:
+        raise SystemExit(f"at least 2 seeds are needed for an uncertainty; the configurations share {seeds}")
+    try:
+        curves = build_curves(runs, seeds, args.eval_subdir, args.n_episodes, notes)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    for note in notes:
+        print(f"note: {note}")
+    if not curves:
+        raise SystemExit(f"nothing to plot: no configuration has a checkpoint complete for seeds {seeds} in {args.eval_subdir} with {args.n_episodes} episodes")
+    anatomy_steps = args.anatomy_step or []
+    for c in curves:
+        for t in anatomy_steps:
+            if t not in c.steps:
+                raise SystemExit(f"{c.name}: checkpoint {t} is not complete for every seed (available: {c.steps})")
+
+    out_dir = Path(args.out)
+    if not out_dir.is_absolute():
+        out_dir = Path.cwd() / out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    title = args.title or default_title(curves, seeds, args.n_episodes)
+    written: List[Path] = []
+    written += save_figure(figure_overview(curves, title, args.ymax), out_dir, "overview", args.formats)
+    written += save_figure(figure_per_config(curves, title, args.ymax), out_dir, "per_config", args.formats)
+    for c in curves:
+        for t in anatomy_steps:
+            written += save_figure(figure_anatomy(c, t), out_dir, f"anatomy_{c.name}_{t}", args.formats)
+    (out_dir / "curves.json").write_text(json.dumps(curves_payload(curves, args.eval_subdir, args.n_episodes), indent=2))
+    (out_dir / "table.md").write_text(table_markdown(curves))
+    written += [out_dir / "curves.json", out_dir / "table.md"]
+    print(f"{len(curves)} configuration(s), seeds {seeds}, {args.n_episodes} episodes per checkpoint ({args.eval_subdir}); written in {out_dir}:")
+    for path in written:
+        print(f"  {path.name}")
+    for c in curves:
+        print(f"  {c.name}: {len(c.steps)} checkpoints, last {c.steps[-1]}: {pct(c.mean[-1])} ± {pct(c.se[-1])} %")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

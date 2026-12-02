@@ -1,0 +1,106 @@
+# Demonstrations (SFT): collection, teleoperation, checks, conversion
+
+The FORGE PegInsert demonstrations are **the same as expo-ft's**: `demos` is a link to `/network/scratch/m/monganj/expo-ft/demos`, so the existing
+folders are read as they are, with the same layout:
+
+| Folder | Content |
+|---|---|
+| `demos/isaaclab/ForgePegInsert_Robotiq_scripted` | clean scripted demonstrations |
+| `demos/isaaclab/ForgePegInsert_Robotiq_noisy` | scripted demonstrations, 35 % of them with noise injection (clean labels) |
+| `demos/isaaclab/ForgePegInsert_Robotiq_teleop` | teleoperated demonstrations |
+| `demos/isaaclab/lerobot/expo_ft/forge_peg_insert_robotiq_*` | the same, in LeRobot format (what openpi reads for the SFT) |
+
+An `ep_NNNN_seedS.npz` contains `exterior_image`, `wrist_image`, `joint_position`, `gripper_position`, `ft_force`, `peg_socket_offset`, `actions`
+(7 absolute joint targets + gripper command), `prompt`, `seed`, and `tactile` (T, 2, 7, 4) and `gripper_effort` when the server had a robot with
+taxels. To check what the existing demonstrations contain:
+`python -c "import numpy as np; print(np.load('<file>.npz').files)"`.
+
+The SFT reads these `.npz` files directly (touch included): `docs/algos/sft.md`.
+
+## The other tasks: GearMesh and NutThread
+
+The tools are the same for the three FORGE tasks: **the task is the server's YAML**, nothing is repeated per task. A task has its own folders, named `Forge<Task>_Robotiq_<kind>`
+(`ForgeGearMesh_Robotiq_teleop`, `ForgeNutThread_Robotiq_teleop`, ...), and a demonstration carries the prompt of its task (`language_instruction` of the YAML): the SFT of a
+run whose experiment has a `task` refuses demonstrations of another prompt (`docs/algos/sft.md`).
+
+| What | Command |
+|---|---|
+| teleoperation server of a task | `sbatch jobs/job_teleop_server.sh --task gear_mesh` (or `nut_thread`, `peg_insert` by default; `ENV_CONFIG=<yaml>` for any other file), then the two commands it prints |
+| teleoperation client | the same `teleop_client.py`: it reads the task from the server and writes in `demos/isaaclab/Forge<Task>_Robotiq_teleop` (`--out-dir` to change it); **Q / E turn the hand** about the vertical (`--yaw-rate-deg`, 1 degree per step, Ctrl x2, Shift x0.25), the nut has to be screwed on. Two guards, measured with `yaw_check.py` (December 2026): the commanded yaw never leads the one the hand reached by more than `--yaw-lead-deg` (3; the wrist stops at about 53 degrees counter-clockwise, Q, and the command used to wind up), and a turned hand has its horizontal position held (`--pos-lead-mm`, 3; the fingertip drifted 25-35 mm over 180 degrees). They need the server of this version (it sends the fingertip pose); the screen shows the commanded yaw, the one reached and FORGE's yaw (NutThread) |
+| replay of a task's demonstrations | `ENV_CONFIG=configs/task/gear_mesh_forge.yaml sbatch --export=ALL jobs/job_demos.sh replay --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --save-videos` ; add `--save-trace` to record, step by step, the hand height, how the held object turns / slides in the fingers and the distance of the finger links to the top of the fixed object's base (`<demos-dir>/replay_traces/`, a summary in the report, a fourth line in the videos) |
+| normalisation statistics of a task (pi0.5) | `python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --output-dir assets/norm_stats/gear_mesh --asset-id pi05_teleop` |
+
+**Scripted and noisy demonstrations of a task** use the same `collect_waypoint_demos.py` with `--task` (`peg_insert` by default, `gear_mesh`, `nut_thread`); the job starts the server of that task
+from the same flag: `sbatch jobs/job_demos.sh collect --task nut_thread --out demos/isaaclab/ForgeNutThread_Robotiq_scripted --num-episodes 50` (add `--noise-fraction 0.35 --action-noise-sigma 0.06` for the noisy set;
+`--out` defaults to `demos/isaaclab/Forge<Task>`). The script asks the server which task it runs (`task_geometry`) and exits with the fix if it is not the one of `--task`.
+- GearMesh: the PegInsert waypoints (lift, align, descend, insert) on the medium gear and its shaft, FORGE's success test being the same (xy, z). Nothing was measured on the teeth of the two other gears: a pilot of 3 to 5 seeds says whether they matter.
+- NutThread: the same four waypoints, then a fifth, `turn`, that does what the E key does: the hand turns clockwise 1 degree per step (`--turn-deg-per-step`) with the same two guards as the client (the commanded yaw never leads the hand by more than `--turn-yaw-lead-deg`, 3),
+  x y held by the offset, the fingertip's height held by the hand pose (`--turn-z-lead-mm`), a light press of `--turn-press-mm` (0.3 mm per step) while z is above -`--turn-press-floor-mm` (6 mm). It starts once the nut is centred to `--turn-xy-mm` (0.3 mm) and below FORGE's z threshold,
+  and the episode ends 5 steps after FORGE's success (hand yaw below 0, after about 93 degrees). The index records `turned_deg` and `turn_steps`. On the real simulator these defaults come from the teleoperation measurements below; they have not been run by the script yet (pilot pending).
+
+Every physical value of the two YAMLs (grip, gains, episode length) is still unmeasured: see `docs/envs/isaaclab_env.md`, section 2.
+
+**NutThread teleoperation, what was measured (December 2026, seed 100).** `yaw_check.py`: the hand follows Q / E at 1 degree per step, the nut turns with the hand without slipping, 180 degrees clockwise were reached without clipping, the counter-clockwise limit is about 53 degrees.
+The first nut episode went down 6 mm while the hand turned and no key was pressed: the single damped IK solve moves the fingertip while it turns the hand (commanded z of -0.2 mm per step; 0.100 mm per degree turned in the air). `--ik-iterations N` (client, `yaw_check.py`)
+solves again for what the first solve left (`refined_dq`, `src/envs/backend.py`) and cuts it to 0.042 mm per degree, no further: it stays at 1. The client holds the fingertip's height while the hand is turned (`--z-lead-mm`, 3 mm; W / S move what is held): 0.004 mm per degree in the air.
+A scripted check (the operator's moves done by code, since deleted; the numbers are in the project handoff) gave two cases. Nut centred to 1 mm and pushed down at 2 mm per step: it stalls at a z offset of 0.78 mm, springs back to 1.05 mm when released, and 108 degrees of turn leave z unchanged.
+Nut centred to 0.3 mm and pushed to the plane (three variants of the push, z held): the nut goes down 5.3 to 7.6 mm during the 108 degrees (0.05 to 0.3 mm per degree, far above the 0.0056 of a 2 mm thread: it is not the pitch that sets it), and FORGE's success (xy, z below 0.75 mm, hand yaw below 0)
+is reached after about 93 degrees of turn (the start yaw) and kept to the end (15 to 16 steps in a row). The fingers meet the base of the bolt about 7.4 mm below the plane.
+Demo protocol: centre the nut on the bolt (the screen shows xy, below 0.3 mm), S to the plane, hold, E for about 100 to 110 degrees until the episode ends (5 successful steps in a row); do not push below z = -7 mm.
+
+## The server must be set up for these tools
+
+One environment, an episode that ends after 5 consecutive "inserted" steps (the demonstration rule: the script stops recording at the same
+step), gripper closed on the peg:
+
+```bash
+bash jobs/env_server.sh --set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false
+```
+
+The scripts check this at start-up (`scripts/demos/single_env.py`) and stop with the command to run if the server is set up differently. The jobs
+below do it themselves.
+
+## Commands
+
+| What | Command |
+|---|---|
+| scripted demonstrations | `sbatch jobs/job_demos.sh collect --out demos/isaaclab/ForgePegInsert_Robotiq_scripted --num-episodes 50` |
+| noisy demonstrations | `sbatch jobs/job_demos.sh collect --out demos/isaaclab/ForgePegInsert_Robotiq_noisy --num-episodes 50 --noise-fraction 0.35 --action-noise-sigma 0.06` |
+| videos of the collection | add `--video-dir reports/demo_videos` (exterior, wrist, taxel panel, banner) |
+| replay demonstrations, with videos | `sbatch jobs/job_demos.sh replay --demos-dir <folder> --save-videos --video-first 20 --video-dir reports/replay_videos --report reports/replay_report.json` |
+| robot: images per phase and taxel video | `sbatch jobs/job_demos.sh robot_check --out reports/robot_check_tsf` |
+| teleoperation | `sbatch jobs/job_teleop_server.sh --task peg_insert`, then the two commands it prints (tunnel, `teleop_client.py` on your PC) |
+| LeRobot conversion | `python -m scripts.demos.convert_waypoint_demos_to_lerobot --demos-dir <folder> --output-dir demos/isaaclab/lerobot --repo-name expo_ft/<name>` (`.venv`, needs `lerobot`) |
+| normalisation statistics | `python -m scripts.demos.compute_demo_norm_stats --demos-dir <folder> --output-dir assets/norm_stats/<task> --asset-id <model>_<set>`; every SFT uses the statistics of the demonstrations it is trained on (docs/algos/sft.md, section 2b), `--max-episodes 50`, no GPU, from the repository root. pi0.5 (16 steps): `--asset-id pi05_<set>` with `--demos-dir demos/isaaclab/Forge<Task>_Robotiq_<set>`. pi0-FAST (10 steps): add `--horizon 10 --droid-stats <the PolaRiS checkpoint's norm_stats.json>` and `--asset-id pi0_fast_<set>`. Check the pi0-FAST file before training: `python -m scripts.fast_roundtrip --demos-dir <folder> --stats assets/norm_stats/<task>:pi0_fast_<set>`. The files are committed (`assets/` is tracked); `peg_insert/pi05_noisy` and `peg_insert/pi0_fast_noisy` exist |
+| analyses without a GPU | `scripts.demos.noise_effect`, `analyze_waypoint_failure`, `demo_z_bands` |
+
+Without `--video-dir` and `--report`, `replay` writes its videos and its JSON report **inside the demonstration folder** (`<demos-dir>/replay_videos`,
+`<demos-dir>/replay_report.json`): pass both when the folder is the one shared with expo-ft.
+
+The videos, the teleoperation and `robot_check` display the tactile information: two 7×4 grids (left finger, right finger, row 0 = fingertip at the
+bottom), colour scale 0 to 5 N, a verdict (both fingers, one finger, no contact), the maximum and the sum over the zones, the number of zones in
+contact, the wrist force, the gripper effort. The drawing is defined once, in `src/eval/video_panels.py`.
+
+## What changed compared with expo-ft
+
+- The scripts talk to the new server (`VectorEnvClient`), not to the old `EnvClient`. `reset(seed)` is round 0 of that seed; every step is sent with
+  `auto_reset=False`, so a finished episode is never restarted behind the script's back (the old code had to fetch the last observation before the
+  reset).
+- Server ops ported: `ik_joint_target` (FORGE's IK, for every environment), `finger_width`, `finger_distance`, `teleop_step` (IK + step in one round trip,
+  for teleoperation through the tunnel) and `save_teleop_demo` (the server writes the file, through the `demos` link, and never writes outside the
+  project).
+- The server check (`num_envs`, `success_hold_steps`, `gripper_can_open`) comes from the server's spec, no longer from a client-side YAML.
+
+## Not ported
+
+`grasp_check`, `grip_check`, `grip_stats` (one-off calibration of the Robotiq grasp), `repro_check`, `reset_history` (replaced by
+`tests/test_isaac_fidelity.py`), `smoke_test_env_server` (replaced by the tests), `analyze_peg_metrics` (reads the outputs of the old evaluation),
+`capture_forge_cameras` (builds its own Isaac environment: the cameras are now defined in `src/envs/isaaclab/forge_env.py`) and the USD asset tools
+(`robot_assets.py` is already in `src/envs/isaaclab`).
+
+## To validate on the cluster
+
+The ops that read the simulator (`ik_joint_target`, `finger_width`, `finger_distance`) can only be tested with Isaac: run
+`sbatch jobs/job_demos.sh collect --out demos/isaaclab/test_collect --num-episodes 2 --video-dir reports/demo_videos` first. The expo-ft
+demonstrations were recorded with the old server: a `replay` in the new environment measures whether the same seed gives the same start
+(the "reset dev" column and the drift in mm).
