@@ -170,6 +170,7 @@ class ForgeSim:
         # Robotiq profiles only; 0 = no check). Seen: whole episodes with a wrong wrist view after a reset (docs/envs/isaaclab_env.md N7).
         self.wrist_check_retries = int(wrist_check_retries) if str(profile.name).startswith("robotiq") else 0
         self.wrist_check_counts = {"resets": 0, "glitched": 0, "redone": 0}      # debug op `wrist_check` reports them
+        self._wrist_link_init = self._wrist_link_pose()                          # TEMP-WRIST: where the mount link of the wrist camera is before the first reset (the robot's spawn pose)
 
     # -- SimAdapter ------------------------------------------------------------------------------------------------------
     def reset(self, seed: int):
@@ -270,21 +271,11 @@ class ForgeSim:
             return {"pos": env.fingertip_midpoint_pos.cpu().numpy(), "quat": env.fingertip_midpoint_quat.cpu().numpy()}
         if kind == "vram":
             return self._vram()
-        if kind == "wrist_recover":               # TEMP-WRIST: what makes a wrong wrist view come back? "render" = sim.render() x n, "forward_render" = sim.forward() then render x n; returns the scores after
-            n = int(request.get("n", 1))
-            if request.get("mode") == "forward_render":
-                env.sim.forward()
-            elif request.get("mode") != "render":
-                return {"error": "mode must be render or forward_render"}
-            for _ in range(n):
-                env.sim.render()
-            env.scene.update(dt=env.physics_dt)        # the camera buffers are read from the last render
-            return {"scores": self.wrist_scores().astype(np.float32)}
         if kind == "wrist_check":                 # wrist image vs the reference view of the hand, per env (>30 = not a view from the hand), + the check's counters
             return {"scores": self.wrist_scores().astype(np.float32), "counts": dict(self.wrist_check_counts), "retries": self.wrist_check_retries,
                     "sensor_prims": len(env._wrist_cam._sensor_prims), "annotators": len(env._wrist_cam._annotators),
                     "wrist_pos_w": env._wrist_cam.data.pos_w.detach().cpu().numpy(), "wrist_pos_expected": self._wrist_pos_expected(),
-                    "render_products": self._count_render_products()}     # TEMP-WRIST
+                    "render_products": self._count_render_products(), **self._wrist_poses()}     # TEMP-WRIST
         if kind == "state_dump":                  # what the simulation and the env hold, per environment (see _state_dump)
             return self._state_dump()
         if kind == "trace_next_reset":            # the NEXT reset records the physical state after every physics step it takes
@@ -471,6 +462,40 @@ class ForgeSim:
         offset = torch.tensor(self.profile.wrist_camera.pos, dtype=torch.float32, device=env.device).expand(env.num_envs, 3)
         pos = env._robot.data.body_pos_w[:, i] + quat_apply(env._robot.data.body_quat_w[:, i], offset)
         return pos.detach().cpu().numpy()
+
+    def _wrist_link_pose(self):
+        """TEMP-WRIST: (pos (N, 3), quat (N, 4) w x y z, world frame) of the link the wrist camera is mounted on, from the physics. None if it cannot be read."""
+        try:
+            env = self.env
+            link = self.profile.wrist_camera.mount.split("/")[-1]
+            names = list(env._robot.body_names)
+            if link not in names:
+                return None
+            i = names.index(link)
+            return env._robot.data.body_pos_w[:, i].detach().cpu().numpy(), env._robot.data.body_quat_w[:, i].detach().cpu().numpy()
+        except Exception:      # noqa: BLE001
+            return None
+
+    def _wrist_poses(self) -> dict:
+        """TEMP-WRIST: for the debug op `wrist_check`, the pose of the wrist camera prim as Fabric holds it (what the renderer draws; Isaac Lab's own view, read again now)
+        and as USD holds it (XformCache), the pose of its mount link from the physics, and that link's pose before the first reset. (N, 3) positions in m, (N, 4) quaternions
+        w x y z (the prim's own convention, the same in Fabric and USD). A missing value is None."""
+        out = {"cam_fabric_pos": None, "cam_fabric_quat": None, "cam_usd_pos": None, "cam_usd_quat": None, "link_pos": None, "link_quat": None,
+               "link_pos_init": None, "link_quat_init": None, "view_sync_done": None}
+        try:
+            view = self.env._wrist_cam._view
+            cpu = lambda t: t.detach().clone().cpu().numpy()
+            out["view_sync_done"] = bool(view._fabric_usd_sync_done)
+            out["cam_fabric_pos"], out["cam_fabric_quat"] = (cpu(t) for t in view.get_world_poses())
+            out["cam_usd_pos"], out["cam_usd_quat"] = (cpu(t) for t in view._get_world_poses_usd())
+        except Exception as exc:      # noqa: BLE001
+            out["error"] = repr(exc)
+        link = self._wrist_link_pose()
+        if link is not None:
+            out["link_pos"], out["link_quat"] = link
+        if self._wrist_link_init is not None:
+            out["link_pos_init"], out["link_quat_init"] = self._wrist_link_init
+        return out
 
     def _vram(self) -> dict:
         """GPU memory of THIS process, from NVML (Kit / PhysX / RTX allocate outside torch's allocator, so torch's own
