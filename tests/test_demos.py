@@ -128,6 +128,21 @@ class FakeNutEnv(FakeDemoEnv):
         return super().debug(kind, **kw)
 
 
+class FakeStuckGearEnv(FakeNutEnv):
+    """A GearMesh whose gear stops at 9.5 mm above its target unless the hand is turned by 7 to 13 degrees (either way): the teeth against the other gears. Same wrist as the nut's, no sinking."""
+    prompt, task, success_z = "Mesh the gear with the other gears.", "gear_mesh", 0.001
+    SINK_PER_DEG, quat_start, TEETH_DEG, BLOCK_Z = 0.0, tc.yaw_quat(0.0), (7.0, 13.0), 0.0095
+
+    def plant(self, action):
+        action = super().plant(action)
+        if not self.TEETH_DEG[0] <= abs(np.rad2deg(action[3])) <= self.TEETH_DEG[1] and self.offset[2] >= self.BLOCK_Z:
+            action[2] = self.q[2] + max(action[2] - self.q[2], self.BLOCK_Z - self.offset[2])        # the gear cannot go lower
+        return action
+
+    def is_inserted(self):
+        return FakeDemoEnv.is_inserted(self)
+
+
 def replay_yaw(q0, q):
     """The yaw (degrees, counter-clockwise) that took the orientation q0 to q."""
     from scripts.demos.yaw_check import rotation_since
@@ -259,6 +274,35 @@ def test_the_nut_gets_a_fifth_waypoint_that_takes_over_once_it_is_centred_and_do
     assert turn.max_z == 0.0 and turn.max_xy == collect.Caps().insert_xy                                            # xy by the offset, z left to the hand-height hold
 
 
+def test_the_gear_waits_to_be_centred_before_it_is_pushed_down():
+    insert = collect.make_waypoints(0.024, 0.0002, insert_gate=0.0004)[3]
+    assert insert.goal(np.array([0.0010, 0.0, 0.020]))[2] == 0.020                                  # 1 mm off the axis: keeps its height (and the xy goal is the axis)
+    assert tuple(insert.goal(np.array([0.0010, 0.0, 0.020]))[:2]) == (0.0, 0.0)
+    assert insert.goal(np.array([0.0001, 0.0, 0.020]))[2] < 0.0                                     # centred: pushed down
+    assert collect.make_waypoints(0.025, 0.0002)[3].goal(np.array([0.0010, 0.0, 0.020]))[2] < 0.0   # PegInsert is unchanged: no gate
+
+
+def test_a_gear_stopped_by_its_teeth_is_found_by_turning_the_hand_back_and_forth(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeStuckGearEnv)
+    out = tmp_path / "stuck"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "2", "--seed", "5"])
+    index = [json.loads(line) for line in (out / "index.jsonl").read_text().splitlines()]
+    assert len(index) == 2 and all(r["success"] for r in index)
+    r = index[0]
+    assert r["search_steps"] >= 3 and max(abs(v) for v in r["search_range_deg"]) >= 7.0               # it turned to the teeth's window, not just wiggled
+    assert r["final_offset_mm"][2] < 1.0 and np.hypot(*r["final_offset_mm"][:2]) < 0.5
+
+
+def test_an_aligned_gear_goes_down_without_turning(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeGearEnv)
+    out = tmp_path / "aligned"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--seed", "5"])
+    r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
+    assert r["success"] and r["search_steps"] == 0                                                   # the search starts only on a stall
+    z = np.load(sorted(out.glob("ep_*.npz"))[0])
+    assert np.all(z["actions"][:, 3] == 0.0)
+
+
 def test_scripted_gear_mesh_demos_are_recorded_with_the_task_in_the_index(monkeypatch, tmp_path):
     use_fake(monkeypatch, FakeGearEnv)
     out = tmp_path / "gear"
@@ -267,7 +311,7 @@ def test_scripted_gear_mesh_demos_are_recorded_with_the_task_in_the_index(monkey
     assert str(z["prompt"]) == FakeGearEnv.prompt and np.all(z["actions"][:, 7] == 1.0)
     index = [json.loads(line) for line in (out / "index.jsonl").read_text().splitlines()]
     assert len(index) == 2 and all(r["success"] and r["task"] == "gear_mesh" for r in index)
-    assert "turn" not in index[0]["waypoint_entered_at_step"] and "turned_deg" not in index[0]        # only the nut turns
+    assert "turn" not in index[0]["waypoint_entered_at_step"] and "turned_deg" not in index[0]        # only the nut has a `turn` phase
 
 
 def test_scripted_nut_demos_turn_the_hand_clockwise_until_forge_says_success_and_hold_its_height(monkeypatch, tmp_path):
