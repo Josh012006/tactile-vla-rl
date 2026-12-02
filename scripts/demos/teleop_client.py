@@ -359,6 +359,7 @@ def rotation_since(q0, q):
 
 
 FORGE_YAW_WRAP = np.deg2rad(235.0)      # FORGE's `wrap_yaw`: an angle above this counts as negative (angle - 2 pi)
+SOFT_LIMIT_FRACTION = 0.6               # the step counter turns orange after this share of the episode length (90 of PegInsert's 150: what the fixed default was)
 YAW_FAST_SCALE = 2.0                    # Ctrl on the yaw keys (the moves use 2.5): 2 degrees per step at the default rate; at 3 the hand turned only 1.1 degrees per step (yaw_check)
 WRIST_WARN_DEG = 45.0                   # the HUD turns red beyond this: the wrist stopped at 53-57 degrees on the Q side (counter-clockwise) in yaw_check on NutThread
 
@@ -713,9 +714,9 @@ def main():
                    help="Folder ON THE CLUSTER where the server writes the demos, relative to the project root there "
                         "(the folder that holds src/; `demos` is the link to scratch). Must stay inside the project. '' = record nothing. "
                         "Default: demos/isaaclab/Forge<Task>_Robotiq_teleop, <Task> being the server's task (ForgePegInsert, ForgeGearMesh, ForgeNutThread).")
-    p.add_argument("--soft-limit-steps", type=int, default=90,
-                   help="The step counter turns orange beyond this many steps (the policy has 150; shorter demos "
-                        "are closer to the scripted ones). Display only.")
+    p.add_argument("--soft-limit-steps", type=int, default=0,
+                   help="The step counter turns orange beyond this many steps (shorter demos are closer to the scripted ones). Display only. "
+                        "0 = SOFT_LIMIT_FRACTION (60 %%) of the episode length: 90 of 150 for PegInsert, 180 of 300 for GearMesh, 270 of 450 for NutThread.")
     p.add_argument("--scale", type=int, default=3, help="Camera enlargement factor (224 px x scale).")
     p.add_argument("--no-tactile", action="store_true", help="No taxel panel (the window is then 2 cameras wide, as before).")
     p.add_argument("--tactile-width", type=int, default=448,
@@ -785,6 +786,7 @@ def main():
     pygame.display.set_caption(f"FORGE {task_name or 'PegInsert'} -- teleop client (step 3)")
     prompt = env.prompt
     args.max_steps = args.max_steps or int(env.spec["max_steps"])
+    args.soft_limit_steps = args.soft_limit_steps or int(round(SOFT_LIMIT_FRACTION * args.max_steps))
     geom = env.debug("task_geometry")
     print(f"connected to {env.uri}   task: {task_name or '(not told by the server: PegInsert assumed)'}   prompt: {prompt!r}")
     print(f"hole depth {geom['hole_depth'] * 1000:.0f} mm   success: xy < {geom['success_xy'] * 1000:.1f} mm, "

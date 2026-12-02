@@ -390,6 +390,14 @@ def test_forge_yaw_reads_the_euler_yaw_of_the_hand_and_wraps_it_as_forge_does(cl
     assert client.forge_yaw(client.quat_mul(client.yaw_quat(0.5), q0)) == pytest.approx(2.33, abs=1e-6)          # Q: more positive
 
 
+def test_the_long_demo_warning_follows_the_episode_length_of_the_task(client):
+    source = Path(client.__file__).read_text()
+    assert client.SOFT_LIMIT_FRACTION == 0.6 and int(round(client.SOFT_LIMIT_FRACTION * 150)) == 90      # PegInsert keeps the 90 it always had
+    assert [int(round(client.SOFT_LIMIT_FRACTION * n)) for n in (300, 450)] == [180, 270]                # GearMesh, NutThread
+    assert '"--soft-limit-steps", type=int, default=0' in source                                         # 0 = derived from the server's episode length
+    assert "args.soft_limit_steps = args.soft_limit_steps or int(round(SOFT_LIMIT_FRACTION * args.max_steps))" in source
+
+
 # -- scripts/demos/yaw_check.py: the yaw test of the teleop client, without a PC ------------------------------------------------------------
 def test_the_swing_twist_split_reads_the_yaw_and_the_tilt_of_a_rotation():
     from scripts.demos import yaw_check as Y
