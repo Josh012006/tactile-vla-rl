@@ -1,8 +1,8 @@
 #!/bin/bash
 # The env server for TELEOPERATION, alone on an L40S: you drive it from your PC with scripts/demos/teleop_client.py, through an ssh tunnel.
 #   sbatch jobs/job_teleop_server.sh                       # 8 h, port 8102, PegInsert
-#   sbatch jobs/job_teleop_server.sh gear_mesh              # the task is the first word: configs/task/<task>_forge.yaml (peg_insert, gear_mesh, nut_thread); ENV_CONFIG=<yaml> wins over it
-#   sbatch --time=03:00:00 jobs/job_teleop_server.sh        # shorter
+#   sbatch jobs/job_teleop_server.sh --task gear_mesh       # configs/task/<task>_forge.yaml (peg_insert, gear_mesh, nut_thread); ENV_CONFIG=<yaml> wins over it
+#   sbatch --time=03:00:00 jobs/job_teleop_server.sh --task nut_thread      # shorter
 # Then read logs/slurm/teleop_server_<jobid>.out: it prints the node and the two commands to run on your PC (tunnel, then the client).
 # The demos you record are written by the server in `demos/...` (the link to scratch), in the folder the client asks (--out-dir, relative to the project root, which must stay inside it;
 # by default demos/isaaclab/Forge<Task>_Robotiq_teleop for the server's task: ForgePegInsert, ForgeGearMesh, ForgeNutThread). Cancel the job when you are done (scancel <jobid>).
@@ -22,8 +22,17 @@
 set -u
 cd "${SLURM_SUBMIT_DIR:-$HOME/projects/tactile-vla-rl}" || exit 1
 mkdir -p logs/slurm
-export ENV_CONFIG="${ENV_CONFIG:-configs/task/${1:-peg_insert}_forge.yaml}"      # read by jobs/env_server.sh
-[ -f "$ENV_CONFIG" ] || { echo "ERROR: no task YAML $ENV_CONFIG (the first word is a task: peg_insert, gear_mesh, nut_thread)"; exit 1; }
+usage() { echo "usage: sbatch jobs/job_teleop_server.sh [--task peg_insert|gear_mesh|nut_thread]" >&2; exit 1; }
+TASK=peg_insert
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --task) [ $# -ge 2 ] || usage; TASK="$2"; shift 2 ;;
+        --task=*) TASK="${1#--task=}"; shift ;;
+        *) echo "ERROR: unknown argument '$1'" >&2; usage ;;
+    esac
+done
+export ENV_CONFIG="${ENV_CONFIG:-configs/task/${TASK}_forge.yaml}"      # read by jobs/env_server.sh
+[ -f "$ENV_CONFIG" ] || { echo "ERROR: no task YAML $ENV_CONFIG (--task is peg_insert, gear_mesh or nut_thread)"; exit 1; }
 PORT="${DEMO_PORT:-8102}"
 SERVER_LOG="logs/slurm/teleop_server_server_${SLURM_JOB_ID:-local}.log"
 
