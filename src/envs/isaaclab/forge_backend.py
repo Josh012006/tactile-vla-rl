@@ -270,10 +270,21 @@ class ForgeSim:
             return {"pos": env.fingertip_midpoint_pos.cpu().numpy(), "quat": env.fingertip_midpoint_quat.cpu().numpy()}
         if kind == "vram":
             return self._vram()
+        if kind == "wrist_recover":               # TEMP-WRIST: what makes a wrong wrist view come back? "render" = sim.render() x n, "forward_render" = sim.forward() then render x n; returns the scores after
+            n = int(request.get("n", 1))
+            if request.get("mode") == "forward_render":
+                env.sim.forward()
+            elif request.get("mode") != "render":
+                return {"error": "mode must be render or forward_render"}
+            for _ in range(n):
+                env.sim.render()
+            env.scene.update(dt=env.physics_dt)        # the camera buffers are read from the last render
+            return {"scores": self.wrist_scores().astype(np.float32)}
         if kind == "wrist_check":                 # wrist image vs the reference view of the hand, per env (>30 = not a view from the hand), + the check's counters
             return {"scores": self.wrist_scores().astype(np.float32), "counts": dict(self.wrist_check_counts), "retries": self.wrist_check_retries,
                     "sensor_prims": len(env._wrist_cam._sensor_prims), "annotators": len(env._wrist_cam._annotators),
-                    "wrist_pos_w": env._wrist_cam.data.pos_w.detach().cpu().numpy(), "wrist_pos_expected": self._wrist_pos_expected()}
+                    "wrist_pos_w": env._wrist_cam.data.pos_w.detach().cpu().numpy(), "wrist_pos_expected": self._wrist_pos_expected(),
+                    "render_products": self._count_render_products()}     # TEMP-WRIST
         if kind == "state_dump":                  # what the simulation and the env hold, per environment (see _state_dump)
             return self._state_dump()
         if kind == "trace_next_reset":            # the NEXT reset records the physical state after every physics step it takes
@@ -437,6 +448,15 @@ class ForgeSim:
         out = {k: np.stack([r[k] for r in rows]) for k in rows[0]}
         out.update(phases=labels, joint_names=list(env._robot.data.joint_names), body_names=list(env._robot.body_names))
         return out
+
+    def _count_render_products(self):
+        """TEMP-WRIST: number of render products alive in the USD stage (a `rebuild_world` that leaves one behind per camera and per call would make it grow). None if unreadable."""
+        try:
+            import omni.usd
+            prim = omni.usd.get_context().get_stage().GetPrimAtPath("/Render/OmniverseKit/HydraTextures")
+            return len(prim.GetChildren()) if prim and prim.IsValid() else 0
+        except Exception:      # noqa: BLE001
+            return None
 
     def _wrist_pos_expected(self):
         """(N, 3) where the wrist camera should be (world frame) from the PHYSICS: the pose of the link it is mounted on plus its fixed offset (robots.py ROBOTIQ_WRIST).
