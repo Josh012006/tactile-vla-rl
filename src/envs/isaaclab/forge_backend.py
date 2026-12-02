@@ -272,10 +272,10 @@ class ForgeSim:
         if kind == "vram":
             return self._vram()
         if kind == "wrist_check":                 # wrist image vs the reference view of the hand, per env (>30 = not a view from the hand), + the check's counters
-            return {"scores": self.wrist_scores().astype(np.float32), "counts": dict(self.wrist_check_counts), "retries": self.wrist_check_retries,
-                    "sensor_prims": len(env._wrist_cam._sensor_prims), "annotators": len(env._wrist_cam._annotators),
-                    "wrist_pos_w": env._wrist_cam.data.pos_w.detach().cpu().numpy(), "wrist_pos_expected": self._wrist_pos_expected(),
-                    "render_products": self._count_render_products(), **self._wrist_poses()}     # TEMP-WRIST
+            return self._wrist_report()           # TEMP-WRIST
+        if kind == "wrist_repair":                # TEMP-WRIST: puts the wrist camera prim back where the physics says it is, with ONE strategy (see _repair_wrist_camera); returns the wrist_check report after
+            strategy = request.get("strategy")
+            return {"strategy": strategy, "apply_error": self._repair_wrist_camera(strategy), **self._wrist_report()}
         if kind == "state_dump":                  # what the simulation and the env hold, per environment (see _state_dump)
             return self._state_dump()
         if kind == "trace_next_reset":            # the NEXT reset records the physical state after every physics step it takes
@@ -462,6 +462,52 @@ class ForgeSim:
         offset = torch.tensor(self.profile.wrist_camera.pos, dtype=torch.float32, device=env.device).expand(env.num_envs, 3)
         pos = env._robot.data.body_pos_w[:, i] + quat_apply(env._robot.data.body_quat_w[:, i], offset)
         return pos.detach().cpu().numpy()
+
+    def _wrist_report(self) -> dict:
+        """TEMP-WRIST: what the debug ops `wrist_check` and `wrist_repair` return: image scores, the check's counters, and the camera prim against the physics."""
+        env = self.env
+        return {"scores": self.wrist_scores().astype(np.float32), "counts": dict(self.wrist_check_counts), "retries": self.wrist_check_retries,
+                "sensor_prims": len(env._wrist_cam._sensor_prims), "annotators": len(env._wrist_cam._annotators),
+                "wrist_pos_w": env._wrist_cam.data.pos_w.detach().cpu().numpy(), "wrist_pos_expected": self._wrist_pos_expected(),
+                "render_products": self._count_render_products(), **self._wrist_poses()}
+
+    def _repair_wrist_camera(self, strategy):
+        """TEMP-WRIST: three ways to put the wrist camera prim back where the physics says it is (its pose in Fabric, what the renderer draws), then one render so the camera
+        buffers show it. No physics step is taken. Returns None, or the text of the error if the strategy failed (an unknown API is an error here, not a crash).
+          "set_world":              Isaac Lab's own XformPrimView.set_world_poses with link pose + mounting offset (robots.py ROBOTIQ_WRIST). Fixes the pose now; may not keep it once the link moves.
+          "fabric_local_from_usd":  usdrt Rt.Xformable.SetLocalXformFromUsd() on the camera prim, then the Fabric hierarchy update: Fabric's LOCAL pose of the camera (the mounting offset,
+                                    authored right in USD) is copied again, so the camera follows its link again.
+          "usd_local_rewrite":      the mounting offset written to USD twice (a small shift, then the true value) so that the change reaches Fabric."""
+        import isaaclab.sim as sim_utils
+        from isaaclab.utils.math import quat_apply, quat_mul
+        env, mount = self.env, self.profile.wrist_camera
+        try:
+            view, dev, n = env._wrist_cam._view, env.device, env.num_envs
+            offset = torch.tensor(mount.pos, dtype=torch.float32, device=dev).expand(n, 3).clone()
+            rot = torch.tensor(mount.rot, dtype=torch.float32, device=dev).expand(n, 4).clone()
+            if strategy == "set_world":
+                link_pos, link_quat = (torch.as_tensor(a, dtype=torch.float32, device=dev) for a in self._wrist_link_pose())
+                view.set_world_poses(link_pos + quat_apply(link_quat, offset), quat_mul(link_quat, rot))
+            elif strategy == "fabric_local_from_usd":
+                import usdrt
+                from usdrt import Rt
+                stage = usdrt.Usd.Stage.Attach(sim_utils.get_current_stage_id())
+                for path in view.prim_paths:
+                    Rt.Xformable(stage.GetPrimAtPath(path)).SetLocalXformFromUsd()
+                view._fabric_hierarchy.update_world_xforms()
+            elif strategy == "usd_local_rewrite":
+                view.set_local_poses(offset + torch.tensor([0.0, 0.0, 1e-3], device=dev), rot)
+                sim_utils.update_stage()
+                view.set_local_poses(offset, rot)
+                sim_utils.update_stage()
+            else:
+                return f"unknown strategy {strategy!r}"
+            torch.cuda.synchronize()
+            env.sim.render()
+            env.scene.update(dt=env.physics_dt)           # the camera buffers are read from the last render
+        except Exception as exc:      # noqa: BLE001
+            return repr(exc)
+        return None
 
     def _wrist_link_pose(self):
         """TEMP-WRIST: (pos (N, 3), quat (N, 4) w x y z, world frame) of the link the wrist camera is mounted on, from the physics. None if it cannot be read."""

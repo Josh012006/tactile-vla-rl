@@ -1,24 +1,19 @@
-"""How often does the wrist camera show a wrong view after a reset, what is wrong with the camera prim, and does it last? (needs Isaac Lab + GPU)    TEMP-WRIST: investigation, to be deleted.
+"""Which repair puts the wrist camera back where the physics says it is, and does it hold? (needs Isaac Lab + GPU)    TEMP-WRIST: investigation, to be deleted.
 
-    WRIST_TAG=usd_rb2 sbatch --export=ALL jobs/job_isaac_tests.sh tests/test_isaac_wrist_camera.py --isaac-config configs/task/gear_mesh_forge.yaml --isaac-set wrist_check=0
-    WRIST_TAG=usd_rb0 sbatch --export=ALL jobs/job_isaac_tests.sh tests/test_isaac_wrist_camera.py --isaac-config configs/task/gear_mesh_forge.yaml --isaac-set wrist_check=0 --isaac-set reset_rebuild=0
-    WRIST_NUM_ENVS=1 WRIST_RESETS=100 WRIST_STEPS=12 WRIST_MOVE_STEPS=10 WRIST_MOVE_RAD=0.15 WRIST_TAG=...      # the defaults (1 env, like the teleop server)
+    WRIST_TAG=repair sbatch --export=ALL jobs/job_isaac_tests.sh tests/test_isaac_wrist_camera.py --isaac-config configs/task/gear_mesh_forge.yaml --isaac-set wrist_check=0
+    WRIST_NUM_ENVS=1 WRIST_RESETS=200 WRIST_STEPS=12 WRIST_MOVE_STEPS=10 WRIST_MOVE_RAD=0.15 WRIST_STRATEGIES=set_world,fabric_local_from_usd,usd_local_rewrite WRIST_TAG=...   # the defaults
+    WRIST_STRATEGIES=none ...                                                                                                                                         # no repair: the raw rate again
 
-Already measured (reports/wrist_camera_raw_rb2.json, raw_rb0.json, 100 resets of GearMesh each): without the PhysX rebuild (`reset_rebuild: 0`) 0 wrong views, with it (`2`) 10, in streaks
-(rounds 16-18, 33-34, 67-68); every wrong round is wrong for all its steps; the camera prim pose Isaac Lab reads is the SAME 644.873 mm away from the physics in all of them; one more step,
-renders, sim.forward() do not bring the view back; the wrist camera is created again at every rebuild (201 sensor prims after 100 resets x 2 passes, 1 without the rebuild).
-Isaac Lab 2.3.2 reads the pose of a new camera view for the first time when the camera is created, inside sim.reset() (TiledCamera._create_buffers -> _update_poses), and the first Fabric read
-of a view copies the USD pose of the prim into Fabric (XformPrimView._sync_fabric_from_usd_once).
+Measured so far (reports/wrist_camera_raw_rb2.json, raw_rb0.json, usd_rb2.json; 100 resets of GearMesh each): without the PhysX rebuild (`reset_rebuild: 0`) 0 wrong wrist views, with it 10 and 7.
+In the wrong rounds the camera prim keeps a wrong pose for the whole episode. Mostly (6 of 7) it still follows its link, with the same wrong LOCAL pose every time (471.77, -0.02, -359.78 mm,
+90 degrees about Y, against the mounting offset (-0.72, 29.44, 78.04) mm); once it did not follow at all. The USD pose of the prim is stale (the robot's spawn pose) in ALL rounds, good ones too,
+so the staleness is the background, not what tells a wrong round from a good one (docs/envs/isaaclab_env.md N7).
 
-What this run adds, per round, on ONE fresh server: after the reset, after STEPS real hold steps (the arm is held where the reset left it), and after MOVE_STEPS steps with joint 0 moved by
-MOVE_RAD, the camera prim pose as Fabric holds it (what the renderer draws), as USD holds it, and the pose of its mount link from the physics (debug op `wrist_check`). Then, for each sample:
-  - fab_vs_physics_mm / usd_vs_physics_mm: distance of the prim from where link + mounting offset put it. Fabric wrong and USD right = Fabric is not following (Isaac Lab / Fabric);
-    both wrong = USD itself is stale.
-  - fab_vs_spawn_pose_mm: distance from where the camera would be if it stayed where the robot spawned (link pose before the first reset + offset). ~0 in wrong rounds = frozen at the spawn pose.
-  - fab_dist_from_origin_mm: distance of the prim from the world origin (the link's pose being ignored would put it near the offset only).
-  - motion: after the arm moves, how much the camera pose IN THE LINK FRAME changed (rel_pos_change_mm, rel_rot_change_deg), against how much the hand moved (hand_moved_mm).
-    ~0 change with a wrong offset = the camera follows the hand but with a wrong local pose; change ~ the hand's move = the camera stays where it is in the world.
-Result: JSON in reports/wrist_camera_<tag>.json.
+What this run does, on ONE fresh server, WRIST_RESETS rounds of: reset(seed=i), the camera prim against the physics; if the camera is more than POSE_LIMIT_MM off (the physics, not the image),
+ONE repair strategy from WRIST_STRATEGIES (debug op `wrist_repair`; the wrong rounds take them in turn, so each is tried on different wrong rounds, none after another); then STEPS hold steps,
+then MOVE_STEPS steps with joint 0 moved by MOVE_RAD. After each: the camera prim and the image score. A repair holds when the camera is where the physics says it is after the hold steps
+AND after the move (so it follows its link again, it was not only put there once). The strategy to keep is the one that holds in every round it was tried.
+Result: JSON in reports/wrist_camera_<tag>.json; a table per strategy at the end of the log.
 """
 import json
 import os
@@ -29,69 +24,74 @@ import pytest
 pytestmark = pytest.mark.isaac
 
 N = int(os.environ.get("WRIST_NUM_ENVS", "1"))
-RESETS = int(os.environ.get("WRIST_RESETS", "100"))
+RESETS = int(os.environ.get("WRIST_RESETS", "200"))
 STEPS = int(os.environ.get("WRIST_STEPS", "12"))
 MOVE_STEPS = int(os.environ.get("WRIST_MOVE_STEPS", "10"))
 MOVE_RAD = float(os.environ.get("WRIST_MOVE_RAD", "0.15"))
-LIMIT = 30.0
+STRATEGIES = [s for s in os.environ.get("WRIST_STRATEGIES", "set_world,fabric_local_from_usd,usd_local_rewrite").split(",") if s and s != "none"]
+POSE_LIMIT_MM = 5.0          # good rounds measure 0.074 mm, wrong ones 435 mm and more
 
 
-def test_wrist_camera_after_resets(isaac_pool, reports_dir):
+def test_wrist_camera_repairs(isaac_pool, reports_dir):
     srv = isaac_pool.get(N, fresh=True)
-    rounds = []
+    rounds, wrong_seen = [], 0
     with srv.client() as env:
         for i in range(RESETS):
             env.reset(seed=i, round=i)
             info = env.debug("wrist_check")[0]
             hold = env.hold_actions()                              # the arm where the reset left it
-            scores = [np.asarray(info["scores"], dtype=np.float64)]
             after_reset = _sample(info)
+            bad = (after_reset.get("fab_vs_physics_mm") or 0.0) > POSE_LIMIT_MM
+            strategy, repair, after_repair = None, None, None
+            if bad and STRATEGIES:
+                strategy = STRATEGIES[wrong_seen % len(STRATEGIES)]
+                repair = env.debug("wrist_repair", strategy=strategy)[0]
+                after_repair = _sample(repair)
+            wrong_seen += bool(bad)
             for _ in range(STEPS):
                 env.step(hold, auto_reset=False)
-                info_end = env.debug("wrist_check")[0]
-                scores.append(np.asarray(info_end["scores"], dtype=np.float64))
-            scores = np.stack(scores)                                # (STEPS + 1, N): row 0 = right after the reset
+            info_hold = env.debug("wrist_check")[0]
             moved = np.array(hold, copy=True)
             moved[:, 0] += MOVE_RAD
             for _ in range(MOVE_STEPS):
                 env.step(moved, auto_reset=False)
             info_move = env.debug("wrist_check")[0]
-            rounds.append({"round": i, "after_reset_scores": scores[0].tolist(), "worst_after_steps": scores[1:].max(axis=0).tolist(),
-                           "wrong_after_reset": bool((scores[0] > LIMIT).any()), "wrong_all_steps": bool((scores > LIMIT).all(axis=0).any()),
-                           "wrong_at_the_end": bool((scores[-1] > LIMIT).any()), "render_products": info.get("render_products"),
-                           "reset": after_reset, "end": _sample(info_end), "moved": _sample(info_move), "motion": _motion(info_end, info_move),
-                           "view_sync_done": info.get("view_sync_done")})
-            if rounds[-1]["wrong_after_reset"] or rounds[-1]["wrong_at_the_end"]:
+            after_hold, after_move = _sample(info_hold), _sample(info_move)
+            rounds.append({"round": i, "bad_after_reset": bool(bad), "strategy": strategy, "apply_error": None if repair is None else repair.get("apply_error"),
+                           "reset": after_reset, "repair": after_repair, "hold": after_hold, "moved": after_move, "motion": _motion(info_hold, info_move),
+                           "ok_after_repair": None if after_repair is None else _ok(after_repair), "ok_after_hold": _ok(after_hold), "ok_after_move": _ok(after_move)})
+            if bad or not (rounds[-1]["ok_after_hold"] and rounds[-1]["ok_after_move"]):
                 r = rounds[-1]
-                print(f"  round {i:3d}: scores after reset {np.round(scores[0], 1).tolist()}, after the last step {np.round(scores[-1], 1).tolist()}; "
-                      f"fabric vs physics {_r(r['end'].get('fab_vs_physics_mm'))} mm, usd vs physics {_r(r['end'].get('usd_vs_physics_mm'))} mm, "
-                      f"vs spawn pose {_r(r['end'].get('fab_vs_spawn_pose_mm'))} mm; after the move: camera pose in the link frame changed {_r(r['motion'].get('rel_pos_change_mm'))} mm / "
-                      f"{_r(r['motion'].get('rel_rot_change_deg'))} deg, hand moved {_r(r['motion'].get('hand_moved_mm'))} mm", flush=True)
+                print(f"  round {i:3d} {'WRONG after reset' if bad else 'good after reset'}: strategy {strategy}, apply error {r['apply_error']}; camera vs physics (mm): reset {_r(after_reset.get('fab_vs_physics_mm'))}"
+                      f" -> repair {_r((after_repair or {}).get('fab_vs_physics_mm'))} -> hold steps {_r(after_hold.get('fab_vs_physics_mm'))} -> after the move {_r(after_move.get('fab_vs_physics_mm'))}; "
+                      f"image scores {_r(after_reset['scores'][0])} -> {_r(((after_repair or {}).get('scores') or [None])[0])} -> {_r(after_hold['scores'][0])} -> {_r(after_move['scores'][0])}", flush=True)
         final = env.debug("wrist_check")[0]
-    wrong = [r for r in rounds if r["wrong_after_reset"] or r["wrong_at_the_end"]]
-    good = [r for r in rounds if r not in wrong]
-    columns = {"reset.fab_vs_physics_mm": lambda r: r["reset"].get("fab_vs_physics_mm"), "end.fab_vs_physics_mm": lambda r: r["end"].get("fab_vs_physics_mm"),
-               "end.usd_vs_physics_mm": lambda r: r["end"].get("usd_vs_physics_mm"), "end.fab_vs_usd_mm": lambda r: r["end"].get("fab_vs_usd_mm"),
-               "end.fab_vs_spawn_pose_mm": lambda r: r["end"].get("fab_vs_spawn_pose_mm"), "end.fab_dist_from_origin_mm": lambda r: r["end"].get("fab_dist_from_origin_mm"),
-               "motion.rel_pos_change_mm": lambda r: r["motion"].get("rel_pos_change_mm"), "motion.rel_rot_change_deg": lambda r: r["motion"].get("rel_rot_change_deg"),
-               "motion.hand_moved_mm": lambda r: r["motion"].get("hand_moved_mm")}
-    summary = {name: {"wrong_rounds": [_r(f(r)) for r in wrong], "good_rounds_min_max": _range([f(r) for r in good])} for name, f in columns.items()}
-    result = {"num_envs": N, "rounds": RESETS, "steps_per_round": STEPS, "move_steps": MOVE_STEPS, "move_rad": MOVE_RAD,
-              "rounds_wrong": len(wrong), "round_numbers_wrong": [r["round"] for r in wrong],
-              "wrong_for_every_step": sum(r["wrong_all_steps"] for r in rounds), "wrong_after_reset_only_then_fine": sum(r["wrong_after_reset"] and not r["wrong_at_the_end"] for r in rounds),
-              "fine_after_reset_then_wrong": sum((not r["wrong_after_reset"]) and r["wrong_at_the_end"] for r in rounds),
-              "summary": summary, "render_products_first_and_last_round": [rounds[0]["render_products"], rounds[-1]["render_products"]],
-              "checker_counts": final["counts"], "checker_retries": final["retries"], "wrist_sensor_prims": final["sensor_prims"], "wrist_annotators": final["annotators"],
-              "rounds_detail": rounds}
-    print(f"\nN={N}, {RESETS} rounds x {STEPS} hold steps + {MOVE_STEPS} steps with joint 0 moved by {MOVE_RAD} rad: wrong wrist view in {len(wrong)} rounds {result['round_numbers_wrong']}; "
-          f"wrong at every step of its round: {result['wrong_for_every_step']}; wrong after the reset then fine: {result['wrong_after_reset_only_then_fine']}; "
-          f"fine after the reset then wrong: {result['fine_after_reset_then_wrong']}", flush=True)
-    for name, s in summary.items():
-        print(f"  {name:28s} wrong rounds {s['wrong_rounds']}   good rounds (min, max) {s['good_rounds_min_max']}", flush=True)
-    print(f"checker counters {final['counts']} (retries allowed {final['retries']}); wrist camera: {final['sensor_prims']} sensor prims, {final['annotators']} annotators", flush=True)
+    bad_rounds = [r for r in rounds if r["bad_after_reset"]]
+    good_rounds = [r for r in rounds if not r["bad_after_reset"]]
+    table = {}
+    for name in STRATEGIES:
+        tried = [r for r in bad_rounds if r["strategy"] == name]
+        table[name] = {"rounds_tried": [r["round"] for r in tried], "apply_errors": [r["apply_error"] for r in tried if r["apply_error"]],
+                       "right_after_repair": sum(bool(r["ok_after_repair"]) for r in tried), "right_after_hold_steps": sum(r["ok_after_hold"] for r in tried),
+                       "right_after_move": sum(r["ok_after_move"] for r in tried)}
+    result = {"num_envs": N, "rounds": RESETS, "steps_per_round": STEPS, "move_steps": MOVE_STEPS, "move_rad": MOVE_RAD, "strategies": STRATEGIES, "pose_limit_mm": POSE_LIMIT_MM,
+              "rounds_wrong_after_reset": [r["round"] for r in bad_rounds],
+              "good_rounds": len(good_rounds), "good_rounds_wrong_later": [r["round"] for r in good_rounds if not (r["ok_after_hold"] and r["ok_after_move"])],
+              "per_strategy": table, "wrist_sensor_prims": final["sensor_prims"], "wrist_annotators": final["annotators"], "rounds_detail": rounds}
+    print(f"\nN={N}, {RESETS} rounds: camera more than {POSE_LIMIT_MM} mm off after the reset in {len(bad_rounds)} rounds {result['rounds_wrong_after_reset']}; "
+          f"good rounds that went wrong later: {result['good_rounds_wrong_later']}", flush=True)
+    for name, t in table.items():
+        print(f"  {name:24s} tried on {len(t['rounds_tried'])} rounds {t['rounds_tried']}: right at once {t['right_after_repair']}, after {STEPS} hold steps {t['right_after_hold_steps']}, "
+              f"after the move {t['right_after_move']}; apply errors {t['apply_errors']}", flush=True)
+    if not STRATEGIES:
+        print(f"  no repair: right after the hold steps {sum(r['ok_after_hold'] for r in bad_rounds)} of {len(bad_rounds)} wrong rounds", flush=True)
     (reports_dir / f"wrist_camera_{os.environ.get('WRIST_TAG', 'last')}.json").write_text(json.dumps(result, indent=2))
-    if final["retries"] > 0:                       # with the check on, no round may end wrong (the server would have stopped)
-        assert not [r for r in rounds if r["wrong_at_the_end"]], "a wrong wrist view reached the client although wrist_check is on"
+
+
+def _ok(sample):
+    """The camera prim is where the physics says it is (the good rounds measure 0.074 mm)."""
+    err = sample.get("fab_vs_physics_mm")
+    return err is not None and err < 1.0
 
 
 # -- quaternions (w, x, y, z) -----------------------------------------------------------------------------------------------
