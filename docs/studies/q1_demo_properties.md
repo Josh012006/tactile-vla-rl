@@ -27,7 +27,7 @@ What is estimated. The effect of the demonstration type (a bundle of properties)
 
 54 SFT runs without tactile (18 per task). One recipe per model, identical for every task and demonstration type (`docs/algos/sft.md`); the normalisation statistics are those of the run's own demonstrations.
 
-Evaluation (`docs/eval/sft_eval.md`): protocol `batched-v1`, 500 episodes per checkpoint, K = 100 environments per server, master seed 42: **every run and checkpoint is evaluated on the same 500 start states and the same episode seeds**, so outcomes are paired by start state. Every checkpoint is evaluated (step 0 and every 200 steps of 4000). Evaluations used for the rollout analysis are run with `--save-trajectories` (section 10).
+Evaluation (`docs/eval/sft_eval.md`): protocol `batched-v1`, 500 episodes per checkpoint, K = 100 environments per server, master seed 42: **every run and checkpoint is evaluated on the same 500 episode seeds and the same sequence of resets**. With `reset_rebuild: 2` (server setting of GearMesh, NutThread and of every later PegInsert run: the PhysX scene is created again before every reset pass) the start state of an episode is an exact function of (master seed, K, environment, round), so outcomes are paired by start state. The PegInsert evaluations of stage 1 predate this setting (section 11). Every checkpoint is evaluated (step 0 and every 200 steps of 4000). Evaluations used for the rollout analysis are run with `--save-trajectories` (section 10).
 
 ## 3. Step 1: failure modes of each task
 
@@ -170,6 +170,10 @@ Fixed before the analysis: the failure classifier and its thresholds, the primar
 - Levels A and B are observational; only level C supports a statement about a single property.
 - Three tasks do not support a statement about tasks in general.
 - Evaluation images are not bit-reproducible: two evaluations of the same weights differ by about 2 points; comparisons are statistical.
+- PegInsert stage 1 was evaluated before `reset_rebuild: 2`. Without it the 100 episodes of the first batch of every checkpoint start from the same states (fresh server), while the start of an
+  episode of the batches 2 to 5 depends at float level on the episodes that ran before it, hence on the policy (measured on the Robotiq: 8 environments of 24 started elsewhere after another
+  episode, by up to 5 mm on the held object; `docs/envs/isaaclab_env.md`). Success rates are estimated on starts drawn from the same distribution and are not biased by this; outcomes are paired
+  by start state for the first 100 episodes only. The analyses that need the start state of an episode (section 6.2, B2) read it from the first row of its recorded trajectory.
 
 ## 12. Status (30 November 2026)
 
@@ -177,7 +181,7 @@ Fixed before the analysis: the failure classifier and its thresholds, the primar
 |---|---|
 | PegInsert SFT, 2 models × 3 types × 3 seeds, no tactile | 18 runs |
 | PegInsert evaluations with per-episode summaries (`eval_500`) | available |
-| PegInsert evaluations with step-by-step record (`eval_500_traj`, all 21 checkpoints) | `--save-trajectories` implemented; evaluations to run |
+| PegInsert evaluations with step-by-step record (`eval_500_traj`, 18 runs × 21 checkpoints, 500 episodes) | done; three pi0-FAST checkpoints (teleop seed 42 steps 0 and 2200, noisy seed 44 step 1800) were re-run after a server change with the task YAML of commit `0d84ba9` (`--task-config`): the recorded protocol is identical, the attempts of `eval_protocol.json` carry the later commit |
 | GearMesh, NutThread demonstrations | environments added; scripted and noisy collection not available yet; 50 teleoperated demonstrations per task planned |
 | Failure classifier, property extraction | not written |
 | Level C | decided after levels A and B |
