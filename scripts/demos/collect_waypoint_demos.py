@@ -32,12 +32,15 @@ Four waypoints, expressed as target offsets, visited in order:
 
 What changes with the task (--task, default peg_insert). The object in the gripper and the fixed one are different, the logic is the same:
 
-    peg_insert, gear_mesh   the four waypoints above. `hole_depth` is the height of the fixed asset the server reports (the socket / the shaft of the
-                            gear base): offset z = hole_depth is a held object just above it. The success test is FORGE's: xy < 2.5 mm and z below
-                            height x success_threshold. GearMesh is the PegInsert code on the medium gear and its shaft; the teeth of the two other gears
-                            are not part of the plan (nothing has been measured on them: the first run of a seed tells).
-    nut_thread              the same four waypoints bring the nut onto the bolt (centred to --turn-xy-mm, pressed to the target plane: z below FORGE's
-                            0.75 mm), then a fifth one, `turn`, which is what the teleoperator does with the E key: the hand turns clockwise
+    peg_insert              the four waypoints above. `hole_depth` is the height of the fixed asset the server reports (the socket): offset z = hole_depth is a held object
+                            just above it. The success test is FORGE's: xy < 2.5 mm and z below height x success_threshold.
+    gear_mesh               the same, with three changes found by the first pilot on seeds 100 to 104 (1 of 5 meshed): the top of the shaft is ~4 mm above the fixed asset's
+                            height (GEAR_RIM_EXTRA_MM: the fast descent stops above it); `insert` pushes down only while the gear is within 0.4 mm of the axis (else it keeps its height and
+                            centres); and when `insert` stalls (z down by less than --stall-mm over --stall-steps steps, the gear centred) the hand turns back and forth about the vertical
+                            (--search-deg-per-step, the amplitude growing by --search-grow-deg at each reversal, up to --search-max-deg) while it presses, until the gear goes down: the teeth of the
+                            gear are not always in line with the two others and the offset does not tell the yaw. The index records `search_steps` and `search_range_deg`.
+    nut_thread              the same four waypoints bring the nut onto the bolt (centred to --turn-xy-mm, pressed down to --turn-z-mm: the first pilot stalled the nut at
+                            0.9 to 1.0 mm, just above FORGE's 0.75 mm threshold), then a fifth one, `turn`, which is what the teleoperator does with the E key: the hand turns clockwise
                             --turn-deg-per-step per step about the vertical (the same quaternion arithmetic as teleop_client.py: the commanded yaw never leads the
                             yaw reached by more than --turn-yaw-lead-deg), x y are held by the offset, the fingertip's HEIGHT is held by the hand pose
                             (a single IK solve pushes a turning hand down by 0.1 mm per degree: scripts/demos/yaw_check.py) with a light press of
@@ -156,13 +159,22 @@ NOISE_PHASES = ("lift", "align")   # the only phases with full noise (the others
 SIGMA_DEFAULT = {"burst": 0.01, "white": 0.003}   # rad, see --action-noise-sigma
 
 # NutThread, phase `turn` (defaults of the --turn-* flags; measured by teleoperation on seed 100, docs/demos.md)
-TURN_XY_MM = 0.3          # the nut is centred on the bolt to this (mm) and pressed to FORGE's z threshold before the hand starts to turn
+TURN_XY_MM = 0.5          # the nut is centred on the bolt to this (mm) and ...
+TURN_Z_MM = 1.5           # ... pressed down to this offset z (mm) before the hand starts to turn. FORGE's threshold is 0.75, but the first pilot (seeds 100 to 104) stalled the nut at 0.9 to 1.0 mm
+                          # whatever the push (8 N): the nut goes down the last millimetres while it turns, as in teleoperation
 TURN_DEG_PER_STEP = 1.0   # at 3 degrees per step the wrist turned only 1.1 degrees per step (yaw_check); at 1 it follows with a lag of ~2 degrees
 TURN_YAW_LEAD_DEG = 3.0   # the commanded yaw never leads the yaw the hand reached by more than this (the wrist has a limit: no wind-up)
 TURN_MAX_DEG = 150.0      # never command more than this clockwise: FORGE's window is ~93 to ~218 degrees, success ends the episode long before
 TURN_Z_LEAD_MM = 3.0      # largest correction (mm) of the fingertip height per step while turning
-TURN_PRESS_MM = 0.3       # light press (mm per step) on the nut while turning ...
+TURN_PRESS_MM = 1.0       # press (mm per step) on the nut while turning ...
 TURN_PRESS_FLOOR_MM = 6.0 # ... only while the offset z is above -this (the pads touch the base of the bolt at about -7.4 mm)
+# GearMesh, phase `insert`. The first pilot (seeds 100 to 104): 1 of 5 meshed; the gear stopped on the tip of the shaft with a 1 mm error (z = 23.9 mm, 3 seeds), or half-way down with the teeth against
+# the other gears (z = 12.7 and 9.5 mm). So: (1) the shaft's tip is ~4 mm above the fixed asset's height, the fast descent must stop above it; (2) the insertion waits until the gear is centred;
+# (3) when it stalls, the hand turns back and forth (growing amplitude) while pressing, which is what the operator does to find the teeth.
+GEAR_RIM_EXTRA_MM = 4.0   # the gear touched the shaft at z = 23.8 to 23.9 mm for a fixed asset 20 mm high
+GEAR_INSERT_GATE_MM = 0.4 # no downward push while the gear is further from the shaft than this (mm)
+SEARCH_STALL_MM, SEARCH_STALL_STEPS = 0.5, 8      # stalled = z went down by less than this (mm) over this many steps of `insert`, the gear being centred
+SEARCH_DEG_PER_STEP, SEARCH_START_DEG, SEARCH_GROW_DEG, SEARCH_MAX_DEG = 1.5, 6.0, 3.0, 30.0   # the back-and-forth turn: speed, first amplitude, growth at each reversal, limit
 TASK_DIRS = {"peg_insert": "ForgePegInsert", "gear_mesh": "ForgeGearMesh", "nut_thread": "ForgeNutThread"}
 
 
@@ -189,12 +201,19 @@ class Caps(NamedTuple):
     insert_z: float = 0.003
 
 
-def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, caps=Caps(), turn_at=None):
+def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, caps=Caps(), turn_at=None, insert_gate=None):
     """speed scales the per-step caps of `lift`, `align` and `descend`; `insert` keeps its slow caps.
     turn_at = (xy_tol, z_tol) in m adds the fifth waypoint of NutThread, `turn`: `insert` hands over to it once the nut is centred to xy_tol and below z_tol
-    (FORGE's z threshold), and `turn` holds x, y by the offset (the hand's turn and its height are run_episode's: they are not an offset goal)."""
+    (turn_at[1]), and `turn` holds x, y by the offset (the hand's turn and its height are run_episode's: they are not an offset goal).
+    insert_gate (m): `insert` only pushes down while the object is within this of the axis, else it keeps its height and corrects x y (GearMesh); None = always pushes (PegInsert, NutThread).
+    The first parameter is the height (m) of the top of the fixed object above the target: the fixed asset's height, plus GEAR_RIM_EXTRA_MM for the gear."""
     hover_z = hole_depth + hover_margin                  # offset z of the "above the hole" point
     stop_z = hole_depth + DESCEND_STOP                   # where the fast descent ends
+    def insert_goal(o):
+        if insert_gate is not None and np.linalg.norm(o[:2]) > insert_gate:
+            return (0.0, 0.0, o[2])                                                  # not centred: keep the height, correct x y
+        return (0.0, 0.0, -INSERT_PUSH)
+
     insert_done = (lambda o: False) if turn_at is None else (lambda o: np.linalg.norm(o[:2]) < turn_at[0] and o[2] < turn_at[1])
     waypoints = [
         Waypoint("lift",    lambda o: (o[0], o[1], hover_z),  0.0,  caps.lift_z * speed,  # keep x, y: straight up
@@ -203,7 +222,7 @@ def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, 
                  lambda o: np.linalg.norm(o[:2]) < align_tol and abs(o[2] - hover_z) < 0.002),
         Waypoint("descend", lambda o: (0.0, 0.0, stop_z),     caps.descend_xy * speed,  caps.descend_z * speed,
                  lambda o: o[2] <= stop_z + 0.002 and np.linalg.norm(o[:2]) < DESCEND_HANDOFF_XY),
-        Waypoint("insert",  lambda o: (0.0, 0.0, -INSERT_PUSH), caps.insert_xy, caps.insert_z,  # slow, x, y tight
+        Waypoint("insert",  insert_goal, caps.insert_xy, caps.insert_z,                    # slow, x, y tight
                  insert_done),                                                    # the last one is never "done"
     ]
     if turn_at is not None:
@@ -286,11 +305,15 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         descend_xy=args.descend_max_xy_mm * 1e-3, descend_z=args.descend_max_z_mm * 1e-3,
         insert_xy=args.insert_max_xy_mm * 1e-3, insert_z=args.insert_max_z_mm * 1e-3)
     turns = args.task == "nut_thread"            # NutThread: after the insert, the hand turns (phase `turn`)
-    turn_at = (args.turn_xy_mm * 1e-3, geom["success_z"]) if turns else None
-    waypoints = make_waypoints(geom["hole_depth"], args.align_tol_mm * 1e-3, hover_margin, speed, caps, turn_at)
+    searches = args.task == "gear_mesh"          # GearMesh: when the insertion stalls, the hand turns back and forth to find the teeth
+    turn_at = (args.turn_xy_mm * 1e-3, args.turn_z_mm * 1e-3) if turns else None
+    rim = geom["hole_depth"] + (args.rim_extra_mm if args.rim_extra_mm is not None else (GEAR_RIM_EXTRA_MM if searches else 0.0)) * 1e-3
+    gate = (args.insert_gate_mm if args.insert_gate_mm is not None else GEAR_INSERT_GATE_MM) * 1e-3 if searches else None
+    waypoints = make_waypoints(rim, args.align_tol_mm * 1e-3, hover_margin, speed, caps, turn_at, gate)
     wp = 0
     entered = {waypoints[0].name: 0}             # step at which each waypoint was entered (for the log)
     yaw_cmd, turn_ref_z, turn_steps, turned_deg = 0.0, None, 0, 0.0    # `turn`: commanded yaw (rad, counter-clockwise), height held, steps, yaw reached (deg)
+    z_insert, searching, search_dir, search_amp, search_steps, search_range = [], False, 1.0, args.search_start_deg, 0, [0.0, 0.0]   # GearMesh search: z of the last steps, state, yaw range reached (deg)
 
     recorded = {**RECORDED, **{k: v for k, v in RECORDED_OPTIONAL.items() if k in obs}}
     frames = {name: [] for name in recorded.values()}
@@ -332,6 +355,27 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
             peg_delta[2] = float(np.clip(turn_ref_z - hand_z, -z_lead, z_lead)) - press
             turn_ref_z = hand_z + peg_delta[2]                              # the next step corrects what this one did not reach
             turn_steps += 1
+
+        # GearMesh, stalled `insert`: the teeth of the gear are not in line with the other gears (the offset says nothing about the yaw). Turn the hand back and forth while pressing and
+        # correcting x y (the offset above), the amplitude growing at each reversal, until the gear goes down again. The operator's way of finding the teeth.
+        if searches and w.name == "insert":
+            z_insert.append(float(offset[2]))
+            centred = float(np.hypot(offset[0], offset[1])) < gate
+            if not searching and centred and len(z_insert) > args.stall_steps and z_insert[-1 - args.stall_steps] - z_insert[-1] < args.stall_mm * 1e-3:
+                searching = True
+            elif searching and len(z_insert) > 3 and z_insert[-4] - z_insert[-1] > 1.5e-3:
+                searching = False                                           # going down again: stop turning, keep this yaw
+            hand = debug("fingertip_pose")
+            turned_deg = rotation_since(quat0, hand["quat"])[0]
+            search_range = [min(search_range[0], turned_deg), max(search_range[1], turned_deg)]
+            if searching:
+                if abs(turned_deg) >= search_amp:                           # reached an end of the sweep: turn round and sweep further
+                    search_dir, search_amp = -float(np.sign(turned_deg)), min(search_amp + args.search_grow_deg, args.search_max_deg)
+                yaw_cmd += np.deg2rad(search_dir * args.search_deg_per_step)
+                search_steps += 1
+            lead = np.deg2rad(args.turn_yaw_lead_deg)
+            yaw_cmd = float(np.clip(yaw_cmd, np.deg2rad(turned_deg) - lead, np.deg2rad(turned_deg) + lead))
+            target_quat = quat_mul(yaw_quat(yaw_cmd), quat0)
 
         # The peg is rigidly held, so moving the peg by peg_delta = moving the fingertip by peg_delta.
         # The server returns the 7 absolute joint targets that do it (FORGE's own DLS IK).
@@ -412,6 +456,8 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         "approach_speed_factor": round(speed, 3),
         "task": args.task,
     }
+    if searches:
+        info.update({"search_steps": search_steps, "search_range_deg": [round(search_range[0], 1), round(search_range[1], 1)]})
     if turns:                                    # turned_deg: the hand yaw reached before the LAST step (clockwise = negative), the one FORGE tests is the server's `inserted`
         info.update({"turn_steps": turn_steps, "turned_deg": round(turned_deg, 1)})
     if args.noise_fraction > 0:
@@ -529,8 +575,19 @@ def main(argv=None):
     p.add_argument("--insert-max-z-mm", type=float, default=c.insert_z * 1e3,
                    help="Largest z move per step in `insert`, inside the hole (mm). Raise it (e.g. 3) to shorten "
                         "the slow part, if the peg does not jam.")
-    p.add_argument("--turn-xy-mm", type=float, default=TURN_XY_MM,
-                   help="NutThread only: the nut must be centred on the bolt to this (mm) and below FORGE's z threshold before the hand starts to turn.")
+    p.add_argument("--turn-xy-mm", type=float, default=TURN_XY_MM, help="NutThread only: the nut must be centred on the bolt to this (mm) ...")
+    p.add_argument("--turn-z-mm", type=float, default=TURN_Z_MM,
+                   help="NutThread only: ... and pressed down below this offset z (mm) before the hand starts to turn (FORGE's success threshold is 0.75 mm; the nut stalled at 0.9 to 1.0 mm in the first pilot).")
+    p.add_argument("--rim-extra-mm", type=float, default=None,
+                   help=f"Height (mm) of the top of the fixed object above the fixed asset's height. Default: {GEAR_RIM_EXTRA_MM:g} for gear_mesh (the shaft's tip), 0 otherwise.")
+    p.add_argument("--insert-gate-mm", type=float, default=None,
+                   help=f"GearMesh only: no downward push in `insert` while the gear is further from the axis than this (mm). Default {GEAR_INSERT_GATE_MM:g}.")
+    p.add_argument("--stall-mm", type=float, default=SEARCH_STALL_MM, help="GearMesh only: `insert` is stalled when z went down by less than this (mm) ...")
+    p.add_argument("--stall-steps", type=int, default=SEARCH_STALL_STEPS, help="GearMesh only: ... over this many steps, the gear being centred. The hand then turns back and forth.")
+    p.add_argument("--search-deg-per-step", type=float, default=SEARCH_DEG_PER_STEP, help="GearMesh only: speed of the back-and-forth turn (degrees per step).")
+    p.add_argument("--search-start-deg", type=float, default=SEARCH_START_DEG, help="GearMesh only: first amplitude of the back-and-forth turn (degrees).")
+    p.add_argument("--search-grow-deg", type=float, default=SEARCH_GROW_DEG, help="GearMesh only: the amplitude grows by this at each reversal (degrees).")
+    p.add_argument("--search-max-deg", type=float, default=SEARCH_MAX_DEG, help="GearMesh only: largest amplitude (degrees).")
     p.add_argument("--turn-deg-per-step", type=float, default=TURN_DEG_PER_STEP, help="NutThread only: clockwise turn of the hand per control step (degrees).")
     p.add_argument("--turn-yaw-lead-deg", type=float, default=TURN_YAW_LEAD_DEG,
                    help="NutThread only: the commanded yaw never leads the yaw the hand reached by more than this (degrees; the wrist has a limit).")
@@ -619,6 +676,8 @@ def main(argv=None):
             arrays, info, video = run_episode(env, seed, geom, args, rng, noisy=noisy)
             tag = "OK  " if info["success"] else "FAIL"
             extra = f"  [noisy: {info['noise_steps']} noise steps]" if noisy else ""
+            if "search_steps" in info and info["search_steps"]:
+                extra += f"  searched {info['search_steps']} steps, yaw {info['search_range_deg'][0]:+.0f} to {info['search_range_deg'][1]:+.0f} deg"
             if "turned_deg" in info:
                 extra += f"  hand turned {info['turned_deg']:+.0f} deg in {info['turn_steps']} steps"
             print(f"[{tag}] seed {seed:4d}  {info['steps']:3d} steps  final offset (mm) {info['final_offset_mm']}"
