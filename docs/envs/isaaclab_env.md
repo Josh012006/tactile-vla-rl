@@ -402,6 +402,22 @@ grasp: nothing lost, same slip), so the existing demonstrations, SFT runs and RL
 by the old residual (median hundredths of a millimetre). For GearMesh the grasp is better with the rebuild (lost 1 → 0 of 24, slip maximum 9.7 → 1.8 mm,
 tactile peak 143 → 116 N). The effect of the old residual on a success rate over hundreds of episodes was not measured and no longer needs to be.
 
+**N7. The wrist camera can show a wrong view for a whole episode (seen 2026-12-02; cause NOT established).** What was seen: no fingers, a dark slab with a white cross turning with the hand,
+instead of the view of the hand (exterior camera, physics and the policy's state observations are fine; the scripted collector does not read images). Where: the 300 frames of the
+gear_mesh pilot 2, seed 101 (`021cb46b`; the same seed was fine in pilot 1, so it is not a property of the seed) and the teleop client on nut_thread (seed 1000, step 6) and gear_mesh.
+Not seen in the 14 other pilot videos (nut and gear), nor in 8 PegInsert videos of 2026-11-06, which were recorded before `reset_rebuild` existed (2026-12-01): small samples, so this is a
+coincidence in time, not a proof. A wrong image lasts for the whole episode, so it is set at the reset, not by something that happens during the episode.
+Suspects, none verified: (a) `rebuild_world` calls `sim.reset()` (timeline stop then play) twice per reset, which makes Isaac Lab initialise the TiledCameras again (`Sensor._initialize_callback`:
+new render product, new annotators, new view) and makes `omni.physxfabric` attach to the new PhysX scene; the wrist camera is the only camera that is a child of a moving link, so the only one that
+depends on the transform of that link in Fabric. Related reports, none identical: Isaac Lab issue 8428 / PR 8433 (stale camera frame after a stop-to-play: Fabric ignores poses written through the GPU
+tensor API until the next `simulate()`), issue 3177 (`XFormPrim.get_world_poses` stale for some prims under a robot link), the Known Issues page of Isaac Lab ("Stale values after resetting the environment").
+Against (a): `tests/test_isaac_reset_drift.py` saw no growth of time or memory over 200 rebuilds (a render product left behind at every rebuild should have shown up).
+(b) something else in the start-up of a server (the first renders), independent of the rebuild.
+Tools: `src/envs/wrist_check.py` scores a wrist image against the reference view of the hand (good 0.9 to 13.4, wrong 49 to 63, limit 30; Robotiq camera only);
+`python -m scripts.demos.check_wrist_images --demos-dir <dir>` scans demonstrations (.npz `wrist_image`) for it; the server setting `wrist_check: N` (YAML default 3, 0 = off) checks every reset and
+redoes it up to N times, then stops the server instead of recording the images (log lines `[env_server] WRIST CHECK`; debug op `wrist_check`); `tests/test_isaac_wrist_camera.py` measures the raw rate with
+`--isaac-set wrist_check=0`, with and without `--isaac-set reset_rebuild=0`, and whether redoing the reset removes it. Until that test has been run, redoing the reset is a safeguard, not a fix.
+
 ### 7.3 Cause and fix
 
 - The reset is identical up to the closing of the gripper on the held object; there, float-level differences (1e-9 to 1e-6: the first difference appears at
@@ -464,6 +480,7 @@ Reports: `reports/finger_sweep_val_peg.json`, `reports/finger_sweep_val_gear.jso
 | `COST_NUM_ENVS=1,4,16,64 SLURM_SUBMIT_DIR=$PWD bash jobs/job_isaac_tests.sh tests/test_isaac_cost.py` | time and VRAM as a function of N (other variables: `COST_STEPS`, `COST_RESETS`, `COST_MEASURED_EPISODE`, `COST_ROLLOUT_STEPS`, `COST_EPISODE_STEPS`) |
 | `SLURM_SUBMIT_DIR=$PWD SWEEP="default;finger_damping=50" SWEEP_TAG=x bash jobs/job_isaac_tests.sh tests/test_isaac_finger_sweep.py` | sweep of finger / PhysX settings against the residual (3 settings per job, ≈ 8 to 10 min each with the rebuild); report `reports/finger_sweep_<tag>.json`. `SWEEP="reset_rebuild=0"` reproduces the old residual, the default (the YAML) must give `differ` 0/24 |
 | `SLURM_SUBMIT_DIR=$PWD bash jobs/job_isaac_tests.sh tests/test_isaac_reset_drift.py --isaac-config configs/task/nut_thread_forge.yaml` | memory and reset time over `DRIFT_RESETS` rounds (default 100, N = `DRIFT_NUM_ENVS` 16); report `reports/reset_drift_<DRIFT_TAG>.json`; a measurement, no threshold |
+| `SLURM_SUBMIT_DIR=$PWD bash jobs/job_isaac_tests.sh tests/test_isaac_wrist_camera.py --isaac-config configs/task/gear_mesh_forge.yaml --isaac-set wrist_check=0` | wrong wrist view after a reset (N7): raw rate over `WRIST_RESETS` rounds (default 60, 1 env), does it last, pose error of the camera prim; report `reports/wrist_camera_<WRIST_TAG>.json`; a measurement |
 | the same fidelity command followed by `--isaac-config configs/task/<task>_forge.yaml` (the extra arguments go to pytest) | the fidelity tests for GearMesh and NutThread (≈ 31 and 35 min) |
 
 The Isaac tests accept `--isaac-config` and `--isaac-set KEY=VALUE` (applied to every server) to change the YAML or a setting, e.g. `--isaac-set reset_rebuild=0` for the old behaviour. The static tests check among other things that no file of
