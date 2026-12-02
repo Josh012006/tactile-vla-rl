@@ -74,6 +74,6 @@ def test_scanner_reports_whole_partial_and_clean_episodes(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("task", ["peg_insert", "gear_mesh", "nut_thread"])
-def test_yaml_turns_the_check_on(task):
+def test_yaml_leaves_the_check_off_by_default(task):
     cfg = yaml.safe_load((ROOT / "configs" / "task" / f"{task}_forge.yaml").read_text())
-    assert cfg["wrist_check"] == 3
+    assert cfg["wrist_check"] == 0
