@@ -29,6 +29,18 @@ evaluation videos (step, peg -> hole offset, closest approach, "inserted" flag, 
 The look is defined once in src/eval/video_panels.py:
 
     python -m scripts.demos.replay_demos --demos-dir demos/isaaclab/ForgePegInsert_Robotiq_teleop --save-videos --video-first 20
+
+Grasp trace (what the hand, the held object and the fixed object do, step by step): add --save-trace. The server's `grasp_trace` op is read after the reset and after every
+step (one more round trip each), the arrays are written to <demos-dir>/replay_traces/<demo>_trace.npz (--trace-dir to change it), a summary goes in the report, and the video
+banner gets a fourth line. In mm and degrees, frame 0 = after the reset, hand z and the yaws since the reset:
+
+    hand z          fingertip height (mm): does the hand stop when the object stops going down?
+    nut in hand     the held object's origin relative to the fingertip: dz (mm, it grows if it slides in the pads), xy slip (mm), and its yaw relative to the hand (degrees: ~0 if it
+                    turns with the hand, it follows the hand by less if it turns in the pads, e.g. because a thread makes it)
+    pad above head  height of the lowest finger link above the top of the fixed object's base (the bolt head for NutThread; its origin when it has no base): ~0 = the fingers touch it
+    nut above head  the held object's origin above that top (mm)
+    forge yaw       the hand yaw FORGE tests for NutThread (degrees)
+    tactile         force (N) of the fingertip row (row 0) of both fingers, and the lowest row in contact
 """
 import argparse
 import json
@@ -52,7 +64,7 @@ def _frame(obs):
     return compose_frame(ext, wrist, **panel_kwargs(obs))
 
 
-def _banner(info, verdict, width):
+def _banner(info, verdict, width, extra_line=None):
     """Three text lines under a video frame (same content as the evaluation videos)."""
     mm = info["offset_mm"]
     xy = float(np.hypot(mm[0], mm[1]))
@@ -62,22 +74,101 @@ def _banner(info, verdict, width):
              f"{'INSERTED' if info['flag'] else '-':8s} | replay: {verdict}")
     line3 = (f"force {'-' if force is None else f'{force:5.2f} N'}  |  "
              f"cmd gap {'-' if gap is None else f'{gap:5.1f} mrad'}")
-    return text_banner([(line1, (255, 255, 255)),
-                        (line2, (90, 220, 120) if (info["flag"] or verdict == "SUCCESS") else (200, 200, 200)),
-                        (line3, (120, 180, 255))], width, BANNER_H)
+    lines = [(line1, (255, 255, 255)),
+             (line2, (90, 220, 120) if (info["flag"] or verdict == "SUCCESS") else (200, 200, 200)),
+             (line3, (120, 180, 255))]
+    if extra_line is not None:                                              # --save-trace: a fourth line, a taller banner
+        lines.append((extra_line, (255, 200, 120)))
+    return text_banner(lines, width, BANNER_H + (12 if extra_line is not None else 0))
 
 
-def _write_video(path, frames, infos, verdict, fps):
+def _write_video(path, frames, infos, verdict, fps, series=None):
     import imageio.v3 as iio
     out = []
     for frame, info in zip(frames, infos):
-        banner = _banner(info, verdict, frame.shape[1])
+        banner = _banner(info, verdict, frame.shape[1], None if series is None else _trace_line(series, info["step"]))
         out.append(frame if banner is None else np.concatenate([frame, banner], axis=0))
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     iio.imwrite(path, out, fps=fps, codec="libx264")
 
 
-def replay_one(env, path, drift_warn_mm, video_path=None, fps=10):
+def _euler_yaw(q):
+    """Yaw (rad, in [0, 2 pi)) of quaternions (..., 4) (w, x, y, z): torch_utils.get_euler_xyz's, the angle FORGE tests for NutThread."""
+    q = np.asarray(q, dtype=np.float64)
+    w, x, y, z = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
+    return np.arctan2(2.0 * (w * z + x * y), w * w + x * x - y * y - z * z) % (2.0 * np.pi)
+
+
+def _turned_deg(yaw):
+    """Degrees turned since the first sample, unwrapped (counter-clockwise positive)."""
+    unwrapped = np.unwrap(np.asarray(yaw, dtype=np.float64))
+    return np.rad2deg(unwrapped - unwrapped[0])
+
+
+def grasp_series(trace, tactile=None):
+    """The series described in the docstring, from a stacked trace {name: array with one row per frame} (the `grasp_trace` op's arrays, `body_names`, `geometry`).
+
+    Returns {name: (frames,) array} and, in `lowest_body`, the name of the finger link that is lowest at its lowest."""
+    geometry = trace["geometry"]
+    fz, hz = np.asarray(trace["fingertip_pos"], dtype=np.float64), np.asarray(trace["held_pos"], dtype=np.float64)
+    fixed = np.asarray(trace["fixed_pos"], dtype=np.float64)
+    names = [str(n) for n in trace["body_names"]]
+    fingers = [i for i, n in enumerate(names) if "finger" in n.lower() or "pad" in n.lower()] or list(range(len(names)))
+    head_top = fixed[:, 2] + float(geometry.get("fixed_base_height", 0.0))                  # the top of the base: where the fingers would touch
+    body_z = np.asarray(trace["body_pos"], dtype=np.float64)[:, fingers, 2]                  # (frames, fingers)
+    hand_yaw, held_yaw = _euler_yaw(trace["fingertip_quat"]), _euler_yaw(trace["held_quat"])
+    rel = _turned_deg(np.unwrap(held_yaw) - np.unwrap(hand_yaw))                              # the held object's yaw relative to the hand, since the reset
+    rel_pos = hz - fz
+    out = {
+        "hand_z_mm": 1000.0 * (fz[:, 2] - fz[0, 2]),
+        "hand_turned_deg": _turned_deg(hand_yaw),
+        "forge_yaw_deg": np.rad2deg(np.where(hand_yaw > np.deg2rad(235.0), hand_yaw - 2.0 * np.pi, hand_yaw)),
+        "nut_in_hand_dz_mm": 1000.0 * (rel_pos[:, 2] - rel_pos[0, 2]),
+        "nut_in_hand_xy_slip_mm": 1000.0 * np.linalg.norm(rel_pos[:, :2] - rel_pos[0, :2], axis=1),
+        "nut_in_hand_yaw_deg": rel,
+        "pad_above_head_mm": 1000.0 * (body_z.min(axis=1) - head_top),
+        "nut_above_head_mm": 1000.0 * (hz[:, 2] - head_top),
+    }
+    out["lowest_body"] = names[fingers[int(np.argmin(body_z.min(axis=0)))]]
+    if tactile is not None:
+        grid = np.asarray(tactile, dtype=np.float64).reshape(len(fz), 2, 7, 4)
+        row_force = grid.sum(axis=3)                                                          # (frames, finger, row)
+        out["tactile_tip_row_n"] = row_force[:, :, 0].sum(axis=1)
+        touching = row_force > 0.1
+        out["tactile_lowest_row"] = np.where(touching.any(axis=(1, 2)), np.where(touching, np.arange(7), 99).min(axis=(1, 2)), -1)    # 0 = the fingertip row; -1 = no contact
+    return out
+
+
+def trace_summary(series, offset_mm=None):
+    """A few numbers per demo for the report: where it started, where it ended, the extreme of each series."""
+    s = lambda k: np.asarray(series[k], dtype=np.float64)
+    summary = {"hand_z_mm_end": round(float(s("hand_z_mm")[-1]), 2), "hand_z_mm_min": round(float(s("hand_z_mm").min()), 2),
+               "forge_yaw_deg_start": round(float(s("forge_yaw_deg")[0]), 1), "forge_yaw_deg_end": round(float(s("forge_yaw_deg")[-1]), 1),
+               "nut_in_hand_dz_mm_max_abs": round(float(np.abs(s("nut_in_hand_dz_mm")).max()), 2),
+               "nut_in_hand_xy_slip_mm_max": round(float(s("nut_in_hand_xy_slip_mm").max()), 2),
+               "nut_in_hand_yaw_deg_end": round(float(s("nut_in_hand_yaw_deg")[-1]), 1),
+               "hand_turned_deg_end": round(float(s("hand_turned_deg")[-1]), 1),
+               "pad_above_head_mm_min": round(float(s("pad_above_head_mm").min()), 2), "pad_above_head_mm_end": round(float(s("pad_above_head_mm")[-1]), 2),
+               "nut_above_head_mm_end": round(float(s("nut_above_head_mm")[-1]), 2), "lowest_body": series["lowest_body"]}
+    if offset_mm is not None:                          # where the hand stopped when the object's z stopped: z of the offset (mm) at the end and its range over the last 30 frames
+        z = np.asarray(offset_mm, dtype=np.float64)[:, 2]
+        summary["offset_z_mm_end"] = round(float(z[-1]), 2)
+        summary["offset_z_mm_last30_range"] = round(float(z[-30:].max() - z[-30:].min()), 2)
+        summary["hand_z_mm_last30_range"] = round(float(s("hand_z_mm")[-30:].max() - s("hand_z_mm")[-30:].min()), 2)
+    if "tactile_tip_row_n" in series:
+        summary["tactile_tip_row_n_max"] = round(float(s("tactile_tip_row_n").max()), 2)
+        summary["tactile_tip_row_n_end"] = round(float(s("tactile_tip_row_n")[-1]), 2)
+    return summary
+
+
+def _trace_line(series, step):
+    """The fourth banner line at frame `step` (the trace has one sample per frame)."""
+    k = min(step, len(series["hand_z_mm"]) - 1)
+    return (f"hand z {series['hand_z_mm'][k]:+6.1f}  nut in hand dz {series['nut_in_hand_dz_mm'][k]:+5.2f} yaw {series['nut_in_hand_yaw_deg'][k]:+6.1f}  "
+            f"pad/head {series['pad_above_head_mm'][k]:+5.1f}  forge yaw {series['forge_yaw_deg'][k]:+6.1f}")
+
+
+def replay_one(env, path, drift_warn_mm, video_path=None, fps=10, trace_path=None):
     z = np.load(path)
     seed = int(z["seed"])
     actions = np.asarray(z["actions"], dtype=np.float32)
@@ -111,7 +202,17 @@ def replay_one(env, path, drift_warn_mm, video_path=None, fps=10):
                       "flag": bool(flag), "gap_mrad": gap,
                       "force_n": None if force is None else float(np.linalg.norm(np.asarray(force, dtype=np.float64).reshape(-1)[:3]))})
 
+    samples, tactile, offsets = [], [], []                                   # --save-trace: the server's grasp_trace after the reset and after every step
+
+    def sample(o):
+        if trace_path is not None:
+            samples.append(env.debug("grasp_trace"))
+            offsets.append(1000.0 * np.asarray(o["extra/peg_socket_offset"], dtype=np.float64))
+            tac = o.get("extra/tactile")
+            tactile.append(np.zeros((2, 7, 4)) if tac is None else np.asarray(tac, dtype=np.float64))
+
     record(obs, 0, False, None)
+    sample(obs)
     for t in range(steps):
         q_before = np.asarray(obs["observation/joint_position"], dtype=np.float64)[:7]
         gap = 1000.0 * float(np.max(np.abs(actions[t][:7].astype(np.float64) - q_before)))
@@ -123,6 +224,7 @@ def replay_one(env, path, drift_warn_mm, video_path=None, fps=10):
             ended_early = True
             break
         record(obs, t + 1, inserted, gap)
+        sample(obs)
         offset = np.asarray(obs["extra/peg_socket_offset"], dtype=np.float64)
         final_offset = offset
         if t + 1 < steps:
@@ -137,9 +239,18 @@ def replay_one(env, path, drift_warn_mm, video_path=None, fps=10):
     drift_max = max(drift) if drift else 0.0
     beyond = next((i + 1 for i, d in enumerate(drift) if d > drift_warn_mm), None)
     verdict = ("WARN" if drift_max > drift_warn_mm else "OK") if success else "FAIL"
+    series = trace = None
+    if trace_path is not None and samples:
+        trace = {k: np.stack([np.asarray(s[k]) for s in samples]) for k in ("fingertip_pos", "fingertip_quat", "held_pos", "held_quat", "fixed_pos", "fixed_quat", "body_pos")}
+        trace["body_names"], trace["geometry"] = samples[0]["body_names"], samples[0]["geometry"]
+        series = grasp_series(trace, np.stack(tactile))
+        Path(trace_path).parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(trace_path, **{k: v for k, v in trace.items() if k not in ("body_names", "geometry")}, body_names=np.array(trace["body_names"]),
+                            geometry=np.array(json.dumps(trace["geometry"])), tactile=np.stack(tactile), actions=actions, offset_mm_recorded=1000.0 * recorded,
+                            **{f"series_{k}": v for k, v in series.items() if k != "lowest_body"})
     if video_path is not None and frames:
-        _write_video(video_path, frames, infos, "SUCCESS" if success else "fail", fps)
-    return {
+        _write_video(video_path, frames, infos, "SUCCESS" if success else "fail", fps, series)
+    result = {
         "file": Path(path).name, "seed": seed, "steps": steps, "verdict": verdict, "success": bool(success),
         "longest_success_run": int(best_run), "first_success_step": first_success, "ended_early": ended_early,
         "reset_joint_dev_rad": reset_dev, "drift_max_mm": round(drift_max, 3),
@@ -147,6 +258,10 @@ def replay_one(env, path, drift_warn_mm, video_path=None, fps=10):
         "first_step_beyond_threshold": beyond,
         "final_offset_mm": None if final_offset is None else [round(float(v) * 1000.0, 2) for v in final_offset],
     }
+    if series is not None:
+        result["trace"] = trace_summary(series, np.stack(offsets))
+        result["trace_file"] = str(trace_path)
+    return result
 
 
 def main(argv=None):
@@ -162,6 +277,10 @@ def main(argv=None):
     p.add_argument("--video-dir", default=None, help="Where the videos go (default <demos-dir>/replay_videos).")
     p.add_argument("--fps", type=int, default=10, help="Video frame rate (the demos run at 15 Hz: 10 is a bit slower).")
     p.add_argument("--report", default=None, help="Where to write the JSON report (default <demos-dir>/replay_report.json).")
+    p.add_argument("--save-trace", action="store_true",
+                   help="Record the hand / held object / fixed object poses at every step (the server's grasp_trace op, one more round trip per step): "
+                        "<trace-dir>/<demo>_trace.npz, a summary in the report and a fourth line in the videos (see the docstring).")
+    p.add_argument("--trace-dir", default=None, help="Where the traces go (default <demos-dir>/replay_traces).")
     args = p.parse_args(argv)
 
     files = sorted(Path(args.demos_dir).glob("ep_*.npz"))
@@ -181,13 +300,16 @@ def main(argv=None):
         want_video = args.save_videos and (args.video_first <= 0 or i < args.video_first)
         video_path = str(Path(args.video_dir or Path(args.demos_dir) / "replay_videos") / (Path(path).stem + ".mp4")) \
             if want_video else None
-        r = replay_one(env, path, args.drift_warn_mm, video_path, args.fps)
+        trace_path = str(Path(args.trace_dir or Path(args.demos_dir) / "replay_traces") / (Path(path).stem + "_trace.npz")) if args.save_trace else None
+        r = replay_one(env, path, args.drift_warn_mm, video_path, args.fps, trace_path)
         results.append(r)
         extra = f"   drift > {args.drift_warn_mm:g} mm from step {r['first_step_beyond_threshold']}" \
             if r["first_step_beyond_threshold"] else ""
         print(f"{r['file']:28s} {r['seed']:5d} {r['steps']:5d}  {r['verdict']:7s} {r['longest_success_run']:3d}  "
               f"{r['drift_max_mm']:9.2f} / {r['drift_mean_mm']:<8.2f}  {r['reset_joint_dev_rad']:9.1e}  "
               f"{r['final_offset_mm']}{extra}", flush=True)
+        if "trace" in r:
+            print("    trace: " + "  ".join(f"{k}={v}" for k, v in r["trace"].items()), flush=True)
 
     counts = {v: sum(r["verdict"] == v for r in results) for v in ("OK", "WARN", "FAIL")}
     print(f"\n{len(results)} demos replayed in {time.time() - t0:.0f} s:  OK {counts['OK']}   WARN {counts['WARN']}   "

@@ -66,6 +66,14 @@ class FakeDemoEnv:
             return np.float32(0.0065)
         if kind == "fingertip_pose":
             return {"pos": np.zeros(3, np.float32), "quat": np.array([0.0, 1.0, 0.0, 0.0], np.float32)}
+        if kind == "grasp_trace":            # the hand follows the peg down and turns with the step count; the peg turns with it, 1 / 3 as far
+            hand = np.array([0.5, 0.0, 0.2 - self.offset[2]])
+            turn = 0.01 * self.t
+            q = lambda a: np.array([np.cos(a / 2), 0.0, 0.0, np.sin(a / 2)])
+            body = np.array([[0.5, 0.0, hand[2] + 0.02], [0.5, 0.01, hand[2] - 0.005], [0.5, -0.01, hand[2] - 0.005]])
+            return {"fingertip_pos": hand, "fingertip_quat": q(1.83 + turn), "held_pos": hand + [0.0, 0.0, -0.01], "held_quat": q(1.83 + turn / 3),
+                    "fixed_pos": np.array([0.5, 0.0, 0.05]), "fixed_quat": q(0.0), "body_pos": body, "body_names": ["panda_hand", "panda_leftfinger", "panda_rightfinger"],
+                    "geometry": {"task": "nut_thread", "held_height": 0.01, "fixed_base_height": 0.01, "fixed_height": 0.025, "thread_pitch": 0.002}}
         if kind == "task_geometry":
             return {"hole_depth": 0.025, "success_xy": 0.0025, "success_z": 0.0125}
         if kind == "ik_joint_target":
@@ -105,6 +113,57 @@ def test_scripted_demos_are_recorded_and_replay_exactly(fake_env, tmp_path, caps
     report = json.loads((out / "replay_report.json").read_text())
     assert report["counts"] == {"OK": 3, "WARN": 0, "FAIL": 0}                          # the same seed and actions give the same episode
     assert max(d["drift_max_mm"] for d in report["demos"]) == 0.0
+
+
+def test_the_grasp_series_tell_whether_the_object_turns_in_the_hand_and_how_far_the_fingers_are_from_the_head():
+    n = 6
+    angle = np.linspace(0.0, np.deg2rad(90.0), n)
+
+    def quat(a):
+        return np.stack([np.cos(a / 2), np.zeros(n), np.zeros(n), np.sin(a / 2)], axis=1)
+
+    hand = np.stack([np.full(n, 0.5), np.zeros(n), np.linspace(0.12, 0.10, n)], axis=1)
+    trace = {"fingertip_pos": hand, "fingertip_quat": quat(1.83 + angle), "held_pos": hand + [0.0, 0.0, -0.01], "held_quat": quat(1.83 + angle),
+             "fixed_pos": np.tile([0.5, 0.0, 0.05], (n, 1)), "fixed_quat": quat(0.0 * angle),
+             "body_pos": np.stack([hand + [0.0, 0.0, 0.03], hand + [0.0, 0.01, -0.012], hand + [0.0, -0.01, -0.01]], axis=1),
+             "body_names": ["panda_hand", "robotiq_left_finger", "robotiq_right_finger"], "geometry": {"fixed_base_height": 0.01}}
+    s = replay_demos.grasp_series(trace)
+    assert s["hand_turned_deg"][-1] == pytest.approx(90.0, abs=1e-6) and s["hand_z_mm"][-1] == pytest.approx(-20.0)
+    assert np.allclose(s["nut_in_hand_yaw_deg"], 0.0, atol=1e-6) and np.allclose(s["nut_in_hand_dz_mm"], 0.0)     # it turns with the hand
+    assert s["pad_above_head_mm"][-1] == pytest.approx(1000 * (0.10 - 0.012 - 0.06), abs=1e-6) and s["lowest_body"] == "robotiq_left_finger"
+    assert s["nut_above_head_mm"][0] == pytest.approx(1000 * (0.12 - 0.01 - 0.06), abs=1e-6)
+    assert s["forge_yaw_deg"][0] == pytest.approx(np.rad2deg(1.83), abs=1e-6)
+    trace["held_quat"] = quat(1.83 + angle / 3.0)                                                                # it turns a third as far: it slips in the pads, and that is seen
+    trace["held_pos"] = hand + np.stack([np.linspace(0, 0.002, n), np.zeros(n), np.linspace(-0.01, -0.012, n)], axis=1)
+    s = replay_demos.grasp_series(trace)
+    assert s["nut_in_hand_yaw_deg"][-1] == pytest.approx(-60.0, abs=1e-6)
+    assert s["nut_in_hand_dz_mm"][-1] == pytest.approx(-2.0, abs=1e-6) and s["nut_in_hand_xy_slip_mm"][-1] == pytest.approx(2.0, abs=1e-6)
+    tactile = np.zeros((n, 2, 7, 4))
+    tactile[3:, 0, 2, 1] = 1.5
+    tactile[4:, 1, 0, 0] = 2.0
+    s = replay_demos.grasp_series(trace, tactile)
+    assert s["tactile_lowest_row"].tolist() == [-1, -1, -1, 2, 0, 0] and s["tactile_tip_row_n"][-1] == pytest.approx(2.0)
+    summary = replay_demos.trace_summary(s, np.tile([0.0, 0.0, 5.0], (n, 1)))
+    assert summary["forge_yaw_deg_start"] == pytest.approx(np.rad2deg(1.83), abs=0.1) and summary["offset_z_mm_end"] == 5.0 and summary["lowest_body"] == "robotiq_left_finger"
+
+
+def test_replay_with_a_trace_writes_the_arrays_and_a_summary_and_the_banner_gets_a_fourth_line(fake_env, tmp_path):
+    out = tmp_path / "clean"
+    collect.main(["--out", str(out), "--num-episodes", "1", "--seed", "10"])
+    replay_demos.main(["--demos-dir", str(out), "--save-trace"])
+    report = json.loads((out / "replay_report.json").read_text())
+    demo = report["demos"][0]
+    assert demo["trace_file"].endswith("_trace.npz") and demo["trace"]["lowest_body"] == "panda_leftfinger"
+    z = np.load(demo["trace_file"])
+    T = demo["steps"]
+    assert z["fingertip_pos"].shape == (T + 1, 3) and z["body_pos"].shape[0] == T + 1 and z["tactile"].shape == (T + 1, 2, 7, 4)     # frame 0 = after the reset, then one per step
+    assert z["series_hand_z_mm"].shape == (T + 1,) and "series_nut_in_hand_yaw_deg" in z.files and z["actions"].shape == (T, 8)
+    assert demo["trace"]["nut_in_hand_yaw_deg_end"] < 0.0 and demo["trace"]["hand_turned_deg_end"] > 0.0                                 # the fake peg turns a third as far as the hand
+    info = {"step": 3, "offset_mm": [0.0, 0.0, 1.0], "closest_xy_mm": 0.1, "closest_step": 2, "flag": False, "gap_mrad": 5.0, "force_n": 0.3}
+    plain, extra = replay_demos._banner(info, "SUCCESS", 448), replay_demos._banner(info, "SUCCESS", 448, "hand z +1.0")
+    assert plain.shape[0] == vp.BANNER_H and extra.shape[0] == vp.BANNER_H + 12                                                            # a taller banner only with the trace
+    replay_demos.main(["--demos-dir", str(out)])                                                                                          # without the flag: the old report, no trace
+    assert "trace" not in json.loads((out / "replay_report.json").read_text())["demos"][0]
 
 
 def test_noisy_demos_keep_clean_labels_and_interleave(fake_env, tmp_path):

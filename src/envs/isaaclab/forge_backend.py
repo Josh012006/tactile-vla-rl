@@ -243,6 +243,19 @@ class ForgeSim:
         if kind == "reset_trace":                 # ... and this returns that record (see _traced)
             trace, self._trace = self._trace, None
             return trace if trace is not None else {"error": "no trace: call trace_next_reset, then reset"}
+        if kind == "grasp_trace":                 # where the hand, the held object and the fixed one are (env frame, quaternions w x y z): scripts/demos/replay_demos.py --save-trace
+            org = env.scene.env_origins
+            robot, held, fixed = env._robot.data, env._held_asset.data, env._fixed_asset.data
+            fixed_cfg, held_cfg = env.cfg_task.fixed_asset_cfg, env.cfg_task.held_asset_cfg
+            out = np_({"fingertip_pos": env.fingertip_midpoint_pos, "fingertip_quat": env.fingertip_midpoint_quat,
+                       "held_pos": held.root_pos_w - org, "held_quat": held.root_quat_w,
+                       "fixed_pos": fixed.root_pos_w - org, "fixed_quat": fixed.root_quat_w,
+                       "body_pos": robot.body_pos_w - org.unsqueeze(1)})                  # (N, B, 3): every link of the robot, named by body_names
+            out["body_names"] = list(env._robot.body_names)
+            out["geometry"] = {"task": env.cfg_task.name, "held_height": float(held_cfg.height),
+                               "fixed_base_height": float(getattr(fixed_cfg, "base_height", 0.0)), "fixed_height": float(fixed_cfg.height),
+                               "thread_pitch": float(getattr(fixed_cfg, "thread_pitch", 0.0))}
+            return out
         if kind == "peg_pose":                    # held peg, env frame: position (m) and direction of its axis (unit vector)
             from isaaclab.utils.math import quat_apply
             axis = torch.zeros(env.num_envs, 3, device=env.device)
