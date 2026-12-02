@@ -209,7 +209,7 @@ def test_teleop_step_is_one_ik_step_then_one_physics_step():
     backend.reset({"seed": 0})
     out = backend.debug({"kind": "teleop_step", "delta_pos": np.zeros((1, 3), np.float32), "target_quat": np.zeros((1, 4), np.float32),
                          "cmd_gain": 1.0, "max_joint_step": 0.05})
-    assert seen["kind"] == "ik_joint_target"
+    assert seen["kind"] == "ik_joint_target" and seen["ik_iterations"] == 1                                              # one damped solve unless the client asks for more
     assert out["action"].shape == (1, 8) and out["action"].dtype == np.float32
     assert out["action"][0, 0] == pytest.approx(0.05) and out["action"][0, 7] == 1.0     # q_now + the move capped at max_joint_step, gripper closed
     assert out["clipped"].tolist() == [True]
@@ -218,6 +218,8 @@ def test_teleop_step_is_one_ik_step_then_one_physics_step():
     for _ in range(12):
         out = backend.debug({"kind": "teleop_step", "delta_pos": np.zeros((1, 3), np.float32), "target_quat": np.zeros((1, 4), np.float32)})
     assert out["all_done"] and out["truncated"].tolist() == [False] and sim.reset_calls == [0]
+    backend.debug({"kind": "teleop_step", "delta_pos": np.zeros((1, 3), np.float32), "target_quat": np.zeros((1, 4), np.float32), "ik_iterations": 3})
+    assert seen["ik_iterations"] == 3                                                                                     # what the client asks reaches the simulator's op
 
 
 def test_the_teleop_step_returns_the_fingertip_pose_read_on_the_server_only_when_asked():
@@ -405,7 +407,7 @@ class FakeRemote:
         return {"quat": np.array([0.0, 1.0, 0.0, 0.0], np.float32)} if kind == "fingertip_pose" else \
             {"name": "fake", "wrist_rot_ros_in_fingertip": [0.6916, -0.1471, -0.1471, 0.6916]}
 
-    def teleop_step(self, delta, quat, gain, max_step):
+    def teleop_step(self, delta, quat, gain, max_step, ik_iterations=1):
         self.n += 1
         inserted = self.n > self.insert_after
         terminated = inserted and self.n - self.insert_after >= tc.HOLD_AFTER_SUCCESS

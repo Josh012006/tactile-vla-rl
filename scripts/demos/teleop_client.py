@@ -232,12 +232,13 @@ class RemoteEnv:
             raise RuntimeError(result["error"] + hint)
         return result
 
-    def teleop_step(self, delta_pos, target_quat, cmd_gain, max_joint_step):
+    def teleop_step(self, delta_pos, target_quat, cmd_gain, max_joint_step, ik_iterations=1):
         """One control step in ONE round trip: IK + step + observation + flags (ManagerBackend._teleop_step). Returns
-        obs (the observation after the step, {key: array}), action (8,), clipped, the step's flags, and pose = (fingertip position (3,), quaternion (4,)) after the step."""
+        obs (the observation after the step, {key: array}), action (8,), clipped, the step's flags, and pose = (fingertip position (3,), quaternion (4,)) after the step.
+        ik_iterations: damped solves of the IK (1 = FORGE's single one; more = the hand no longer drifts when it turns, see src/envs/backend.py refined_dq)."""
         r = self._call("teleop_step", "debug", kind="teleop_step", delta_pos=np.asarray(delta_pos, dtype=np.float32).reshape(1, 3),
                        target_quat=np.asarray(target_quat, dtype=np.float32).reshape(1, 4), cmd_gain=float(cmd_gain),
-                       max_joint_step=float(max_joint_step), with_pose=True)["result"]
+                       max_joint_step=float(max_joint_step), ik_iterations=int(ik_iterations), with_pose=True)["result"]
         if isinstance(r, dict) and "error" in r and len(r) == 1:
             raise RuntimeError(r["error"])
         out = {"obs": {k: np.array(v[0]) for k, v in r["obs"].items()}, "action": np.asarray(r["action"])[0],
@@ -494,7 +495,7 @@ class Session:
             sent[:2] += error
         if self.pos is not None:
             self.ref_xy = self.pos[:2] + sent[:2]
-        r = self.env.teleop_step(sent, target_quat, self.args.cmd_gain, self.args.max_joint_step)
+        r = self.env.teleop_step(sent, target_quat, self.args.cmd_gain, self.args.max_joint_step, getattr(self.args, "ik_iterations", 1))
         if r.get("pose") is not None:
             self.pos, self.quat = r["pose"]
         else:
@@ -748,6 +749,9 @@ def main():
     p.add_argument("--pos-lead-mm", type=float, default=3.0,
                    help="Once the hand is turned, its horizontal position is held: the error left by the last step (hand drift) is corrected, up to this many mm per step "
                         "(on top of your own move). 0 = off, as before (the hand drifted 25-35 mm over 180 degrees). Needs a server that sends the fingertip pose.")
+    p.add_argument("--ik-iterations", type=int, default=1,
+                   help="Damped solves of the IK per step (1 = FORGE's single one). A turn of the hand with one solve pushes the fingertip down by 0.2-0.3 mm per step (seen on NutThread: the "
+                        "nut went down while turning with no W / S pressed); 3 solves bring it back to the position it was asked for (scripts/demos/tmp_thread_check.py measures it).")
     p.add_argument("--key-xy-mm", type=float, default=2.0,
                    help="Peg move (mm) per step while an arrow key is down (Shift x0.25, Ctrl x2.5).")
     p.add_argument("--max-xy-mm", type=float, default=10.0, help="Largest horizontal move per step (mm).")

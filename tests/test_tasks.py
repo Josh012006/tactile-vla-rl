@@ -268,7 +268,7 @@ class FakeTeleopEnv:
     def debug(self, name, **_):
         return {"fingertip_pose": {"quat": [0.0, 1.0, 0.0, 0.0]}, "robot_info": {"name": "fake", "task": "nut_thread"}}[name]
 
-    def teleop_step(self, delta, quat, cmd_gain, max_joint_step):
+    def teleop_step(self, delta, quat, cmd_gain, max_joint_step, ik_iterations=1):
         self.sent.append((np.asarray(delta), np.asarray(quat)))
         return {"obs": self._obs(), "action": np.zeros(8), "clipped": False, "inserted": False, "terminated": False, "truncated": False}
 
@@ -306,7 +306,7 @@ class FakeHand(FakeTeleopEnv):
             return {"pos": self.pos.copy(), "quat": self.quat.copy()}
         return super().debug(name, **kw)
 
-    def teleop_step(self, delta, quat, cmd_gain, max_joint_step):
+    def teleop_step(self, delta, quat, cmd_gain, max_joint_step, ik_iterations=1):
         from scripts.demos.teleop_client import quat_mul, rotation_since, yaw_quat
         asked = np.deg2rad(rotation_since(self.quat0, quat)[0])
         reached = float(np.clip(asked, -10.0, self.limit))
@@ -480,6 +480,102 @@ def test_the_yaw_check_takes_the_clip_mode_and_the_held_position_and_reports_the
         assert f"clip {clip}" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         Y.main(["--out", str(tmp_path / "x"), "--clip", "other"])
+
+
+def test_the_yaw_check_writes_the_drift_axis_by_axis_and_takes_the_number_of_ik_solves(tmp_path, monkeypatch, capsys):
+    from scripts.demos import yaw_check as Y
+    seen = []
+
+    class Env(FakeYawEnv):
+        def debug(self, kind, **kw):
+            if kind == "ik_joint_target":
+                seen.append(kw.get("ik_iterations"))
+            return super().debug(kind, **kw)
+
+    monkeypatch.setattr(Y, "SingleEnv", Env)
+    pytest.importorskip("imageio")
+    assert Y.main(["--out", str(tmp_path), "--rate-deg", "3", "--total-deg", "9", "--settle-steps", "1", "--ik-iterations", "3"]) == 0
+    summary = json.loads((tmp_path / "yaw_check.json").read_text())
+    assert summary["ik_iterations"] == 3 and set(seen) == {3}
+    assert {"dx_mm", "dy_mm", "dz_mm"} <= set(summary["top"]) and {"dx_mm", "dy_mm", "dz_mm"} <= set(summary["steps"][0])
+    assert "fingertip drift at the top" in capsys.readouterr().out
+
+
+# -- the damped IK, solved again for what the first solve left (src/envs/backend.py refined_dq) ---------------------------------------------
+def test_more_ik_solves_leave_less_translation_when_the_hand_is_only_asked_to_turn():
+    from src.envs.backend import refined_dq
+    rng = np.random.default_rng(3)
+    jac = rng.normal(size=(6, 7)) * np.array([[0.5]] * 3 + [[1.0]] * 3)               # the translation rows and the rotation rows are coupled
+    solve = lambda e: jac.T @ np.linalg.solve(jac @ jac.T + 0.1 ** 2 * np.eye(6), e)    # FORGE's damped least squares, lambda 0.1
+    error = np.array([0.0, 0.0, 0.0, 0.0, 0.0, np.deg2rad(1.0)])                       # a pure turn about the vertical
+    stray = []
+    for n in (1, 2, 3, 6):
+        dq = refined_dq(error, jac, solve, n)
+        stray.append(float(np.linalg.norm((jac @ dq)[:3])))
+    assert stray[0] > 0.0 and all(b < a for a, b in zip(stray, stray[1:]))               # the translation the turn caused shrinks with every solve
+    assert stray[-1] < 0.3 * stray[0]
+    assert np.allclose(refined_dq(error, jac, solve, 1), solve(error)) and np.allclose(refined_dq(error, jac, solve, 0), solve(error))    # 1 (or less) = FORGE's single solve
+    batch = np.stack([error, 2 * error])                                                 # batched: (N, 6) with (N, 6, 7), and a Jacobian with more columns than joints
+    jac_batch = np.stack([np.hstack([jac, np.zeros((6, 2))])] * 2)
+    solve_batch = lambda e: np.einsum("nji,njk,nk->ni", jac_batch[..., :7], np.linalg.inv(jac_batch[..., :7] @ jac_batch[..., :7].transpose(0, 2, 1) + 0.01 * np.eye(6)), e)
+    assert refined_dq(batch, jac_batch, solve_batch, 3).shape == (2, 7)
+
+
+# -- scripts/demos/tmp_thread_check.py (TEMPORARY): the nut turned with nobody on the keys ---------------------------------------------------
+class FakeThreadEnv:
+    """A hand that follows its joint targets exactly (joints 0-2 = position, joint 6 = yaw), holding a nut 24 mm above the target plane and 3 / -2 mm off the bolt axis;
+    a turn pushes the fingertip down by 0.1 mm per step divided by the number of IK solves (the damping's coupling)."""
+    prompt = "p"
+
+    def __init__(self, *_a, **_k):
+        self.reset(0)
+
+    def reset(self, seed):
+        self.pos, self.yaw, self.q0 = np.array([0.5, 0.0, 0.2]), 0.0, np.array([0.0, 1.0, 0.0, 0.0])
+        return self.observation()
+
+    def observation(self):
+        off = np.array([0.003, -0.002, 0.024]) + (self.pos - [0.5, 0.0, 0.2])
+        return {"extra/peg_socket_offset": off.astype(np.float32), "extra/ft_force": np.zeros(3, np.float32)}
+
+    def status(self):
+        return SimpleNamespace(done=False, inserted=False)
+
+    def debug(self, kind, **kw):
+        from scripts.demos import yaw_check as Y
+        if kind == "robot_info":
+            return {"name": "fake", "task": "nut_thread"}
+        if kind == "fingertip_pose":
+            return {"quat": Y.quat_mul(Y.yaw_quat(self.yaw), self.q0), "pos": self.pos.copy()}
+        assert kind == "ik_joint_target"
+        goal = np.deg2rad(Y.rotation_since(self.q0, np.asarray(kw["target_quat"], dtype=np.float64).reshape(4))[0])
+        q = np.concatenate([self.pos, [0.0, 0.0, 0.0, self.yaw]])
+        move = np.zeros(7)
+        move[:3] = np.asarray(kw["delta_pos"], dtype=np.float64).reshape(3)
+        move[6] = goal - self.yaw
+        if abs(move[6]) > 1e-9:
+            move[2] -= 1e-4 / kw["ik_iterations"]
+        return {"q_now": q.reshape(1, 7), "q_target": (q + move).reshape(1, 7)}
+
+    def step(self, action):
+        self.pos, self.yaw = np.asarray(action[:3], dtype=np.float64), float(action[6])
+
+
+def test_the_temporary_thread_check_tells_a_drift_from_a_thread(tmp_path, monkeypatch, capsys):
+    from scripts.demos import tmp_thread_check as T
+    monkeypatch.setattr(T, "SingleEnv", FakeThreadEnv)
+    assert T.main(["--out", str(tmp_path), "--configs", "1", "6", "1+holdz", "--total-deg", "40", "--air-deg", "20", "--fit-deg", "20", "--settle-steps", "3"]) == 0
+    out = capsys.readouterr().out
+    result = json.loads((tmp_path / "tmp_thread_check.json").read_text())
+    by = {s["label"]: s for s in result["summaries"]}
+    assert set(by) == {"air 1", "thread 1", "air 6", "thread 6", "air 1+holdz", "thread 1+holdz"}
+    assert by["air 1"]["descent_mm_per_deg"] == pytest.approx(0.1, abs=0.005) and by["thread 6"]["descent_mm_per_deg"] == pytest.approx(0.1 / 6, abs=0.005)
+    assert by["thread 1"]["verdict"].startswith("descent far above") and by["thread 6"]["verdict"].startswith("in between")
+    assert abs(by["thread 1+holdz"]["descent_mm_per_deg"]) < 0.002 and by["thread 1+holdz"]["verdict"].startswith("no descent")      # holding z cancels the drift (and would cancel a thread too: the table says it)
+    assert by["thread 1"]["reached_plane"] is True and by["thread 1"]["nut_offset_z_start_mm"] < 1.0                                  # the descent did what W / S do, xy first
+    assert by["thread 1"]["settle_creep_mm"] == pytest.approx(0.0, abs=1e-6) and by["air 1"]["turned_deg"] == pytest.approx(-20.0, abs=0.1)
+    assert "TEMPORARY" in out and "verdict" in out and (tmp_path / "tmp_thread_check.json").is_file()
+    assert T.parse_config("3") == (3, False) and T.parse_config("1+holdz") == (1, True)
 
 
 # -- scripts/probe_long_run.py: who flew away --------------------------------------------------------------------------------------------

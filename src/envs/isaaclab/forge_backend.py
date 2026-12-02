@@ -29,7 +29,7 @@ from isaaclab_tasks.utils import parse_env_cfg
 
 from .. import protocol as P
 from ..task_geometry import task_geometry
-from ..backend import ManagerBackend
+from ..backend import ManagerBackend, refined_dq
 from ..episode_manager import VectorEnvManager
 from .forge_env import CAMERA_SIZE, GRIPPER_OPEN_WIDTH, ForgeEnvJointPosPi05
 from .robot_assets import ensure_robot_usd
@@ -227,7 +227,7 @@ class ForgeSim:
             names, pos = list(env._robot.body_names), env._robot.data.body_pos_w
             return np_({"d": torch.linalg.norm(pos[:, names.index("panda_leftfinger")] - pos[:, names.index("panda_rightfinger")], dim=-1)})["d"]
         if kind == "ik_joint_target":             # the 7 absolute joint targets of ONE inverse-kinematics step, see _ik_joint_target
-            return self._ik_joint_target(request["delta_pos"], request["target_quat"])
+            return self._ik_joint_target(request["delta_pos"], request["target_quat"], int(request.get("ik_iterations", 1)))
         if kind == "task_geometry":
             task = env.cfg_task
             return task_geometry(task.name, task.fixed_asset_cfg, task.success_threshold, getattr(task, "ee_success_yaw", None))
@@ -265,12 +265,13 @@ class ForgeSim:
                     "axis": np_({"a": quat_apply(held.root_quat_w, axis)})["a"]}
         return {"error": f"unknown debug kind: {kind}"}
 
-    def _ik_joint_target(self, delta_pos, target_quat) -> dict:
+    def _ik_joint_target(self, delta_pos, target_quat, iterations: int = 1) -> dict:
         """ONE inverse-kinematics step for every environment: the 7 ABSOLUTE joint targets that move the fingertip by `delta_pos` (m,
         env frame; (N, 3), or (3,) for all) while turning it towards `target_quat` (w, x, y, z; (N, 4) or (4,)).
 
         FORGE's own helpers (factory_control.get_pose_error / get_delta_dof_pos, damped least squares), the ones its
-        set_pos_inverse_kinematics() uses at reset, applied to the Jacobian and the joint state the env computed after the last step.
+        set_pos_inverse_kinematics() uses at reset, applied to the Jacobian and the joint state the env computed after the last step. `iterations` > 1 solves again for what
+        the previous solves left (backend.refined_dq: a turn of the hand then no longer moves the fingertip by the damping's coupling; 1 = FORGE's single solve).
         Returns {"q_now": (N, 7), "q_target": (N, 7) = q_now + dq}: the arm part of the action that makes the move. Nothing moves here."""
         from isaaclab_tasks.direct.factory import factory_control
 
@@ -282,8 +283,8 @@ class ForgeSim:
             fingertip_midpoint_pos=env.fingertip_midpoint_pos, fingertip_midpoint_quat=env.fingertip_midpoint_quat,
             ctrl_target_fingertip_midpoint_pos=env.fingertip_midpoint_pos + delta, ctrl_target_fingertip_midpoint_quat=quat,
             jacobian_type="geometric", rot_error_type="axis_angle")
-        dq = factory_control.get_delta_dof_pos(delta_pose=torch.cat((pos_error, rot_error), dim=-1), ik_method="dls",
-                                               jacobian=env.fingertip_midpoint_jacobian, device=env.device)
+        dq = refined_dq(torch.cat((pos_error, rot_error), dim=-1), env.fingertip_midpoint_jacobian,
+                        lambda e: factory_control.get_delta_dof_pos(delta_pose=e, ik_method="dls", jacobian=env.fingertip_midpoint_jacobian, device=env.device), iterations)
         q_now = env.joint_pos[:, 0:7]
         cpu = lambda x: x.detach().cpu().numpy().astype(np.float32)
         return {"q_now": cpu(q_now), "q_target": cpu(q_now + dq[:, 0:7])}

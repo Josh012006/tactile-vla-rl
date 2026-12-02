@@ -34,6 +34,19 @@ def limited_joint_step(dq: np.ndarray, max_step: float, mode: str = "scale") -> 
     return dq * (1.0 / np.maximum(1.0, biggest / max_step))[:, None], clipped
 
 
+def refined_dq(error, jacobian, solve, iterations: int = 1):
+    """The joint move of ONE inverse-kinematics step, with `iterations` damped-least-squares solves (arrays or torch tensors, batched: error (N, 6), jacobian (N, 6, >=7)).
+    `solve(e)` is the damped solve for a pose error `e` (FORGE's get_delta_dof_pos). One solve realises only a part of the error, and not the same part in every direction: the
+    damping and the coupling between the translation rows and the rotation rows of J J^T make a pure turn of the hand move the fingertip too (a few tenths of a millimetre per
+    step: 25 to 35 mm over a half turn in yaw_check). Each further iteration solves for what the previous ones left, error - J dq (the same Jacobian: a model correction, not a
+    feedback on the measured position, so a hand that has to follow a thread is not held back). iterations = 1 is the one solve the teleoperation always did."""
+    dq = solve(error)
+    for _ in range(max(int(iterations), 1) - 1):
+        jac = jacobian[..., :dq.shape[-1]]
+        dq = dq + solve(error - (jac @ dq[..., None])[..., 0])
+    return dq
+
+
 class ManagerBackend:
     def __init__(self, manager: VectorEnvManager, obs_spec: P.ObsSpec, prompt: str = "", control_hz: float = 15.0,
                  robot: Optional[dict] = None, debug_fn: Optional[Callable[[dict], Any]] = None,
@@ -98,7 +111,7 @@ class ManagerBackend:
         """IK + step in one message, for the operator of scripts/demos/teleop_client.py (the tunnel costs ~0.3 s per round trip).
 
         request: delta_pos (N, 3) m in the env frame (or (3,): the same for every environment), target_quat (N, 4) or (4,), cmd_gain,
-        max_joint_step, clip ("scale" by default, or "joint": limited_joint_step). The peg is rigidly held, so moving the fingertip by delta_pos moves the peg by it. The simulator's op
+        max_joint_step, clip ("scale" by default, or "joint": limited_joint_step), ik_iterations (1 by default: see refined_dq). The peg is rigidly held, so moving the fingertip by delta_pos moves the peg by it. The simulator's op
         `ik_joint_target` gives the 7 absolute joint targets of FORGE's damped-least-squares IK; the action is
             measured angles + limited_joint_step(cmd_gain * (IK target - measured angles), max_joint_step),   gripper 1.0 (closed)
         like scripts/demos/collect_waypoint_demos.py builds it, except that the whole move is scaled down instead of each joint being clipped alone (see limited_joint_step: the wrist turn
@@ -109,7 +122,8 @@ class ManagerBackend:
         it was while it turns (the position held) and not to command a yaw the wrist cannot follow (anti-windup)."""
         if self.debug_fn is None:
             return {"error": "this server has no simulator ops (no ik_joint_target)"}
-        ik = self.debug_fn({"kind": "ik_joint_target", "delta_pos": request["delta_pos"], "target_quat": request["target_quat"]})
+        ik = self.debug_fn({"kind": "ik_joint_target", "delta_pos": request["delta_pos"], "target_quat": request["target_quat"],
+                            "ik_iterations": int(request.get("ik_iterations", 1))})
         q_now, q_ik = np.asarray(ik["q_now"], dtype=np.float64), np.asarray(ik["q_target"], dtype=np.float64)
         dq = float(request.get("cmd_gain", 1.0)) * (q_ik - q_now)
         max_step = float(request.get("max_joint_step", 0.05))

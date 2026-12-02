@@ -14,7 +14,8 @@ per-joint clip it had before, to compare). `--hold-position` also asks the IK fo
 
     yaw measured   the rotation of the fingertip about the vertical since the reset (degrees, counter-clockwise seen from above): it must follow the command, with the SAME sign
     tilt           how far the hand's axis left its direction (degrees): ~0, the rotation must stay about the vertical
-    hand drift     how far the fingertip moved (mm): ~0 (the position target is unchanged); "peak" = the largest over the run
+    hand drift     how far the fingertip moved (mm): ~0 (the position target is unchanged); "peak" = the largest over the run. Its x, y, z parts are written too (dx_mm, dy_mm, dz_mm in the json; the z one
+                   per degree turned is printed): a z drift is what pushed the nut down on the bolt while the operator turned the hand without touching S (NutThread, December 2026)
     object drift   how far the held object (peg - socket offset, xy) moved (mm): 0 if the object turns about its own axis, ~ (distance of its axis to the fingertip) x angle if it turns about the fingertip
     JOINT CLIP     steps where a joint target was held back by max_joint_step (0.05 rad): the wrist joint turns by about the yaw angle, so 3 degrees (0.052 rad) per step is at the limit
     held           the taxels (robot with taxels) still show contact on both fingers at the end, and the object offset did not jump: the object was not lost
@@ -86,6 +87,7 @@ def main(argv=None):
     p.add_argument("--max-joint-step", type=float, default=0.05, help="The client's safety clip on a joint target (rad per step).")
     p.add_argument("--cmd-gain", type=float, default=1.0)
     p.add_argument("--clip", choices=CLIP_MODES, default="scale", help="How a move above --max-joint-step is limited: scale = the whole move (the client's), joint = each joint alone (the previous one).")
+    p.add_argument("--ik-iterations", type=int, default=1, help="Damped solves of the IK per step (the client's --ik-iterations): 1 = FORGE's single solve, 3 = the hand no longer drifts when it turns.")
     p.add_argument("--hold-position", action="store_true", help="Ask the IK for the fingertip's position at the reset instead of its current one (to tell a drift of the clip from a drift of the IK).")
     p.add_argument("--fps", type=int, default=8)
     args = p.parse_args(argv)
@@ -114,7 +116,7 @@ def main(argv=None):
         delta = np.zeros((1, 3), np.float32)
         if args.hold_position:
             delta = (pos0.reshape(-1)[:3] - np.asarray(debug("fingertip_pose")["pos"], dtype=np.float64).reshape(-1)[:3]).astype(np.float32).reshape(1, 3)
-        ik = debug("ik_joint_target", delta_pos=delta, target_quat=target.astype(np.float32).reshape(1, 4))
+        ik = debug("ik_joint_target", delta_pos=delta, target_quat=target.astype(np.float32).reshape(1, 4), ik_iterations=args.ik_iterations)
         q_now, q_ik = np.asarray(ik["q_now"], dtype=np.float64).reshape(-1), np.asarray(ik["q_target"], dtype=np.float64).reshape(-1)
         dq = args.cmd_gain * (q_ik - q_now)
         move, was_clipped = limited_joint_step(dq.reshape(1, -1), args.max_joint_step, args.clip)
@@ -124,12 +126,14 @@ def main(argv=None):
         obs = env.observation()
         pose = debug("fingertip_pose")
         yaw, tilt = rotation_since(quat0, pose["quat"])
-        hand_mm = 1000.0 * float(np.linalg.norm(np.asarray(pose["pos"], dtype=np.float64) - pos0))
+        moved = 1000.0 * (np.asarray(pose["pos"], dtype=np.float64).reshape(-1)[:3] - pos0.reshape(-1)[:3])
+        hand_mm = float(np.linalg.norm(moved))
         offset = np.asarray(obs["extra/peg_socket_offset"], dtype=np.float64)
         obj_mm = 1000.0 * float(np.linalg.norm(offset[:2] - offset0[:2]))
         stats = tactile_stats(obs.get("extra/tactile"))
         st = env.status()
-        rows.append({"step": i, "yaw_cmd": float(yaw_cmd), "yaw": yaw, "tilt": tilt, "hand_mm": hand_mm, "object_mm": obj_mm, "clipped": clipped,
+        rows.append({"step": i, "yaw_cmd": float(yaw_cmd), "yaw": yaw, "tilt": tilt, "hand_mm": hand_mm, "dx_mm": float(moved[0]), "dy_mm": float(moved[1]), "dz_mm": float(moved[2]),
+                     "object_mm": obj_mm, "clipped": clipped,
                      "joint7_dq": float(dq[6]), "force_n": float(np.linalg.norm(np.asarray(obs["extra/ft_force"], dtype=np.float64))),
                      "tactile_max_n": None if stats is None else stats[0], "settle": settle, "ended": bool(st.done)})
         text = [(f"yaw cmd {yaw_cmd:+6.1f}  measured {yaw:+6.1f} deg   tilt {tilt:4.1f} deg   step {i}/{len(steps)}", (255, 255, 255)),
@@ -150,10 +154,11 @@ def main(argv=None):
     at_top = [r for r in rows if r["settle"] and abs(r["yaw_cmd"]) > 0]
     at_end = rows[-1]
     top_row = at_top[-1] if at_top else rows[-1]
-    summary = {"task": task, "seed": args.seed, "rate_deg": args.rate_deg, "total_deg": args.total_deg, "clip": args.clip, "hold_position": args.hold_position, "steps": rows, "clipped_steps": clips,
+    summary = {"task": task, "seed": args.seed, "rate_deg": args.rate_deg, "total_deg": args.total_deg, "clip": args.clip, "hold_position": args.hold_position, "ik_iterations": args.ik_iterations,
+               "steps": rows, "clipped_steps": clips,
                "peak": {"hand_mm": max(r["hand_mm"] for r in rows), "object_mm": max(r["object_mm"] for r in rows), "tilt": max(r["tilt"] for r in rows),
                         "yaw": max((r["yaw"] for r in rows), key=abs)},
-               "top": {k: top_row[k] for k in ("yaw_cmd", "yaw", "tilt", "hand_mm", "object_mm")}, "end": {k: at_end[k] for k in ("yaw", "tilt", "hand_mm", "object_mm")}}
+               "top": {k: top_row[k] for k in ("yaw_cmd", "yaw", "tilt", "hand_mm", "dx_mm", "dy_mm", "dz_mm", "object_mm")}, "end": {k: at_end[k] for k in ("yaw", "tilt", "hand_mm", "dx_mm", "dy_mm", "dz_mm", "object_mm")}}
     (out / "yaw_check.json").write_text(json.dumps(summary, indent=2))
     print(f"\nwritten to {out}/: yaw_check.mp4 yaw_start.png yaw_top.png yaw_end.png yaw_check.json")
     t = summary["top"]
@@ -162,6 +167,8 @@ def main(argv=None):
           else "CHECK: it does not follow (sign, joint limit, or the clip: see JOINT CLIP steps)"))
     print(f"tilt {t['tilt']:.1f} deg ({'vertical axis kept' if t['tilt'] < 3.0 else 'CHECK: the hand tilted'}), hand drift {t['hand_mm']:.1f} mm, "
           f"object drift {t['object_mm']:.1f} mm ({t['object_mm'] / max(abs(t['yaw']), 1e-6):.2f} mm per degree: ~0 = turns about its own axis, larger = about the fingertip)")
+    print(f"fingertip drift at the top: x {t['dx_mm']:+.2f}  y {t['dy_mm']:+.2f}  z {t['dz_mm']:+.2f} mm  ->  z {t['dz_mm'] / max(abs(t['yaw']), 1e-6):+.3f} mm per degree turned "
+          f"({args.ik_iterations} IK solve{'s' if args.ik_iterations > 1 else ''}; a thread of 2 mm pitch would ask for 0.006)")
     print(f"peaks over the run: hand drift {summary['peak']['hand_mm']:.1f} mm, object drift {summary['peak']['object_mm']:.1f} mm, tilt {summary['peak']['tilt']:.1f} deg, yaw {summary['peak']['yaw']:+.1f} deg "
           f"(clip {args.clip}{', position held' if args.hold_position else ''}, rate {args.rate_deg:g} deg per step)")
     print(f"back at 0: yaw {summary['end']['yaw']:+.1f} deg, object drift {summary['end']['object_mm']:.1f} mm   joint clips: {clips} of {len(rows)} steps"
