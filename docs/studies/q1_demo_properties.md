@@ -85,7 +85,52 @@ Holm correction over the two contrasts; effects are reported with t-based confid
 | 4 points | 12.3 | 7.2 |
 | 6 points | 18.4 | 10.8 |
 
-The SD between runs is estimated at 2 to 7 points from the standard-error bands of the PegInsert multi-seed figures; it is to be re-estimated from the per-seed results. Large differences (teleop against the other types) are detectable; a difference of 2 to 5 points (noisy against scripted) is at or below the detection limit and is reported as such.
+The SD between runs is estimated at 2 to 7 points from the standard-error bands of the PegInsert multi-seed figures; measured on PegInsert stage 1 (section 5.1): 2.59 points. Large differences (teleop against the other types) are detectable; a difference of 2 to 5 points (noisy against scripted) is at or below the detection limit and is reported as such.
+
+### 5.1 Results: PegInsert, stage 1 (2 December 2026)
+
+Data: the 18 PegInsert runs (2 models × 3 demonstration types × seeds 42 to 44), evaluations `eval_500_traj` (500 episodes per checkpoint). Primary outcome of a run: mean success rate over checkpoints 2000 to 4000 (11 checkpoints).
+Produced by `python -m scripts.study.runs_table --runs-root runs/sft/peg_insert --eval-subdir eval_500_traj --out reports/study_q1/peg_insert --episodes`, then
+`python -m scripts.study.contrasts --runs-csv reports/study_q1/peg_insert/runs.csv --out reports/study_q1/peg_insert` (files `runs.csv`, `cells.csv`, `table.md`, `contrasts.csv`, `contrasts.md`; code in `src/analysis/`).
+
+**Primary outcome by configuration** (success rate in %, mean over 3 runs ± standard deviation between runs):
+
+| Model | teleop | noisy | scripted |
+|---|---|---|---|
+| pi0.5 (LoRA) | 54.4 ± 2.8 | 27.8 ± 2.6 | 22.5 ± 0.7 |
+| pi0-FAST (LoRA) | 50.3 ± 3.4 | 18.0 ± 3.3 | 15.0 ± 1.6 |
+
+Standard deviation between runs, all six cells pooled: **2.59 points** (12 degrees of freedom). Smallest difference detected with 80 % power (two-sided t test, 5 % level): 7.9 points with 3 runs per type (one model), 4.6 points with 6 (two models pooled).
+
+**Contrasts** (percentage points; 95 % confidence interval; exact two-sided p; Holm correction over the two confirmatory contrasts within each view):
+
+| Contrast | View | Status | Estimate [95 % CI] | p | p (Holm) | Interaction p |
+|---|---|---|---|---|---|---|
+| teleop − scripted | pooled over models | confirmatory | +33.6 [+30.3, +36.8] | < 0.0001 | < 0.0001 | 0.27 |
+| | pi0.5 | secondary | +31.8 [+27.2, +36.4] | < 0.0001 | < 0.0001 | |
+| | pi0-FAST | secondary | +35.3 [+30.7, +39.9] | < 0.0001 | < 0.0001 | |
+| noisy − scripted | pooled over models | confirmatory | +4.1 [+0.9, +7.4] | 0.017 | 0.017 | 0.47 |
+| | pi0.5 | secondary | +5.3 [+0.6, +9.9] | 0.029 | 0.029 | |
+| | pi0-FAST | secondary | +3.0 [−1.6, +7.7] | 0.18 | 0.18 | |
+| teleop − noisy | pooled over models | exploratory | +29.4 [+26.2, +32.7] | < 0.0001 | not corrected | 0.08 |
+| | pi0.5 | exploratory | +26.6 [+21.9, +31.2] | < 0.0001 | not corrected | |
+| | pi0-FAST | exploratory | +32.3 [+27.7, +36.9] | < 0.0001 | not corrected | |
+
+Method of the contrasts: one value per run; two-way model with model, demonstration type and their interaction (one cell mean per model and type, one residual variance for all cells, 12 degrees of freedom). The pooled estimate is the mean of the two per-model
+differences (each model weighs the same); the interaction p is the F test that a contrast is the same for both models (`src/analysis/contrasts.py`).
+
+**Reading**
+- `teleop − scripted`: the largest effect, about 32 to 35 points, for both models; it is far outside the between-run variation (t = 22 with 12 degrees of freedom). No evidence that it differs between the models (interaction p = 0.27).
+- `noisy − scripted`: a small effect, about 4 points on a base of 15 to 22 %. Significant when the two models are pooled (p = 0.017, unchanged by Holm); the interval's lower bound is 0.9 point. By model, significant for pi0.5 (p = 0.029) and not for pi0-FAST (p = 0.18).
+  The pooled estimate (4.1) is at the limit of what 6 runs per type detect (4.6): the effect is detected but weakly, and a small effect that just reaches significance is likely to be overestimated.
+- `teleop − noisy` (exploratory): about 29 points; the gap is larger for pi0-FAST (32.3) than for pi0.5 (26.6), interaction p = 0.08, not read as an effect.
+- Ordering of the demonstration types, both models: teleop ≫ noisy ≳ scripted. Adding action noise to scripted demonstrations with clean labels improves the success rate slightly; teleoperation improves it by more than 30 points.
+
+**What this result does not establish**
+- Why teleop is better: the result is on the demonstration type, a bundle of properties (sections 6 and 7).
+- Anything about the variance due to which 50 demonstrations were collected: the three seeds of a configuration train on the same demonstrations; teleop is the style of one operator.
+- Anything about GearMesh and NutThread, or about tactile input (stage 2).
+- The between-run standard deviation comes from 6 cells of 3 runs; it is itself uncertain, and the intervals above are conditional on it.
 
 ## 6. Step 4: relating properties to success
 
@@ -175,7 +220,7 @@ Fixed before the analysis: the failure classifier and its thresholds, the primar
   episode, by up to 5 mm on the held object; `docs/envs/isaaclab_env.md`). Success rates are estimated on starts drawn from the same distribution and are not biased by this; outcomes are paired
   by start state for the first 100 episodes only. The analyses that need the start state of an episode (section 6.2, B2) read it from the first row of its recorded trajectory.
 
-## 12. Status (30 November 2026)
+## 12. Status (2 December 2026)
 
 | Item | State |
 |---|---|
@@ -183,5 +228,6 @@ Fixed before the analysis: the failure classifier and its thresholds, the primar
 | PegInsert evaluations with per-episode summaries (`eval_500`) | available |
 | PegInsert evaluations with step-by-step record (`eval_500_traj`, 18 runs × 21 checkpoints, 500 episodes) | done; three pi0-FAST checkpoints (teleop seed 42 steps 0 and 2200, noisy seed 44 step 1800) were re-run after a server change with the task YAML of commit `0d84ba9` (`--task-config`): the recorded protocol is identical, the attempts of `eval_protocol.json` carry the later commit |
 | GearMesh, NutThread demonstrations | environments added; scripted and noisy collection not available yet; 50 teleoperated demonstrations per task planned |
+| PegInsert run-level analysis (step 3): table of runs, confirmatory contrasts | done, section 5.1 (`scripts/study/runs_table.py`, `scripts/study/contrasts.py`) |
 | Failure classifier, property extraction | not written |
 | Level C | decided after levels A and B |
