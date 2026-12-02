@@ -43,6 +43,7 @@ def test_the_three_task_yamls_recreate_the_physx_scene_before_every_reset_pass()
     for task in ("peg_insert", *NEW_TASKS):
         cfg = task_yaml(task)
         assert cfg["reset_rebuild"] == 2 and cfg["reset_passes"] == 2, task
+        assert cfg["camera_check"] == 1, task      # without it about 1 reset in 10 leaves a camera (the wrist one, seen) with a wrong pose for the whole episode
 
 
 def test_the_inserted_flag_of_the_nut_includes_forges_hand_yaw_condition():
