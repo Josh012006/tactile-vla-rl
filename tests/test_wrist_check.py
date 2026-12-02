@@ -71,9 +71,3 @@ def test_scanner_reports_whole_partial_and_clean_episodes(tmp_path, capsys):
     assert "ep_0000_seed1.npz" in out and "WHOLE EPISODE" in out and "PARTIAL" in out and "no wrist_image array" in out
     assert "1 of 3 episodes clean" in out
     assert check_wrist_images.main(["--demos-dir", str(tmp_path), "--pattern", "ep_0000*.npz"]) == 0
-
-
-@pytest.mark.parametrize("task", ["peg_insert", "gear_mesh", "nut_thread"])
-def test_yaml_leaves_the_check_off_by_default(task):
-    cfg = yaml.safe_load((ROOT / "configs" / "task" / f"{task}_forge.yaml").read_text())
-    assert cfg["wrist_check"] == 0

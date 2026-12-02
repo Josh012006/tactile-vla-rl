@@ -1,6 +1,10 @@
 """Which repair puts the wrist camera back where the physics says it is, and does it hold? (needs Isaac Lab + GPU)    TEMP-WRIST: investigation, to be deleted.
 
-    WRIST_TAG=repair sbatch --export=ALL jobs/job_isaac_tests.sh tests/test_isaac_wrist_camera.py --isaac-config configs/task/gear_mesh_forge.yaml --isaac-set wrist_check=0
+    Validation of the server setting `camera_check` (YAML default 1: pose of every camera against the physics after each reset, set again when off; the log says CAMERA CHECK when it did):
+        WRIST_STRATEGIES=none WRIST_TAG=fixed sbatch --export=ALL jobs/job_isaac_tests.sh tests/test_isaac_wrist_camera.py --isaac-config configs/task/gear_mesh_forge.yaml
+        ... --isaac-set camera_check=0 WRIST_TAG=raw      the same without the check: the raw rate of each camera (camera_error_mm per round, exterior image against the median image)
+
+    WRIST_TAG=repair sbatch --export=ALL jobs/job_isaac_tests.sh tests/test_isaac_wrist_camera.py --isaac-config configs/task/gear_mesh_forge.yaml --isaac-set camera_check=1
     WRIST_NUM_ENVS=1 WRIST_RESETS=200 WRIST_STEPS=12 WRIST_MOVE_STEPS=10 WRIST_MOVE_RAD=0.15 WRIST_STRATEGIES=set_world,fabric_local_from_usd,usd_local_rewrite WRIST_TAG=...   # the defaults
     WRIST_STRATEGIES=none ...                                                                                                                                         # no repair: the raw rate again
 
@@ -38,7 +42,8 @@ def test_wrist_camera_repairs(isaac_pool, reports_dir):
     with srv.client() as env:
         for i in range(RESETS):
             env.reset(seed=i, round=i)
-            info = env.debug("wrist_check")[0]
+            info = env.debug("camera_check")[0]
+            ext_reset = _small(env.observe()[EXTERIOR][0])
             hold = env.hold_actions()                              # the arm where the reset left it
             after_reset = _sample(info)
             bad = (after_reset.get("fab_vs_physics_mm") or 0.0) > POSE_LIMIT_MM
@@ -50,14 +55,16 @@ def test_wrist_camera_repairs(isaac_pool, reports_dir):
             wrong_seen += bool(bad)
             for _ in range(STEPS):
                 env.step(hold, auto_reset=False)
-            info_hold = env.debug("wrist_check")[0]
+            info_hold = env.debug("camera_check")[0]
+            ext_hold = _small(env.observe()[EXTERIOR][0])
             moved = np.array(hold, copy=True)
             moved[:, 0] += MOVE_RAD
             for _ in range(MOVE_STEPS):
                 env.step(moved, auto_reset=False)
-            info_move = env.debug("wrist_check")[0]
+            info_move = env.debug("camera_check")[0]
             after_hold, after_move = _sample(info_hold), _sample(info_move)
             rounds.append({"round": i, "bad_after_reset": bool(bad), "strategy": strategy, "apply_error": None if repair is None else repair.get("apply_error"),
+                           "camera_error_mm": {"reset": _errs(info), "hold": _errs(info_hold), "move": _errs(info_move)}, "_ext": [ext_reset, ext_hold],
                            "reset": after_reset, "repair": after_repair, "hold": after_hold, "moved": after_move, "motion": _motion(info_hold, info_move),
                            "ok_after_repair": None if after_repair is None else _ok(after_repair), "ok_after_hold": _ok(after_hold), "ok_after_move": _ok(after_move)})
             if bad or not (rounds[-1]["ok_after_hold"] and rounds[-1]["ok_after_move"]):
@@ -65,7 +72,8 @@ def test_wrist_camera_repairs(isaac_pool, reports_dir):
                 print(f"  round {i:3d} {'WRONG after reset' if bad else 'good after reset'}: strategy {strategy}, apply error {r['apply_error']}; camera vs physics (mm): reset {_r(after_reset.get('fab_vs_physics_mm'))}"
                       f" -> repair {_r((after_repair or {}).get('fab_vs_physics_mm'))} -> hold steps {_r(after_hold.get('fab_vs_physics_mm'))} -> after the move {_r(after_move.get('fab_vs_physics_mm'))}; "
                       f"image scores {_r(after_reset['scores'][0])} -> {_r(((after_repair or {}).get('scores') or [None])[0])} -> {_r(after_hold['scores'][0])} -> {_r(after_move['scores'][0])}", flush=True)
-        final = env.debug("wrist_check")[0]
+        final = env.debug("camera_check")[0]
+    ext = _exterior_scores(rounds)
     bad_rounds = [r for r in rounds if r["bad_after_reset"]]
     good_rounds = [r for r in rounds if not r["bad_after_reset"]]
     table = {}
@@ -77,15 +85,44 @@ def test_wrist_camera_repairs(isaac_pool, reports_dir):
     result = {"num_envs": N, "rounds": RESETS, "steps_per_round": STEPS, "move_steps": MOVE_STEPS, "move_rad": MOVE_RAD, "strategies": STRATEGIES, "pose_limit_mm": POSE_LIMIT_MM,
               "rounds_wrong_after_reset": [r["round"] for r in bad_rounds],
               "good_rounds": len(good_rounds), "good_rounds_wrong_later": [r["round"] for r in good_rounds if not (r["ok_after_hold"] and r["ok_after_move"])],
-              "per_strategy": table, "wrist_sensor_prims": final["sensor_prims"], "wrist_annotators": final["annotators"], "rounds_detail": rounds}
+              "camera_check_counts": final["counts"], "exterior_image_vs_median": ext, "per_strategy": table, "wrist_sensor_prims": final["sensor_prims"], "wrist_annotators": final["annotators"], "rounds_detail": rounds}
     print(f"\nN={N}, {RESETS} rounds: camera more than {POSE_LIMIT_MM} mm off after the reset in {len(bad_rounds)} rounds {result['rounds_wrong_after_reset']}; "
           f"good rounds that went wrong later: {result['good_rounds_wrong_later']}", flush=True)
+    errs = {cam: [e for r in rounds for e in (r["camera_error_mm"]["reset"].get(cam), r["camera_error_mm"]["hold"].get(cam), r["camera_error_mm"]["move"].get(cam)) if e is not None]
+            for cam in ("wrist", "exterior")}
+    print(f"camera check (setting {final.get('camera_check')}): resets {final['counts']['resets']}, cameras set again: wrist {final['counts']['wrist']}, exterior {final['counts']['exterior']}; "
+          f"camera vs physics after reset/hold/move, over all rounds (mm): wrist {_range(errs['wrist'])}, exterior {_range(errs['exterior'])}; "
+          f"exterior image against the median image, mean abs difference (0-255): after reset {_range(ext['reset'])}, after hold {_range(ext['hold'])}, median {ext['median_reset']}", flush=True)
     for name, t in table.items():
         print(f"  {name:24s} tried on {len(t['rounds_tried'])} rounds {t['rounds_tried']}: right at once {t['right_after_repair']}, after {STEPS} hold steps {t['right_after_hold_steps']}, "
               f"after the move {t['right_after_move']}; apply errors {t['apply_errors']}", flush=True)
     if not STRATEGIES:
         print(f"  no repair: right after the hold steps {sum(r['ok_after_hold'] for r in bad_rounds)} of {len(bad_rounds)} wrong rounds", flush=True)
     (reports_dir / f"wrist_camera_{os.environ.get('WRIST_TAG', 'last')}.json").write_text(json.dumps(result, indent=2))
+
+
+EXTERIOR = "observation/exterior_image_1_left"      # src/envs/protocol.py EXTERIOR_IMAGE
+
+
+def _small(image):
+    """The exterior image of env 0, grey, every 4th pixel: enough to tell a view from elsewhere."""
+    return np.asarray(image, dtype=np.float32).mean(axis=-1)[::4, ::4]
+
+
+def _errs(info):
+    """{camera: mm from where the physics puts it} of env 0."""
+    return {k: float(np.asarray(v).ravel()[0]) for k, v in (info.get("camera_error_mm") or {}).items()}
+
+
+def _exterior_scores(rounds):
+    """Mean absolute grey difference of each round's exterior image to the median image of all rounds (the camera does not move, so only the scene changes between rounds;
+    a camera in the wrong place gives a far larger value than the spread of the others). Removes the images from `rounds`."""
+    stack = np.stack([r.pop("_ext") for r in rounds])                   # (rounds, 2, h, w)
+    med = np.median(stack[:, 0], axis=0)
+    diff = np.abs(stack - med).mean(axis=(2, 3))                         # (rounds, 2)
+    for r, d in zip(rounds, diff):
+        r["exterior_vs_median"] = {"reset": float(d[0]), "hold": float(d[1])}
+    return {"reset": [float(x) for x in diff[:, 0]], "hold": [float(x) for x in diff[:, 1]], "median_reset": round(float(np.median(diff[:, 0])), 3)}
 
 
 def _ok(sample):
