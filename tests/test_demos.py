@@ -132,9 +132,12 @@ class FakeStuckGearEnv(FakeNutEnv):
     """A GearMesh whose gear stops at 9.5 mm above its target unless the hand is turned by 7 to 13 degrees (either way): the teeth against the other gears. Same wrist as the nut's, no sinking."""
     prompt, task, success_z = "Mesh the gear with the other gears.", "gear_mesh", 0.001
     SINK_PER_DEG, quat_start, TEETH_DEG, BLOCK_Z = 0.0, tc.yaw_quat(0.0), (7.0, 13.0), 0.0095
+    LEVER = np.array([0.030, 0.0])      # the gear is held 30 mm from the fingertip: turning the hand swings it sideways (the second pilot's gear went 5 to 20 mm off the axis)
 
     def plant(self, action):
         action = super().plant(action)
+        rot = lambda a: np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+        self.offset[:2] += (rot(action[3]) - rot(self.q[3])) @ self.LEVER
         if not self.TEETH_DEG[0] <= abs(np.rad2deg(action[3])) <= self.TEETH_DEG[1] and self.offset[2] >= self.BLOCK_Z:
             action[2] = self.q[2] + max(action[2] - self.q[2], self.BLOCK_Z - self.offset[2])        # the gear cannot go lower
         return action
@@ -291,6 +294,12 @@ def test_a_gear_stopped_by_its_teeth_is_found_by_turning_the_hand_back_and_forth
     r = index[0]
     assert r["search_steps"] >= 3 and max(abs(v) for v in r["search_range_deg"]) >= 7.0               # it turned to the teeth's window, not just wiggled
     assert r["final_offset_mm"][2] < 1.0 and np.hypot(*r["final_offset_mm"][:2]) < 0.5
+    z = np.load(sorted(out.glob("ep_*.npz"))[0])
+    off = z["peg_socket_offset"]
+    assert np.hypot(off[r["waypoint_entered_at_step"]["insert"]:, 0], off[r["waypoint_entered_at_step"]["insert"]:, 1]).max() < 0.0015   # from the insert on, the gear stays within 1.5 mm of the axis while the hand turns
+    wrist = np.rad2deg(z["actions"][:, 3])
+    moving = np.diff(wrist)[np.abs(np.diff(wrist)) > 1e-6]
+    assert np.all(np.sign(moving) == np.sign(moving[0]))                                              # one way until the teeth were found: no jolt between two directions
 
 
 def test_an_aligned_gear_goes_down_without_turning(monkeypatch, tmp_path):
