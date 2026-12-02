@@ -12,7 +12,10 @@ Two kinds of run, both from the reset of --seed (the operator's seed 100 by defa
   air     the hand turns --air-deg clockwise at the reset height (the nut is above the bolt): the drift of the fingertip caused by the turn alone, no contact.
   thread  xy is brought to the bolt (+- 1 mm), the hand goes down to the target plane (z offset 0.5 mm: what W / S did), stays 10 steps with no command (creep), then turns --total-deg
           clockwise (E), 1 degree per step like the client, with no z command at all.
-A setting is the number of IK solves (`--configs 1 3 6`: refined_dq) and `+holdz` (`1+holdz`): the z of the fingertip is also brought back to where the last step asked it, like the client does for xy.
+A setting is the number of IK solves (`--configs 1 3 6`: refined_dq) and `+holdz` (`1+holdz`): the z of the fingertip is also brought back to where the last step asked it, like the client's --z-lead-mm does.
+Then three `success` runs (the demo protocol: S to the plane, hold, E about 110 degrees, z held as the client now does, one IK solve), which tell whether FORGE's own success is reached and kept: the nut centred to
+--success-xy-mm, pushed to --success-offset-mm, turned --total-deg with nothing else, `inserted` counted at every step. Variants: the push --z-rate-mm, a harder one (--hard-z-rate-mm), and a light S held
+during the turn (--turn-push-mm per step). `--success-only` skips the first part.
 What is read (written to <out>/tmp_thread_check.json, printed as a table):
   descent per degree   mm the hand (and the nut in it) goes down per degree turned clockwise in the first 30 degrees of the turn. A thread of 2 mm pitch asks for 0.0056.
   verdict              ~0: the nut does not follow a thread (or something blocks it); ~0.0056: the thread pulls the nut down; far above: the hand is still being pushed down by the IK.
@@ -100,30 +103,39 @@ class Hand:
                 "done": bool(self.status.done), "force_n": float(np.linalg.norm(np.asarray(self.obs["extra/ft_force"], dtype=np.float64)))}
 
 
-def turn(hand, rows, phase, total_deg, rate_deg, hold_xy=True):
-    """Clockwise turn of `total_deg` at `rate_deg` per step, nothing else commanded."""
+def turn(hand, rows, phase, total_deg, rate_deg, hold_xy=True, push_mm=0.0):
+    """Clockwise turn of `total_deg` at `rate_deg` per step, nothing else commanded (`push_mm`: a light S held all along)."""
     n = int(round(total_deg / rate_deg))
     for i in range(n):
-        hand.step(dyaw_deg=-rate_deg, hold_xy=hold_xy)
+        hand.step(delta_mm=(0.0, 0.0, -push_mm), dyaw_deg=-rate_deg, hold_xy=hold_xy)
         rows.append(hand.row(phase, len(rows)))
         if hand.status.done:
             break
 
 
-def descend(hand, rows, args):
-    """What the operator does with the mouse and S: xy onto the bolt, then down to the target plane. Returns True when the plane was reached."""
+def descend(hand, rows, args, z_rate_mm=None, xy_tolerance_mm=None, target_offset_mm=None):
+    """What the operator does with the mouse and S: xy onto the bolt, then down to the target plane. Returns True when the plane was reached
+    (False: the episode ended, the push stalled above it for 20 steps, or --max-descent-steps went by)."""
+    z_rate_mm = args.z_rate_mm if z_rate_mm is None else z_rate_mm
+    xy_tolerance_mm = args.xy_tolerance_mm if xy_tolerance_mm is None else xy_tolerance_mm
+    target_offset_mm = args.target_offset_mm if target_offset_mm is None else target_offset_mm
+    recent = []
     for i in range(args.max_descent_steps):
         off = hand.offset_mm()
         xy = -off[:2]
         norm = float(np.linalg.norm(xy))
         xy = xy * (args.xy_step_mm / norm) if norm > args.xy_step_mm else xy
-        down = 0.0 if (float(np.linalg.norm(off[:2])) > args.xy_tolerance_mm and off[2] > 12.0) else -args.z_rate_mm
+        down = 0.0 if (float(np.linalg.norm(off[:2])) > xy_tolerance_mm and off[2] > 12.0) else -z_rate_mm
         hand.step(delta_mm=(xy[0], xy[1], down))
         rows.append(hand.row("descent", len(rows)))
         if hand.status.done:
             return False
-        if hand.offset_mm()[2] <= args.target_offset_mm:
+        z = hand.offset_mm()[2]
+        if z <= target_offset_mm:
             return True
+        recent = (recent + [z])[-20:]
+        if down and len(recent) == 20 and max(recent) - min(recent) < 0.02 and z < 3.0:         # pushing for 20 steps and not moving: stalled
+            return False
     return False
 
 
@@ -149,18 +161,27 @@ def verdict(descent):
     return "in between: neither no descent nor a thread"
 
 
-def run_one(env, args, label, iterations, hold_z, mode):
+def longest_run(flags):
+    best = run = 0
+    for f in flags:
+        run = run + 1 if f else 0
+        best = max(best, run)
+    return best
+
+
+def run_one(env, args, label, iterations, hold_z, mode, z_rate_mm=None, xy_tolerance_mm=None, target_offset_mm=None, settle_steps=None, turn_push_mm=0.0):
     env.reset(args.seed)
     hand = Hand(env, args, iterations, hold_z)
     rows = [hand.row("start", 0)]
     reached = None
-    if mode == "thread":
-        reached = descend(hand, rows, args)
-        for _ in range(args.settle_steps):
+    settle_steps = args.settle_steps if settle_steps is None else settle_steps
+    if mode in ("thread", "success"):
+        reached = descend(hand, rows, args, z_rate_mm, xy_tolerance_mm, target_offset_mm)
+        for _ in range(settle_steps):
             hand.step()
             rows.append(hand.row("settle", len(rows)))
     first = len(rows)
-    turn(hand, rows, "turn", args.air_deg if mode == "air" else args.total_deg, args.rate_deg)
+    turn(hand, rows, "turn", args.air_deg if mode == "air" else args.total_deg, args.rate_deg, push_mm=turn_push_mm)
     turned = rows[first:]
     zs = [r["hand_z_mm"] for r in turned]
     summary = {"label": label, "mode": mode, "ik_iterations": iterations, "hold_z": hold_z, "reached_plane": reached, "turn_steps": len(turned),
@@ -168,10 +189,18 @@ def run_one(env, args, label, iterations, hold_z, mode):
                "descent_mm_per_deg": slope_per_degree(turned, None, args.fit_deg) if turned else float("nan"),
                "hand_z_change_mm": (zs[-1] - turned[0]["hand_z_mm"]) if turned else 0.0,
                "nut_offset_z_start_mm": turned[0]["offset_mm"][2] if turned else None, "nut_offset_z_end_mm": turned[-1]["offset_mm"][2] if turned else None,
-               "settle_creep_mm": (rows[first - 1]["hand_z_mm"] - rows[first - 1 - args.settle_steps]["hand_z_mm"]) if (mode == "thread" and args.settle_steps and first - 1 - args.settle_steps >= 0) else None,
+               "settle_creep_mm": (rows[first - 1]["hand_z_mm"] - rows[first - 1 - settle_steps]["hand_z_mm"]) if (mode == "thread" and settle_steps and first - 1 - settle_steps >= 0) else None,
+               "inserted_steps": sum(r["inserted"] for r in turned), "longest_inserted_run": longest_run(r["inserted"] for r in turned),
+               "first_inserted_turned_deg": next((r["turned_deg"] for r in turned if r["inserted"]), None), "offset_xy_end_mm": turned[-1]["offset_mm"][:2] if turned else None,
                "forge_yaw_end_deg": turned[-1]["forge_yaw_deg"] if turned else None, "inserted_at_end": bool(turned[-1]["inserted"]) if turned else None,
                "hand_xy_end_mm": turned[-1]["hand_xy_mm"] if turned else None}
     summary["verdict"] = verdict(summary["descent_mm_per_deg"])
+    if mode == "success":
+        ok = summary["longest_inserted_run"] >= args.success_hold_steps
+        summary["success"] = ok
+        summary["verdict"] = (f"FORGE success reached and kept ({summary['longest_inserted_run']} steps in a row inserted, first at {summary['first_inserted_turned_deg']:.0f} deg turned)" if ok else
+                              ("never inserted: " + ("the plane was not reached (stalled above it)" if not reached else "the nut left the plane or the yaw did not get below 0")) if not summary["inserted_steps"] else
+                              f"inserted for only {summary['longest_inserted_run']} steps in a row (needs {args.success_hold_steps})")
     return summary, rows
 
 
@@ -191,6 +220,12 @@ def main(argv=None):
     p.add_argument("--xy-tolerance-mm", type=float, default=1.0, help="The hand does not go down while the nut is further than this from the bolt axis (below 12 mm above the target plane).")
     p.add_argument("--target-offset-mm", type=float, default=0.5, help="The descent stops when the z offset is below this (FORGE's success z is 0.75).")
     p.add_argument("--max-descent-steps", type=int, default=150)
+    p.add_argument("--success-only", action="store_true", help="Only the three success runs.")
+    p.add_argument("--success-xy-mm", type=float, default=0.3, help="Success runs: the nut is centred on the bolt to this before the push.")
+    p.add_argument("--success-offset-mm", type=float, default=0.2, help="Success runs: the push goes on until the z offset is below this (the plane is 0, FORGE's success z is 0.75).")
+    p.add_argument("--hard-z-rate-mm", type=float, default=4.0, help="Success runs: the harder push (the client's W / S gives 4).")
+    p.add_argument("--turn-push-mm", type=float, default=0.3, help="Success runs: the light S held during the turn of the third run (mm per step).")
+    p.add_argument("--success-hold-steps", type=int, default=5, help="Steps in a row `inserted` for the demo to end by success (the teleop server's value).")
     p.add_argument("--settle-steps", type=int, default=10, help="Steps with nothing commanded between the descent and the turn.")
     p.add_argument("--yaw-lead-deg", type=float, default=3.0, help="The client's --yaw-lead-deg.")
     p.add_argument("--pos-lead-mm", type=float, default=3.0, help="The client's --pos-lead-mm.")
@@ -204,7 +239,7 @@ def main(argv=None):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     summaries, runs = [], {}
-    for text in args.configs:
+    for text in ([] if args.success_only else args.configs):
         iterations, hold_z = parse_config(text)
         for mode in ("air", "thread"):
             label = f"{mode} {text}"
@@ -213,12 +248,21 @@ def main(argv=None):
             runs[label] = rows
             print(f"{label:16s} turned {summary['turned_deg']:+7.1f} deg  descent {summary['descent_mm_per_deg']:+.4f} mm/deg  hand z {summary['hand_z_change_mm']:+6.2f} mm  "
                   f"nut z offset {summary['nut_offset_z_start_mm']} -> {summary['nut_offset_z_end_mm']}  forge yaw end {summary['forge_yaw_end_deg']}", flush=True)
+    success_plans = [("success push {:g}".format(args.z_rate_mm), dict(z_rate_mm=args.z_rate_mm, turn_push_mm=0.0)),
+                     ("success push {:g}".format(args.hard_z_rate_mm), dict(z_rate_mm=args.hard_z_rate_mm, turn_push_mm=0.0)),
+                     ("success push {:g} + S {:g}".format(args.z_rate_mm, args.turn_push_mm), dict(z_rate_mm=args.z_rate_mm, turn_push_mm=args.turn_push_mm))]
+    for label, over in success_plans:
+        summary, rows = run_one(env, args, label, 1, True, "success", xy_tolerance_mm=args.success_xy_mm, target_offset_mm=args.success_offset_mm, settle_steps=0, **over)
+        summaries.append(summary)
+        runs[label] = rows
+        print(f"{label:24s} plane reached {summary['reached_plane']}  turned {summary['turned_deg']:+7.1f} deg  nut z offset {summary['nut_offset_z_start_mm']:.2f} -> {summary['nut_offset_z_end_mm']:.2f} mm  "
+              f"inserted {summary['inserted_steps']} steps (longest run {summary['longest_inserted_run']})  forge yaw end {summary['forge_yaw_end_deg']:.1f}", flush=True)
     (out / "tmp_thread_check.json").write_text(json.dumps({"args": vars(args), "summaries": summaries, "runs": runs}, indent=1, default=float))
     print(f"\nwritten to {out}/tmp_thread_check.json\n")
-    print(f"{'run':16s} {'descent mm/deg':>15s} {'hand z mm':>10s} {'creep mm':>9s}  verdict (a 2 mm thread = {THREAD_PITCH_MM / 360.0:.4f} mm/deg)")
+    print(f"{'run':24s} {'descent mm/deg':>15s} {'hand z mm':>10s} {'creep mm':>9s}  verdict (a 2 mm thread = {THREAD_PITCH_MM / 360.0:.4f} mm/deg)")
     for s in summaries:
         creep = "" if s["settle_creep_mm"] is None else f"{s['settle_creep_mm']:+.2f}"
-        print(f"{s['label']:16s} {s['descent_mm_per_deg']:+15.4f} {s['hand_z_change_mm']:+10.2f} {creep:>9s}  {s['verdict']}")
+        print(f"{s['label']:24s} {s['descent_mm_per_deg']:+15.4f} {s['hand_z_change_mm']:+10.2f} {creep:>9s}  {s['verdict']}")
     return 0
 
 

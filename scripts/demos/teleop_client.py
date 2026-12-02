@@ -77,7 +77,9 @@ Controls (Tab first: the mouse must be captured, otherwise nothing moves):
                  The wrist-image directions of the mouse and the arrows turn with the hand. Needed for NutThread, harmless elsewhere (never pressed = fixed
                  orientation, as before). Two guards, both measured with scripts/demos/yaw_check.py: the commanded yaw never leads the one the hand reached by more than
                  --yaw-lead-deg (3): the wrist stops at about 53 degrees on the Q side, and the command used to wind up far beyond it; and once the hand has been turned,
-                 its horizontal position is held (the correction is at most --pos-lead-mm = 3 mm): the fingertip used to drift 25-35 mm over 180 degrees.
+                 its horizontal position is held (the correction is at most --pos-lead-mm = 3 mm): the fingertip used to drift 25-35 mm over 180 degrees; its height is held too
+                 (at most --z-lead-mm = 3 mm; W / S move what is held): the single IK solve also pushed the fingertip down by 0.1 mm per degree turned, which went down the nut by
+                 6 mm with no key pressed (NutThread, December 2026). Hold a light S while you turn only if you want the nut pressed down.
     Shift        fine mode   (x 0.25: for the last millimetres)
     Ctrl         fast mode   (x 2.5; the yaw keys x 2)
     Space        one step with no move (let the arm settle)
@@ -444,6 +446,7 @@ class Session:
         self.pos = np.asarray(pose0["pos"], dtype=np.float64).reshape(-1)[:3] if "pos" in pose0 else None     # where the fingertip is (m), updated by every step
         self.quat = np.asarray(self.quat0, dtype=np.float64)        # its orientation now
         self.ref_xy = None if self.pos is None else self.pos[:2].copy()    # where the last step asked it to be (horizontally)
+        self.ref_z = None if self.pos is None else float(self.pos[2])      # ... and vertically
         self.yaw_limited_steps = 0                                  # steps where the yaw guard held the command back
         if getattr(self, "wrist_rot", None) is None:                # camera of the server's robot (asked once)
             robot = self.env.debug("robot_info")
@@ -493,8 +496,12 @@ class Session:
             if norm > lead_xy:
                 error = error * (lead_xy / norm)
             sent[:2] += error
+        lead_z = getattr(self.args, "z_lead_mm", 0.0) * 1e-3
+        if lead_z > 0 and self.pos is not None and self.yaw != 0.0:    # the turn also pushes the fingertip down: hold its height, W / S move what is held (their move is in `sent`)
+            sent[2] += float(np.clip(self.ref_z - self.pos[2], -lead_z, lead_z))
         if self.pos is not None:
             self.ref_xy = self.pos[:2] + sent[:2]
+            self.ref_z = float(self.pos[2] + sent[2])
         r = self.env.teleop_step(sent, target_quat, self.args.cmd_gain, self.args.max_joint_step, getattr(self.args, "ik_iterations", 1))
         if r.get("pose") is not None:
             self.pos, self.quat = r["pose"]
@@ -749,6 +756,9 @@ def main():
     p.add_argument("--pos-lead-mm", type=float, default=3.0,
                    help="Once the hand is turned, its horizontal position is held: the error left by the last step (hand drift) is corrected, up to this many mm per step "
                         "(on top of your own move). 0 = off, as before (the hand drifted 25-35 mm over 180 degrees). Needs a server that sends the fingertip pose.")
+    p.add_argument("--z-lead-mm", type=float, default=3.0,
+                   help="Once the hand is turned, its height is held too: the error left by the last step is corrected, up to this many mm per step (W / S still move it). 0 = off. "
+                        "Without it the IK pushed the fingertip down by 0.1 mm per degree turned (scripts/demos/tmp_thread_check.py: 0.004 mm per degree with it, in the air).")
     p.add_argument("--ik-iterations", type=int, default=1,
                    help="Damped solves of the IK per step (1 = FORGE's single one). A turn of the hand with one solve pushes the fingertip down by 0.2-0.3 mm per step (seen on NutThread: the "
                         "nut went down while turning with no W / S pressed); 3 solves bring it back to the position it was asked for (scripts/demos/tmp_thread_check.py measures it).")

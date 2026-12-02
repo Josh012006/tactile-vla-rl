@@ -368,6 +368,47 @@ def test_a_turned_hand_is_brought_back_to_where_it_was_but_a_hand_that_never_tur
     assert np.linalg.norm(capped.env.sent[-1][0][:2]) == pytest.approx(0.003, abs=1e-6)
 
 
+class FakeSinkingHand(FakeHand):
+    """FakeHand whose turn also pushes the fingertip down by `sink_mm` per step (what the single IK solve did)."""
+
+    def __init__(self, sink_mm=0.1, **kw):
+        super().__init__(drift_mm=0.0, **kw)
+        self.sink = sink_mm * 1e-3
+
+    def teleop_step(self, delta, quat, cmd_gain, max_joint_step, ik_iterations=1):
+        before = self.quat.copy()
+        out = super().teleop_step(delta, quat, cmd_gain, max_joint_step)
+        if not np.allclose(before, self.quat) or not np.allclose(self.quat, self.quat0):
+            self.pos = self.pos + [0.0, 0.0, -self.sink]
+        return {**out, "pose": (self.pos.copy(), self.quat.copy())}
+
+
+def test_a_turned_hand_keeps_its_height_and_w_s_move_what_is_held(client):
+    held = _hand_session(client, FakeSinkingHand(limit_deg=300.0), z_lead_mm=3.0)
+    for _ in range(60):
+        held.step(np.zeros(3), -np.deg2rad(1.0))
+    assert abs(held.pos[2]) * 1000 < 0.5                                                                   # 60 steps of 0.1 mm = 6 mm of sinking if nothing held it
+    free = _hand_session(client, FakeSinkingHand(limit_deg=300.0), z_lead_mm=0.0)
+    for _ in range(60):
+        free.step(np.zeros(3), -np.deg2rad(1.0))
+    assert free.pos[2] * 1000 == pytest.approx(-6.0, abs=0.3)                                              # off: the old behaviour
+    moving = _hand_session(client, FakeSinkingHand(limit_deg=300.0), z_lead_mm=3.0)
+    moving.step(np.zeros(3), -np.deg2rad(1.0))
+    z0 = moving.pos[2]
+    for _ in range(10):
+        moving.step(np.array([0.0, 0.0, -0.001]), -np.deg2rad(1.0))                                        # S held while turning: it goes down by what was asked, not held back
+    assert (moving.pos[2] - z0) * 1000 == pytest.approx(-10.0, abs=1.0)
+    still = _hand_session(client, FakeSinkingHand(sink_mm=0.0), z_lead_mm=3.0)
+    still.step(np.array([0.0, 0.0, -0.002]))                                                               # no turn: the operator's move, exactly
+    assert still.env.sent[-1][0][2] == pytest.approx(-0.002)
+    capped = _hand_session(client, FakeSinkingHand(sink_mm=0.0, limit_deg=300.0), z_lead_mm=3.0)
+    capped.step(np.zeros(3), np.deg2rad(1.0))
+    capped.env.pos = capped.env.pos + [0.0, 0.0, -0.02]                                                    # pushed 20 mm down: the correction is the lead at most
+    capped.pos = capped.env.pos.copy()
+    capped.step(np.zeros(3), np.deg2rad(1.0))
+    assert capped.env.sent[-1][0][2] == pytest.approx(0.003, abs=1e-6)
+
+
 def test_a_server_that_does_not_send_the_pose_gets_no_guard_and_no_stale_correction(client):
     env = FakeTeleopEnv()                                                                                  # its fingertip_pose has no position and its steps no pose
     args = SimpleNamespace(view="wrist", flip_x=False, flip_y=False, rotate_deg=0.0, cmd_gain=1.0, max_joint_step=0.05, max_steps=100, out_dir="x",
@@ -539,7 +580,8 @@ class FakeThreadEnv:
         return {"extra/peg_socket_offset": off.astype(np.float32), "extra/ft_force": np.zeros(3, np.float32)}
 
     def status(self):
-        return SimpleNamespace(done=False, inserted=False)
+        inserted = bool(self.observation()["extra/peg_socket_offset"][2] < 0.00075 and np.rad2deg(self.yaw) < -95.0)       # FORGE: z below 0.75 mm and the hand yaw past the start
+        return SimpleNamespace(done=False, inserted=inserted)
 
     def debug(self, kind, **kw):
         from scripts.demos import yaw_check as Y
@@ -564,17 +606,21 @@ class FakeThreadEnv:
 def test_the_temporary_thread_check_tells_a_drift_from_a_thread(tmp_path, monkeypatch, capsys):
     from scripts.demos import tmp_thread_check as T
     monkeypatch.setattr(T, "SingleEnv", FakeThreadEnv)
-    assert T.main(["--out", str(tmp_path), "--configs", "1", "6", "1+holdz", "--total-deg", "40", "--air-deg", "20", "--fit-deg", "20", "--settle-steps", "3"]) == 0
+    assert T.main(["--out", str(tmp_path), "--configs", "1", "6", "1+holdz", "--total-deg", "110", "--air-deg", "20", "--fit-deg", "20", "--settle-steps", "3"]) == 0
     out = capsys.readouterr().out
     result = json.loads((tmp_path / "tmp_thread_check.json").read_text())
     by = {s["label"]: s for s in result["summaries"]}
-    assert set(by) == {"air 1", "thread 1", "air 6", "thread 6", "air 1+holdz", "thread 1+holdz"}
+    assert set(by) == {"air 1", "thread 1", "air 6", "thread 6", "air 1+holdz", "thread 1+holdz", "success push 2", "success push 4", "success push 2 + S 0.3"}
     assert by["air 1"]["descent_mm_per_deg"] == pytest.approx(0.1, abs=0.005) and by["thread 6"]["descent_mm_per_deg"] == pytest.approx(0.1 / 6, abs=0.005)
     assert by["thread 1"]["verdict"].startswith("descent far above") and by["thread 6"]["verdict"].startswith("in between")
     assert abs(by["thread 1+holdz"]["descent_mm_per_deg"]) < 0.002 and by["thread 1+holdz"]["verdict"].startswith("no descent")      # holding z cancels the drift (and would cancel a thread too: the table says it)
     assert by["thread 1"]["reached_plane"] is True and by["thread 1"]["nut_offset_z_start_mm"] < 1.0                                  # the descent did what W / S do, xy first
     assert by["thread 1"]["settle_creep_mm"] == pytest.approx(0.0, abs=1e-6) and by["air 1"]["turned_deg"] == pytest.approx(-20.0, abs=0.1)
-    assert "TEMPORARY" in out and "verdict" in out and (tmp_path / "tmp_thread_check.json").is_file()
+    good = by["success push 2"]                                                                              # the demo protocol: centred, pushed to the plane, turned with z held
+    assert good["success"] is True and good["longest_inserted_run"] >= 5 and good["reached_plane"] is True and good["nut_offset_z_start_mm"] < 0.3
+    assert good["verdict"].startswith("FORGE success reached and kept")
+    assert by["success push 2 + S 0.3"]["nut_offset_z_end_mm"] < good["nut_offset_z_end_mm"] - 10.0                       # S held 0.3 mm per step for 110 steps goes down 33 mm: the check reports it
+    assert "TEMPORARY" in out and "verdict" in out and "success push 2" in out and (tmp_path / "tmp_thread_check.json").is_file()
     assert T.parse_config("3") == (3, False) and T.parse_config("1+holdz") == (1, True)
 
 
