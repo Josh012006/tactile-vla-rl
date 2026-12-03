@@ -168,8 +168,9 @@ TURN_DEG_PER_STEP = 1.0   # at 3 degrees per step the wrist turned only 1.1 degr
 TURN_YAW_LEAD_DEG = 3.0   # the commanded yaw never leads the yaw the hand reached by more than this (the wrist has a limit: no wind-up)
 TURN_MAX_DEG = 200.0      # never command more than this clockwise: FORGE's window is ~93 to ~218 degrees, success ends the episode long before. 150 was too short for seed 1020 of the scripted NutThread demos: the hand
                           # stopped at 152 degrees with the nut at z = 0.8 mm (FORGE asks for 0.75), after it had still gone down from 1.4 mm during the turn
-TURN_SEATED_XY_MM, TURN_SEATED_Z_MM = 2.0, 1.0   # the nut is also seated when it is this close to the bottom (z, mm) and this close to the axis (xy, mm; FORGE's success asks xy < 2.5): `turn` starts, whatever the x y error.
-                          # Seed 1022: the nut went to the bottom (z = 0.8 mm) but stopped 1.8 mm off the axis, which the hand cannot correct; `insert` waited for 0.5 mm for 390 steps and the hand never turned
+TURN_SEATED_XY_MM, TURN_SEATED_Z_MM = 2.0, 1.5   # the nut is also seated when it is this close to the bottom (z, mm) and this close to the axis (xy, mm; FORGE's success asks xy < 2.5): `turn` starts, whatever the x y error.
+                          # Seed 1022: the nut went to the bottom (z = 0.8 mm) but stopped 1.8 mm off the axis, which the hand cannot correct; `insert` waited for 0.5 mm for 390 steps and the hand never turned.
+                          # Seed 1044: the same, at xy = 0.98 mm and z = 1.02 mm (a first limit of 1.0 mm missed it by 0.02 mm), hence 1.5 like --turn-z-mm
 TURN_Z_LEAD_MM = 3.0      # largest correction (mm) of the fingertip height per step while turning
 TURN_PRESS_MM = 1.0       # press (mm per step) on the nut while turning ...
 TURN_PRESS_FLOOR_MM = 6.0 # ... only while the offset z is above -this (the pads touch the base of the bolt at about -7.4 mm)
@@ -745,7 +746,7 @@ def main(argv=None):
           f" | descend xy {args.descend_max_xy_mm:g} z {args.descend_max_z_mm:g}"
           f" | insert xy {args.insert_max_xy_mm:g} z {args.insert_max_z_mm:g}   hover margin {args.hover_margin_mm:g} mm")
     if args.task == "nut_thread":
-        print(f"turn (after the insert, nut centred to {args.turn_xy_mm:g} mm and below {geom['success_z'] * 1000:.2f} mm): {args.turn_deg_per_step:g} deg per step clockwise "
+        print(f"turn (after the insert, nut centred to {args.turn_xy_mm:g} mm and below {args.turn_z_mm:g} mm, or within {args.turn_seated_xy_mm:g} mm and below {args.turn_seated_z_mm:g} mm): {args.turn_deg_per_step:g} deg per step clockwise "
               f"(never {args.turn_yaw_lead_deg:g} deg ahead of the hand, at most {args.turn_max_deg:g} deg) | height held to {args.turn_z_lead_mm:g} mm per step "
               f"| press {args.turn_press_mm:g} mm per step above z = -{args.turn_press_floor_mm:g} mm")
 

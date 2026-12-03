@@ -350,8 +350,8 @@ def test_the_nut_gets_a_fifth_waypoint_that_takes_over_once_it_is_centred_and_do
 
 
 def test_a_nut_that_is_seated_takes_the_turn_even_when_it_stopped_off_the_axis():
-    insert = collect.make_waypoints(0.025, 0.0002, turn_at=(0.0005, 0.0015, 0.002, 0.001))[3]
-    assert insert.reached(np.array([0.0018, 0.0, 0.0008]))                                                           # seed 1022: 1.8 mm off at 0.8 mm
+    insert = collect.make_waypoints(0.025, 0.0002, turn_at=(0.0005, 0.0015, 0.002, 0.0015))[3]
+    assert insert.reached(np.array([0.0018, 0.0, 0.0008])) and insert.reached(np.array([0.00098, 0.0, 0.00102]))             # seed 1022: 1.8 mm off at 0.8 mm; seed 1044: 0.98 mm at 1.02 mm
     assert not insert.reached(np.array([0.0018, 0.0, 0.0030])) and not insert.reached(np.array([0.0030, 0.0, 0.0008]))   # not down yet / too far from the axis
     assert collect.make_waypoints(0.025, 0.0002, turn_at=(0.0005, 0.0015))[3].reached(np.array([0.0018, 0.0, 0.0008])) is False   # without the last two numbers: the old rule
 
