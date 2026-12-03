@@ -82,6 +82,8 @@ class FakeDemoEnv:
             return {"fingertip_pos": hand, "fingertip_quat": q(1.83 + turn), "held_pos": hand + [0.0, 0.0, -0.01], "held_quat": q(1.83 + turn / 3),
                     "fixed_pos": np.array([0.5, 0.0, 0.05]), "fixed_quat": q(0.0), "body_pos": body, "body_names": ["panda_hand", "panda_leftfinger", "panda_rightfinger"],
                     "geometry": {"task": "nut_thread", "held_height": 0.01, "fixed_base_height": 0.01, "fixed_height": 0.025, "thread_pitch": 0.002}}
+        if kind == "peg_pose":               # the held object: 30 mm from the fingertip, 30 mm below it, upright
+            return {"pos": np.array([0.03, 0.0, -0.03]), "axis": np.array([0.0, 0.0, 1.0])}
         if kind == "task_geometry":
             return {"task": self.task, "hole_depth": 0.025, "success_xy": 0.0025, "success_z": self.success_z}
         if kind == "ik_joint_target":
@@ -194,6 +196,22 @@ class FakeEntryWedgeEnv(FakeStuckGearEnv):
         elif self.entries == 0 and self.offset[2] < 0.028:
             self.entries, self.wedged, self.frozen_xy = 1, True, np.array([0.0008, 0.0])
             self.offset[2], self.offset[:2] = max(self.offset[2], 0.024), self.frozen_xy
+
+
+class FakeDeepHardStopEnv(FakeStuckGearEnv):
+    """The gear of seeds 101 and 104 (pilots 4, 5 and 6): it stops at 10.2 mm whatever the hand does while it presses (turning or not), and goes on once it was lifted 2 mm above that height."""
+    TEETH_DEG, BLOCK_Z = (1e9, 1e9 + 1.0), 0.0102
+
+    def reset(self, seed):
+        self.__dict__.pop("BLOCK_Z", None)
+        self.touched = False
+        return super().reset(seed)
+
+    def step(self, action):
+        super().step(action)
+        self.touched = self.touched or self.offset[2] <= self.__class__.BLOCK_Z + 1e-4
+        if self.touched and self.offset[2] >= self.__class__.BLOCK_Z + 0.002:
+            self.BLOCK_Z = 1e9
 
 
 class FakeSeatedOffAxisNutEnv(FakeNutEnv):
@@ -474,10 +492,35 @@ def test_a_gear_wedged_on_the_entry_of_the_shaft_is_lifted_centred_and_pressed_a
     assert z.max() > 0.029 and z[int(np.argmax(z > 0.0285)):].min() < 0.001                              # it went back above the tip, then all the way down
 
 
+def test_a_gear_held_at_a_height_is_lifted_a_little_turned_in_the_air_and_pressed_again(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeDeepHardStopEnv)
+    out = tmp_path / "hop"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5"])
+    r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
+    assert r["success"] and r["search_hops"] >= 1 and r["search_retreats"] == 0 and not r["search_gave_up"]
+    assert len(r["grasp_offset_mm"]) == 3 and r["held_tilt_deg"] == 0.0                                   # the grasp is logged for every GearMesh episode
+    z = np.load(sorted(out.glob("ep_*.npz"))[0])["peg_socket_offset"][:, 2]
+    after = z[int(np.argmax(z < 0.0103)):]                                                                # from the first time it is held
+    assert after.max() < 0.0102 + 0.005 and after.max() > 0.0125 and after.min() < 0.001                  # it went up a few mm only (not back above the tip), then all the way down
+
+
+def test_without_a_hop_left_a_gear_held_at_a_height_gives_up(monkeypatch, tmp_path, capsys):
+    use_fake(monkeypatch, FakeDeepHardStopEnv)
+    collect.main(["--task", "gear_mesh", "--out", str(tmp_path / "nohop"), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--search-hops", "0", "--save-failures"])
+    assert "gave up" in capsys.readouterr().out
+
+
+def test_search_progress_hops_below_the_entry_zone_when_a_hop_is_left():
+    stuck = [0.0102] * 80
+    assert collect.search_progress(stuck, 50, 0.001, False, 3, 6) == "hop"
+    assert collect.search_progress(stuck, 50, 0.001, False, 3, 0) == "give_up"
+    assert collect.search_progress(stuck, 50, 0.001, True, 3, 6) == "retreat"
+
+
 def test_without_a_retry_left_a_wedged_gear_stops_turning_and_the_demo_fails(monkeypatch, tmp_path, capsys):
     use_fake(monkeypatch, FakeEntryWedgeEnv)
     out = tmp_path / "noretry"
-    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--search-retries", "0", "--save-failures"])
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--search-retries", "0", "--search-hops", "0", "--save-failures"])
     assert "gave up" in capsys.readouterr().out
 
 
