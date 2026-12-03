@@ -214,6 +214,26 @@ class FakeDeepHardStopEnv(FakeStuckGearEnv):
             self.BLOCK_Z = 1e9
 
 
+class FakeJammedGearEnv(FakeDeepHardStopEnv):
+    """Pilot 7 (seed 104): once the gear is held at 10.2 mm, a lift of less than JAM_LIFT (4 mm asked per step: the old cap was 3) does not move the arm at all."""
+    JAM_LIFT = 0.004
+
+    def plant(self, action):
+        if self.touched and self.offset[2] <= 0.0102 + 1e-3 and 0.0 < action[2] - self.q[2] < self.JAM_LIFT:
+            action = action.copy()
+            action[2] = self.q[2]
+        return super().plant(action)
+
+
+class FakeNeverLiftedGearEnv(FakeDeepHardStopEnv):
+    """A gear that no lift frees."""
+    def plant(self, action):
+        if self.touched and action[2] > self.q[2]:
+            action = action.copy()
+            action[2] = self.q[2]
+        return super().plant(action)
+
+
 class FakeSeatedOffAxisNutEnv(FakeNutEnv):
     """The nut of seed 1022 (scripted NutThread): it goes to the bottom (below 1.5 mm) but stops 1.8 mm off the axis, which nothing the hand does corrects."""
     def step(self, action):
@@ -501,7 +521,23 @@ def test_a_gear_held_at_a_height_is_lifted_a_little_turned_in_the_air_and_presse
     assert len(r["grasp_offset_mm"]) == 3 and r["held_tilt_deg"] == 0.0                                   # the grasp is logged for every GearMesh episode
     z = np.load(sorted(out.glob("ep_*.npz"))[0])["peg_socket_offset"][:, 2]
     after = z[int(np.argmax(z < 0.0103)):]                                                                # from the first time it is held
-    assert after.max() < 0.0102 + 0.005 and after.max() > 0.0125 and after.min() < 0.001                  # it went up a few mm only (not back above the tip), then all the way down
+    assert after.max() < 0.0102 + 0.009 and after.max() > 0.0125 and after.min() < 0.001                  # it went up by 3 to 8 mm only (the lift aims 8 mm higher than the hop, one step is enough in this fake), not back above the tip, then all the way down
+
+
+def test_the_lift_of_a_hop_is_strong_enough_to_free_a_gear_held_by_the_teeth(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeJammedGearEnv)
+    out = tmp_path / "jam"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5"])
+    r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
+    assert r["success"] and r["search_hops_lifted"] >= 1
+
+
+def test_a_hop_that_cannot_lift_the_gear_is_dropped_after_its_timeout_and_tried_again(monkeypatch, tmp_path, capsys):
+    use_fake(monkeypatch, FakeNeverLiftedGearEnv)
+    collect.main(["--task", "gear_mesh", "--out", str(tmp_path / "never"), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--save-failures", "--hop-timeout-steps", "10"])
+    r = json.loads((tmp_path / "never" / "index.jsonl").read_text().splitlines()[0]) if (tmp_path / "never" / "index.jsonl").read_text().strip() else None
+    out = capsys.readouterr().out
+    assert "[FAIL]" in out and "0 lifted" in out and "6 hop(s)" in out
 
 
 def test_without_a_hop_left_a_gear_held_at_a_height_gives_up(monkeypatch, tmp_path, capsys):

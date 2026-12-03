@@ -81,15 +81,16 @@ def test_each_new_task_has_a_pi05_and_a_pi0_fast_experiment_on_its_own_demos_and
     from src.models.interface import ROOT, apply_overrides, load_model_cfg, norm_stats_source
     from src.models.settings import parse_model_settings
     files = new_experiments()
-    assert [f"{f.parent.name}/{f.stem}" for f in files] == sorted(f"{t}/{m}_lora_teleop" for t in NEW_TASKS for m in ("pi05", "pi0_fast"))
+    kinds = {"gear_mesh": ("teleop",), "nut_thread": ("teleop", "scripted", "noisy")}                       # the demonstration types each task has experiments for
+    assert sorted(f"{f.parent.name}/{f.stem}" for f in files) == sorted(f"{t}/{m}_lora_{k}" for t in NEW_TASKS for m in ("pi05", "pi0_fast") for k in kinds[t])
     for f in files:
         exp = cli.load_experiment(f)
         task = f.parent.name                                                                                # the folder says the task
-        model = f.stem.removesuffix("_lora_teleop")
+        model, kind = f.stem.split("_lora_")
         camel = "".join(p.capitalize() for p in task.split("_"))
         assert exp["name"] == f"{task}_{f.stem}_seed{exp['set']['seed']}" and exp["model"] == model and exp["full"] is False
         assert exp["task"] == f"configs/task/{task}_forge.yaml" and (REPO / exp["task"]).is_file()
-        assert exp["demos"] == [f"demos/isaaclab/Forge{camel}_Robotiq_teleop"]
+        assert exp["demos"] == [f"demos/isaaclab/Forge{camel}_Robotiq_{kind}"]
         assert exp["set"]["output_root"] == f"runs/sft/{task}" and exp["set"]["seed"] == 42
         assert sft.load_config(overrides=exp["set"]).output_root == f"runs/sft/{task}"
         cfg = load_model_cfg(model)
@@ -97,7 +98,7 @@ def test_each_new_task_has_a_pi05_and_a_pi0_fast_experiment_on_its_own_demos_and
         settings = parse_model_settings(merged)
         assert settings.any_lora and not settings.active_touch
         stats = norm_stats_source(merged)
-        assert stats == (ROOT / "assets" / "norm_stats" / task, f"{model}_teleop")   # THIS task's demonstrations' statistics, not PegInsert's
+        assert stats == (ROOT / "assets" / "norm_stats" / task, f"{model}_{kind}")   # THIS task's demonstrations' statistics, not PegInsert's
 
 
 def test_the_prompt_of_the_demonstrations_has_to_be_the_one_of_the_task_yaml(tmp_path):
