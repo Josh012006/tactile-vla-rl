@@ -46,10 +46,10 @@ GearMesh and NutThread: the training length, the number of demonstrations and th
 |---|---|---|---|---|
 | `gear_mesh/pi05_lora_teleop.yaml` | `gear_mesh_pi05_lora_teleop_seed42` | pi0.5 | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi05_teleop`, to compute first (`docs/demos.md`) |
 | `gear_mesh/pi0_fast_lora_teleop.yaml` | `gear_mesh_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi0_fast_teleop`, to compute first |
-| `nut_thread/pi05_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi05_lora_<set>_seed42` | pi0.5 | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi05_<set>`, 16 steps, to compute first |
-| `nut_thread/pi0_fast_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi0_fast_lora_<set>_seed42` | pi0-FAST | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi0_fast_<set>`, 10 steps, to compute first |
+| `nut_thread/pi05_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi05_lora_<set>_seed42` | pi0.5 | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi05_<set>`, 16 steps, computed on the demonstrations of the set |
+| `nut_thread/pi0_fast_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi0_fast_lora_<set>_seed42` | pi0-FAST | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi0_fast_<set>`, 10 steps, computed on the demonstrations of the set |
 
-Every statistics file is computed on the demonstrations of the run, so the files of these two tasks exist only once their teleoperated demonstrations do (`docs/demos.md`). The runs of PegInsert before this rule
+Every statistics file is computed on the demonstrations of the run, so the files of NutThread exist (one per model and demonstration type) and those of GearMesh exist only once its teleoperated demonstrations do (`docs/demos.md`). The runs of PegInsert before this rule
 (pi0.5 scripted and teleop with the noisy set's statistics, pi0-FAST with the checkpoint's own, DROID's) are in `runs/sft/peg_insert/archive/`, under their old names, and stay as references; they are not comparable one to one with the new ones.
 The pi0.5 noisy runs of seeds 42, 43 and 44 used the statistics of their own demonstrations (the same file): they follow the rule and stay in `runs/sft/peg_insert/`.
 
