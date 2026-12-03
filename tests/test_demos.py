@@ -155,6 +155,24 @@ class FakeStuckGearEnv(FakeNutEnv):
         return FakeDemoEnv.is_inserted(self)
 
 
+class FakeNarrowTeethEnv(FakeStuckGearEnv):
+    """The teeth of the gear in pilot 9: the gear goes down only when the hand is within +/- 0.7 degrees of a position that comes back every 9 degrees (PHASE, then every PITCH). Turning by 10 degrees
+    in the air (the hop) falls on the same place again and again; a small continuous sweep finds it."""
+    PITCH, PHASE, WIDTH = 9.0, -4.0, 0.7
+
+    def open(self, yaw_rad):
+        return abs((np.rad2deg(yaw_rad) - self.PHASE + self.PITCH / 2) % self.PITCH - self.PITCH / 2) <= self.WIDTH
+
+    def plant(self, action):
+        action = FakeNutEnv.plant(self, action)
+        rot = lambda a: np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+        self.offset[:2] += (rot(action[3]) - rot(self.q[3])) @ self.LEVER
+        self.blocked = (not self.open(action[3])) and self.offset[2] >= self.BLOCK_Z - 1e-9
+        if self.blocked:
+            action[2] = self.q[2] + max(action[2] - self.q[2], self.BLOCK_Z - self.offset[2])
+        return action
+
+
 class FakeSteadyErrorGearEnv(FakeStuckGearEnv):
     """The stuck gear of pilot 3: once it is on the tip of the shaft (below 26 mm) the arm cannot bring the gear closer than 0.5 mm to the axis (xy hovered at 0.4 to 0.65 mm in the three failures)."""
     FLOOR = 0.0005
@@ -476,7 +494,7 @@ def test_a_gear_caught_on_the_teeth_and_1_5_mm_off_the_axis_is_still_pressed_and
 def test_a_gear_stopped_by_its_teeth_is_found_by_turning_the_hand_one_way(monkeypatch, tmp_path):
     use_fake(monkeypatch, FakeStuckGearEnv)
     out = tmp_path / "stuck"
-    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "2", "--seed", "5", "--search-hops", "0"])      # the old search, turning the hand while pressing
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "2", "--seed", "5", "--search-hops", "0", "--sweep-amplitude-deg", "0"])      # the old search, turning the hand one way while pressing
     index = [json.loads(line) for line in (out / "index.jsonl").read_text().splitlines()]
     assert len(index) == 2 and all(r["success"] for r in index)
     r = index[0]
@@ -491,6 +509,32 @@ def test_a_gear_stopped_by_its_teeth_is_found_by_turning_the_hand_one_way(monkey
     assert np.all(np.sign(moving) == np.sign(moving[0]))                                              # one way until the teeth were found: no jolt between two directions
 
 
+def test_the_sweep_goes_both_ways_with_a_growing_amplitude():
+    legs = np.rad2deg(collect.sweep_schedule(12.0, 3.0))
+    assert np.allclose(legs, [3, -3, 6, -6, 9, -9, 12, -12])
+    assert np.allclose(np.rad2deg(collect.sweep_schedule(5.0, 3.0)), [3, -3, 5, -5])                      # never beyond the maximum
+
+
+@pytest.mark.parametrize("phase", [-4.0, 5.0, -7.0, 2.0])
+def test_a_small_sweep_finds_the_teeth_where_a_ten_degree_hop_never_does(monkeypatch, tmp_path, phase):
+    monkeypatch.setattr(FakeNarrowTeethEnv, "PHASE", phase)
+    use_fake(monkeypatch, FakeNarrowTeethEnv)
+    out = tmp_path / "sweep"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5"])
+    r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
+    assert r["success"] and r["sweeps"] == 1 and r["search_hops"] == 0 and not r["search_gave_up"]       # no lift: the hand turned by a few degrees while pressing
+    assert max(abs(v) for v in r["search_range_deg"]) <= 12.5                                           # never further than the amplitude
+
+
+def test_a_hop_of_ten_degrees_falls_on_the_same_teeth_every_time(monkeypatch, tmp_path, capsys):
+    """Pilot 9 (seed 103): 10 hops of 10 degrees, +94 degrees, the same stop at 9 to 10 mm every time. With a pitch of 9 to 10 degrees the gear comes back to the same place."""
+    monkeypatch.setattr(FakeNarrowTeethEnv, "PITCH", 10.0)
+    monkeypatch.setattr(FakeNarrowTeethEnv, "PHASE", 5.0)
+    use_fake(monkeypatch, FakeNarrowTeethEnv)
+    collect.main(["--task", "gear_mesh", "--out", str(tmp_path / "alias"), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--save-failures", "--sweep-amplitude-deg", "0"])
+    assert "[FAIL]" in capsys.readouterr().out
+
+
 def test_the_search_goes_on_while_the_gear_sinks_and_stops_when_it_does_not():
     sinking = [0.020 - 0.00004 * i for i in range(60)]                           # 0.04 mm per step: 2 mm over 50 steps (seed 101 of pilot 5)
     assert collect.search_progress(sinking, 50, 0.001, False, 3) == "continue"
@@ -501,13 +545,12 @@ def test_the_search_goes_on_while_the_gear_sinks_and_stops_when_it_does_not():
     assert collect.search_progress(flat[:50], 50, 0.001, True, 3) == "continue"   # not enough steps of turning yet
 
 
-def test_a_gear_wedged_on_the_entry_of_the_shaft_is_lifted_above_the_tip_turned_and_pressed_again(monkeypatch, tmp_path):
+def test_a_gear_wedged_on_the_entry_of_the_shaft_is_lifted_above_the_tip_centred_and_pressed_again(monkeypatch, tmp_path):
     use_fake(monkeypatch, FakeEntryWedgeEnv)
     out = tmp_path / "entry"
     collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5"])
     r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
-    assert r["success"] and r["search_hops"] >= 1 and r["search_retreats"] == 0 and not r["search_gave_up"]   # the stall on the entry is a hop: no turn while pressing
-    assert r["search_steps"] == 0
+    assert r["success"] and r["search_retreats"] == 1 and r["sweeps"] == 0 and not r["search_gave_up"]       # the stall on the entry is a retreat above the tip, not a sweep
     z = np.load(sorted(out.glob("ep_*.npz"))[0])["peg_socket_offset"][:, 2]
     assert z.max() > 0.029 and z[int(np.argmax(z > 0.0285)):].min() < 0.001                              # it went back above the tip, then all the way down
 
@@ -534,7 +577,7 @@ def test_the_lift_of_a_hop_is_strong_enough_to_free_a_gear_held_by_the_teeth(mon
 
 def test_a_hop_that_cannot_lift_the_gear_is_dropped_after_its_timeout_and_tried_again(monkeypatch, tmp_path, capsys):
     use_fake(monkeypatch, FakeNeverLiftedGearEnv)
-    collect.main(["--task", "gear_mesh", "--out", str(tmp_path / "never"), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--save-failures", "--hop-timeout-steps", "10"])
+    collect.main(["--task", "gear_mesh", "--out", str(tmp_path / "never"), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--save-failures", "--hop-timeout-steps", "10", "--sweep-amplitude-deg", "0"])
     r = json.loads((tmp_path / "never" / "index.jsonl").read_text().splitlines()[0]) if (tmp_path / "never" / "index.jsonl").read_text().strip() else None
     out = capsys.readouterr().out
     assert "[FAIL]" in out and "0 lifted" in out and "10 hop(s)" in out
