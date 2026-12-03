@@ -169,10 +169,12 @@ class ForgeSim:
         # Setting `camera_check` (0 = off): after every reset each camera's pose is compared with where the physics puts it and set again if it is off (see _check_cameras).
         self.camera_check = bool(int(camera_check))
         self.camera_check_counts = {"resets": 0, "repaired": {"wrist": 0, "exterior": 0}}      # debug op `camera_check` reports them
+        self._last_repair = None                                                              # TEMP-WRIST: what the check saw and did in the last reset (None = nothing to repair)
         self._wrist_link_init = self._wrist_link_pose()                          # TEMP-WRIST: where the mount link of the wrist camera is before the first reset (the robot's spawn pose)
 
     # -- SimAdapter ------------------------------------------------------------------------------------------------------
     def reset(self, seed: int):
+        self._last_repair = None
         run = lambda: self.env.reset_lockstep(seed=int(seed), passes=self.reset_passes, parking_steps=self.reset_parking_steps,
                                               rebuild=self.reset_rebuild)
         if self._trace_armed:
@@ -218,6 +220,8 @@ class ForgeSim:
         import isaaclab.sim as sim_utils
         stage = usdrt.Usd.Stage.Attach(sim_utils.get_current_stage_id())
         cams = {name: cam for name, (cam, _) in self._camera_expected_positions().items()}
+        self._last_repair = {"cameras": list(bad), "error_mm": {n: errors[n] for n in bad},          # TEMP-WRIST: the images the cameras held before the repair
+                             "images": {n: cams[n].data.output["rgb"].detach().cpu().numpy().astype(np.uint8) for n in bad}}
         for name in bad:
             view = cams[name]._view
             for path in view.prim_paths:
@@ -228,6 +232,7 @@ class ForgeSim:
         self.env.sim.render()
         for name in bad:
             cams[name].update(self.env.physics_dt, force_recompute=True)       # the camera buffer is read from the last render
+        self._last_repair["error_after_mm"] = {n: float(e.max()) for n, e in self.camera_errors_mm().items() if n in bad}      # TEMP-WRIST
         print(f"[env_server] CAMERA CHECK: after the reset {', '.join(f'{n} camera {errors[n]:.0f} mm from where it should be' for n in bad)}; "
               f"its pose in Fabric was set again from USD", flush=True)
 
@@ -490,7 +495,7 @@ class ForgeSim:
         """TEMP-WRIST: what the debug ops `camera_check` and `wrist_repair` return: image scores, the check's counters, and the camera prims against the physics."""
         env = self.env
         return {"scores": self.wrist_scores().astype(np.float32), "counts": {"resets": self.camera_check_counts["resets"], **self.camera_check_counts["repaired"]},
-                "camera_check": self.camera_check, "camera_error_mm": self.camera_errors_mm(),
+                "camera_check": self.camera_check, "camera_error_mm": self.camera_errors_mm(), "last_repair": self._last_repair,
                 "sensor_prims": len(env._wrist_cam._sensor_prims), "annotators": len(env._wrist_cam._annotators),
                 "wrist_pos_w": env._wrist_cam.data.pos_w.detach().cpu().numpy(), "wrist_pos_expected": self._wrist_pos_expected(),
                 "render_products": self._count_render_products(), **self._wrist_poses()}
