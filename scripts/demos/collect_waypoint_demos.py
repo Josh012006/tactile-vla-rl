@@ -34,12 +34,13 @@ What changes with the task (--task, default peg_insert). The object in the gripp
 
     peg_insert              the four waypoints above. `hole_depth` is the height of the fixed asset the server reports (the socket): offset z = hole_depth is a held object
                             just above it. The success test is FORGE's: xy < 2.5 mm and z below height x success_threshold.
-    gear_mesh               the same, with three changes found by the first pilot on seeds 100 to 104 (1 of 5 meshed): the top of the shaft is ~4 mm above the fixed asset's
-                            height (GEAR_RIM_EXTRA_MM: the fast descent stops above it); `insert` pushes at full speed within 0.4 mm of the axis, fading to nothing at 1.0 mm (a hard gate deadlocked pilot 3), else it keeps its height and
-                            centres; and when `insert` stalls (z down by less than --stall-mm over --stall-steps steps, the gear centred for all of them) the hand turns SLOWLY ONE way
-                            about the vertical (--search-deg-per-step, to --search-max-deg, then the other way) while it keeps pressing, until the gear goes down: the teeth of the gear are not
-                            always in line with the two others and the offset does not tell the yaw. The gear is held ~30 mm from the fingertip: the turn slows down as it leaves the axis
-                            (--search-xy-stop-mm). The index records `search_steps` and `search_range_deg`.
+    gear_mesh               the same, with three changes found by the first pilots on seeds 100 to 104: the top of the shaft is ~4 mm above the fixed asset's
+                            height (GEAR_RIM_EXTRA_MM: the fast descent stops above it); above the shaft `insert` pushes at full speed within 0.4 mm of the axis, fading to nothing at 1.0 mm (a hard gate
+                            deadlocked pilot 3), else it keeps its height and centres, and on the shaft it always pushes at full force; and when `insert` stalls (z down by less than --stall-mm over
+                            --stall-steps steps, the gear on the shaft or centred) the hand turns ONE way about the vertical, at a constant speed (--search-deg-per-step, up to --search-max-deg in total,
+                            never back) while it keeps pressing, until the gear goes down: the teeth of the gear are not always in line with the two others and the offset does not tell the yaw.
+                            The gear is held ~30 mm from the fingertip, so the fingertip is moved to cancel the sideways swing of the turn: the hand turns about the axis of the gear.
+                            The index records `search_steps` and `search_range_deg`.
     nut_thread              the same four waypoints bring the nut onto the bolt (centred to --turn-xy-mm, pressed down to --turn-z-mm: the first pilot stalled the nut at
                             0.9 to 1.0 mm, just above FORGE's 0.75 mm threshold), then a fifth one, `turn`, which is what the teleoperator does with the E key: the hand turns clockwise
                             --turn-deg-per-step per step about the vertical (the same quaternion arithmetic as teleop_client.py: the commanded yaw never leads the
@@ -170,18 +171,20 @@ TURN_Z_LEAD_MM = 3.0      # largest correction (mm) of the fingertip height per 
 TURN_PRESS_MM = 1.0       # press (mm per step) on the nut while turning ...
 TURN_PRESS_FLOOR_MM = 6.0 # ... only while the offset z is above -this (the pads touch the base of the bolt at about -7.4 mm)
 # GearMesh, phase `insert`. The first pilot (seeds 100 to 104): 1 of 5 meshed; the gear stopped on the tip of the shaft with a 1 mm error (z = 23.9 mm, 3 seeds), or half-way down with the teeth against
-# the other gears (z = 12.7 and 9.5 mm). So: (1) the shaft's tip is ~4 mm above the fixed asset's height, the fast descent must stop above it; (2) the insertion waits until the gear is centred;
-# (3) when it stalls, the hand turns back and forth (growing amplitude) while pressing, which is what the operator does to find the teeth.
+# the other gears (z = 12.7 and 9.5 mm). So: (1) the shaft's tip is ~4 mm above the fixed asset's height, the fast descent must stop above it; (2) the insertion waits until the gear is centred
+# before it enters the shaft; (3) once it is on the shaft and stalls, the hand turns ONE way, at a constant speed, while it keeps pressing down at full force: the operator's way of letting the teeth
+# slide into each other. The fourth pilot (3 of 5 failed) showed what a gate on the x y error does there: the push faded out and the turn slowed down as soon as the gear was 1 mm off the axis, which a
+# gear caught on the teeth cannot correct, so the hand neither pressed (0.2 to 0.4 N) nor turned (14 degrees in 263 steps; one gear frozen for 250 steps at 15 mm).
 GEAR_RIM_EXTRA_MM = 4.0   # the gear touched the shaft at z = 23.8 to 23.9 mm for a fixed asset 20 mm high
-GEAR_INSERT_GATE_MM = 0.4 # full downward push while the gear is closer to the shaft than this (mm) ...
+GEAR_INSERT_GATE_MM = 0.4 # above the shaft's tip: full downward push while the gear is closer to the shaft than this (mm) ...
 GEAR_INSERT_FADE_MM = 1.0 # ... the push fades linearly to nothing at this distance (mm). A hard gate at 0.4 mm deadlocked pilot 3: the gear hovered at 0.4 to 0.65 mm of the axis (the arm's steady-state error), so it was never pushed
                           # and the search never started (3 of 5 failed, none turned).
-GEAR_STALL_XY_MM = 1.0    # the insertion counts as stalled (and the search may start) when the gear is within this of the axis (mm) over the stall steps: looser than the push gate, which the gear did not reach
-SEARCH_STALL_MM, SEARCH_STALL_STEPS = 0.5, 8      # stalled = z went down by less than this (mm) over this many steps of `insert`, the gear being centred for all of them
-SEARCH_DEG_PER_STEP, SEARCH_MAX_DEG = 0.6, 15.0   # the search turns the hand ONE way at this speed while pressing, to +/- this angle, then the other way (a triangle, no jolts).
-SEARCH_XY_STOP_MM = 1.0                           # The second pilot (1.5 degrees per step, amplitude growing and reversing at every step) took the gear 5 to 20 mm off the axis: the gear is held
-                                                  # ~30 mm from the fingertip, so a turn of the hand swings it sideways by more than the 0.5 mm per step the x y correction can follow. The turn
-                                                  # slows down as the gear leaves the axis (full speed within the gate, stopped at this distance) and the x y correction catches up.
+GEAR_ON_SHAFT_MM = 1.0    # the gear is on the shaft once it is this far (mm) below the shaft's tip: from there the shaft holds it, the gate no longer applies and the push is always full
+GEAR_STALL_XY_MM = 1.0    # above the shaft the insertion counts as stalled (and the search may start) when the gear is within this of the axis (mm) over the stall steps; on the shaft there is no condition on x y
+SEARCH_STALL_MM, SEARCH_STALL_STEPS = 0.5, 8      # stalled = z went down by less than this (mm) over this many steps of `insert`, the gear being centred (or on the shaft) for all of them
+SEARCH_DEG_PER_STEP, SEARCH_MAX_DEG = 0.6, 60.0   # the search turns the hand ONE way (counter-clockwise) at this speed while pressing, up to this angle in total (a safety limit: the teeth are found long before), never back.
+                                                  # The gear is held ~30 mm from the fingertip, so a turn of the hand about itself swings the gear sideways (the second pilot took it 5 to 20 mm off the axis): the fingertip
+                                                  # is moved to cancel that swing, which makes the hand turn about the axis of the gear.
 TASK_DIRS = {"peg_insert": "ForgePegInsert", "gear_mesh": "ForgeGearMesh", "nut_thread": "ForgeNutThread"}
 
 
@@ -212,14 +215,17 @@ def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, 
     """speed scales the per-step caps of `lift`, `align` and `descend`; `insert` keeps its slow caps.
     turn_at = (xy_tol, z_tol) in m adds the fifth waypoint of NutThread, `turn`: `insert` hands over to it once the nut is centred to xy_tol and below z_tol
     (turn_at[1]), and `turn` holds x, y by the offset (the hand's turn and its height are run_episode's: they are not an offset goal).
-    insert_gate (m): `insert` pushes down at full speed while the object is within this of the axis (GearMesh); None = always pushes (PegInsert, NutThread).
+    insert_gate (m): above the shaft (GearMesh), `insert` pushes down at full speed while the object is within this of the axis; None = always pushes (PegInsert, NutThread).
     insert_fade (m): beyond the gate the push fades linearly to nothing at this distance, then `insert` keeps its height and corrects x y; None = no fade (hard gate at insert_gate).
+    The gate only holds above GEAR_ON_SHAFT_MM below the shaft's tip (the first parameter): once the gear is on the shaft the push is always full, whatever the x y error.
     The first parameter is the height (m) of the top of the fixed object above the target: the fixed asset's height, plus GEAR_RIM_EXTRA_MM for the gear."""
     hover_z = hole_depth + hover_margin                  # offset z of the "above the hole" point
     stop_z = hole_depth + DESCEND_STOP                   # where the fast descent ends
     def insert_goal(o):
         if insert_gate is None:
             return (0.0, 0.0, -INSERT_PUSH)
+        if o[2] < hole_depth - GEAR_ON_SHAFT_MM * 1e-3:                              # on the shaft: it holds the gear, a gear caught on the teeth cannot be centred, so always press
+            return (0.0, 0.0, max(-INSERT_PUSH, o[2] - caps.insert_z))
         xy = np.linalg.norm(o[:2])
         fade = insert_fade if insert_fade is not None and insert_fade > insert_gate else insert_gate
         push = 1.0 if xy <= insert_gate else (0.0 if xy >= fade or fade <= insert_gate else (fade - xy) / (fade - insert_gate))   # 1 = full push, 0 = keep the height
@@ -240,6 +246,12 @@ def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, 
     if turn_at is not None:
         waypoints.append(Waypoint("turn", lambda o: (0.0, 0.0, o[2]), caps.insert_xy, 0.0, lambda o: False))
     return waypoints
+
+
+def swing_of_a_turn(lever, turn_rad):
+    """Where the end of `lever` (x, y: held object minus fingertip, m) moves when the hand turns by `turn_rad` (counter-clockwise, about the vertical through the fingertip): (R - I) lever."""
+    c, s = np.cos(turn_rad), np.sin(turn_rad)
+    return np.array([c * lever[0] - s * lever[1] - lever[0], s * lever[0] + c * lever[1] - lever[1]])
 
 
 # Observation entries saved at every step -> name in the .npz file
@@ -317,7 +329,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         descend_xy=args.descend_max_xy_mm * 1e-3, descend_z=args.descend_max_z_mm * 1e-3,
         insert_xy=args.insert_max_xy_mm * 1e-3, insert_z=args.insert_max_z_mm * 1e-3)
     turns = args.task == "nut_thread"            # NutThread: after the insert, the hand turns (phase `turn`)
-    searches = args.task == "gear_mesh"          # GearMesh: when the insertion stalls, the hand turns back and forth to find the teeth
+    searches = args.task == "gear_mesh"          # GearMesh: when the insertion stalls, the hand turns one way, pressing, to find the teeth
     turn_at = (args.turn_xy_mm * 1e-3, args.turn_z_mm * 1e-3) if turns else None
     rim = geom["hole_depth"] + (args.rim_extra_mm if args.rim_extra_mm is not None else (GEAR_RIM_EXTRA_MM if searches else 0.0)) * 1e-3
     gate = (args.insert_gate_mm if args.insert_gate_mm is not None else GEAR_INSERT_GATE_MM) * 1e-3 if searches else None
@@ -369,12 +381,14 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
             turn_ref_z = hand_z + peg_delta[2]                              # the next step corrects what this one did not reach
             turn_steps += 1
 
-        # GearMesh, stalled `insert`: the teeth of the gear are not in line with the other gears (the offset says nothing about the yaw). The hand turns slowly ONE way while it keeps pressing and
-        # centring (the offset above), to --search-max-deg, then the other way, until the gear goes down: the operator's way of letting the teeth slide into each other. No reversal in between.
+        # GearMesh, stalled `insert` (on the shaft, or centred on its tip): the teeth of the gear are not in line with the other gears (the offset says nothing about the yaw). The hand turns ONE way,
+        # at a constant speed, while it keeps pressing at full force (the `insert` goal), until the gear goes down: the operator's way of letting the teeth slide into each other. Nothing here depends on
+        # the x y error: a gear caught on the teeth cannot be centred, and a turn that waits for it never happens.
         if searches and w.name == "insert":
             z_insert.append(float(offset[2]))
             xy_err = float(np.hypot(offset[0], offset[1]))
-            centred_run = centred_run + 1 if xy_err < args.stall_xy_mm * 1e-3 else 0
+            on_shaft = offset[2] < rim - GEAR_ON_SHAFT_MM * 1e-3
+            centred_run = centred_run + 1 if (on_shaft or xy_err < args.stall_xy_mm * 1e-3) else 0
             if not searching and centred_run >= args.stall_steps and len(z_insert) > args.stall_steps and z_insert[-1 - args.stall_steps] - z_insert[-1] < args.stall_mm * 1e-3:
                 searching = True
             elif searching and len(z_insert) > 3 and z_insert[-4] - z_insert[-1] > 1.5e-3:
@@ -382,16 +396,18 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
             hand = debug("fingertip_pose")
             turned_deg = rotation_since(quat0, hand["quat"])[0]
             search_range = [min(search_range[0], turned_deg), max(search_range[1], turned_deg)]
-            if searching:
-                stop = args.search_xy_stop_mm * 1e-3
-                slow = float(np.clip(1.0 - max(0.0, xy_err - gate) / max(stop - gate, 1e-9), 0.0, 1.0))   # 1 within the gate, 0 at `stop` from the axis
-                yaw_cmd += np.deg2rad(search_dir * args.search_deg_per_step * slow)
-                if abs(np.rad2deg(yaw_cmd)) >= args.search_max_deg:        # end of a stroke: turn the other way
-                    search_dir = -float(np.sign(yaw_cmd))
+            if searching and np.rad2deg(yaw_cmd) < args.search_max_deg:     # one way, constant speed, up to the safety limit
+                yaw_cmd += np.deg2rad(args.search_deg_per_step)
                 search_steps += 1
             lead = np.deg2rad(args.turn_yaw_lead_deg)
             yaw_cmd = float(np.clip(yaw_cmd, np.deg2rad(turned_deg) - lead, np.deg2rad(turned_deg) + lead))
             target_quat = quat_mul(yaw_quat(yaw_cmd), quat0)
+            turn_rad = yaw_cmd - np.deg2rad(turned_deg)                     # what the hand is asked to turn this step
+            if abs(turn_rad) > 1e-9:
+                # The hand turns about the fingertip, the gear is held away from it: it would swing by (R(turn) - I) (gear - fingertip). The fingertip is moved the opposite way, so the gear turns about its own axis.
+                lever = np.asarray(debug("peg_pose")["pos"], np.float64)[:2] - np.asarray(hand["pos"], np.float64)[:2]
+                swing = swing_of_a_turn(lever, turn_rad)
+                peg_delta[:2] -= swing
 
         # The peg is rigidly held, so moving the peg by peg_delta = moving the fingertip by peg_delta.
         # The server returns the 7 absolute joint targets that do it (FORGE's own DLS IK).
@@ -603,12 +619,10 @@ def main(argv=None):
     p.add_argument("--stall-xy-mm", type=float, default=GEAR_STALL_XY_MM,
                    help=f"GearMesh only: the insertion can count as stalled (and the search start) when the gear is within this of the axis (mm). Default {GEAR_STALL_XY_MM:g}.")
     p.add_argument("--stall-mm", type=float, default=SEARCH_STALL_MM, help="GearMesh only: `insert` is stalled when z went down by less than this (mm) ...")
-    p.add_argument("--stall-steps", type=int, default=SEARCH_STALL_STEPS, help="GearMesh only: ... over this many steps, the gear being centred. The hand then turns back and forth.")
+    p.add_argument("--stall-steps", type=int, default=SEARCH_STALL_STEPS, help="GearMesh only: ... over this many steps, the gear being on the shaft (or centred on its tip). The hand then turns one way while it keeps pressing.")
     p.add_argument("--search-deg-per-step", type=float, default=SEARCH_DEG_PER_STEP,
-                   help="GearMesh only: speed (degrees per step) of the slow turn that looks for the teeth, always the same way until --search-max-deg, then the other way.")
-    p.add_argument("--search-max-deg", type=float, default=SEARCH_MAX_DEG, help="GearMesh only: angle (degrees, each side) at which the search turns round.")
-    p.add_argument("--search-xy-stop-mm", type=float, default=SEARCH_XY_STOP_MM,
-                   help="GearMesh only: the search slows down as the gear leaves the axis (full speed within the 0.4 mm gate) and stops at this distance (mm) until the x y correction has caught up.")
+                   help="GearMesh only: speed (degrees per step) of the slow turn that looks for the teeth, always the same way (counter-clockwise), at a constant speed.")
+    p.add_argument("--search-max-deg", type=float, default=SEARCH_MAX_DEG, help="GearMesh only: safety limit (degrees, in total) of the search's turn; it never turns back.")
     p.add_argument("--turn-deg-per-step", type=float, default=TURN_DEG_PER_STEP, help="NutThread only: clockwise turn of the hand per control step (degrees).")
     p.add_argument("--turn-yaw-lead-deg", type=float, default=TURN_YAW_LEAD_DEG,
                    help="NutThread only: the commanded yaw never leads the yaw the hand reached by more than this (degrees; the wrist has a limit).")

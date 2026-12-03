@@ -35,6 +35,7 @@ slurm-*.out
 # Misc
 .env
 .DS_Store
+diagnosing/
 
 # NVIDIA assets (copied by hand) and generated USD
 third_party/robotiq/
