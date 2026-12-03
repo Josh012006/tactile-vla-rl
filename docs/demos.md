@@ -51,8 +51,9 @@ from the same flag: `sbatch jobs/job_demos.sh collect --task nut_thread --out de
   the first pilot (seeds 100 to 104) brought the nut to 0.2 to 0.4 mm of the axis in 20 steps but it stalled at z = 0.9 to 1.0 mm (7.4 to 8.5 N), above FORGE's 0.75 mm, so a start condition of 0.75 never opened `turn` (0 of 5). The episode ends 5 steps after FORGE's success (hand yaw below 0, after about 93 degrees).
   The index records `turned_deg` and `turn_steps`. Second pilot with these defaults: 5 of 5 (hand turned 96 to 121 degrees in 99 to 124 steps, final z 0.3 to 0.7 mm, max force 13 to 19 N, 103 to 115 s per demo).
   The 50-seed collection (seeds 1000 to 1049) failed on four seeds. 1003: the nut starts pressed on the bolt, the arm hardly answers (z = 11.2 mm and xy = 6.7 mm for 450 steps in `lift`; also in teleoperation): that seed is skipped, 1050 replaces it. 1020: the hand stopped at the turn limit (150 degrees, now `--turn-max-deg` 200)
-  with the nut at z = 0.8 mm, above FORGE's 0.75. 1022: the nut went to the bottom (z = 0.8 mm) but stopped 1.8 mm off the axis, so `insert` waited for 0.5 mm for 390 steps and the hand never turned: `turn` now also starts when the nut is within `--turn-seated-xy-mm` (2.0) and below `--turn-seated-z-mm` (1.0).
-  1044: the episode ended after 3 steps (cause not yet known).
+  with the nut at z = 0.8 mm, above FORGE's 0.75. 1022: the nut went to the bottom (z = 0.8 mm) but stopped 1.8 mm off the axis, so `insert` waited for 0.5 mm for 390 steps and the hand never turned: `turn` now also starts when the nut is within `--turn-seated-xy-mm` (2.0) and below `--turn-seated-z-mm` (1.5).
+  1044: the gripper guard discarded it after 3 steps (finger drift 1.08 mm against 1.0; `--gripper-tol-mm`); with 3 mm it ran 450 steps, the drift stayed at 1.08 mm (a settling, not a slip), and the nut stalled at xy = 0.98 mm, z = 1.02 mm:
+  too far for the 0.5 mm rule and 0.02 mm above the first seated limit (1.0), which is now 1.5 (`--turn-seated-z-mm`).
 
 Every physical value of the two YAMLs (grip, gains, episode length) is still unmeasured: see `docs/envs/isaaclab_env.md`, section 2.
 
