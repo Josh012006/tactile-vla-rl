@@ -168,13 +168,9 @@ class ForgeSim:
         self._trace_armed, self._trace = False, None     # debug ops trace_next_reset / reset_trace
         # Setting `camera_check` (0 = off): after every reset each camera's pose is compared with where the physics puts it and set again if it is off (see _check_cameras).
         self.camera_check = bool(int(camera_check))
-        self.camera_check_counts = {"resets": 0, "repaired": {"wrist": 0, "exterior": 0}}      # debug op `camera_check` reports them
-        self._last_repair = None                                                              # TEMP-WRIST: what the check saw and did in the last reset (None = nothing to repair)
-        self._wrist_link_init = self._wrist_link_pose()                          # TEMP-WRIST: where the mount link of the wrist camera is before the first reset (the robot's spawn pose)
 
     # -- SimAdapter ------------------------------------------------------------------------------------------------------
     def reset(self, seed: int):
-        self._last_repair = None
         run = lambda: self.env.reset_lockstep(seed=int(seed), passes=self.reset_passes, parking_steps=self.reset_parking_steps,
                                               rebuild=self.reset_rebuild)
         if self._trace_armed:
@@ -199,19 +195,19 @@ class ForgeSim:
             out["wrist"] = (env._wrist_cam, wrist)
         return out
 
-    def camera_errors_mm(self) -> dict:
+    def _camera_errors_mm(self) -> dict:
         """{name: (N,) distance (mm) between the camera as Isaac Lab reads it now (Fabric, what the renderer draws) and where the physics puts it}."""
         return {name: np.linalg.norm(cam._view.get_world_poses()[0].detach().cpu().numpy() - expected, axis=-1) * 1000.0
                 for name, (cam, expected) in self._camera_expected_positions().items()}
 
     def _check_cameras(self):
         """`rebuild_world` re-creates the view of every camera (sim.reset(soft=False) initialises the sensors again), and in about one reset in ten Fabric, which the
-        renderer reads, keeps a wrong LOCAL pose for a camera instead of the one authored in USD (seen on the wrist camera: it follows the hand but looks from elsewhere,
-        below the floor, or does not follow it; the wrist image of the whole episode is then not a view from the hand). When a camera is further than CAMERA_POSE_TOL_MM
-        from where the physics puts it, its local pose in Fabric is copied from USD again (usdrt SetLocalXformFromUsd), then that camera alone is rendered again. No
-        physics step is taken, so the start state is the one the reset produced. The pose is compared, not the image: it works for any scene and any camera."""
-        self.camera_check_counts["resets"] += 1
-        errors = {name: float(e.max()) for name, e in self.camera_errors_mm().items()}
+        renderer reads, keeps a wrong LOCAL pose for a camera instead of the one authored in USD (GearMesh, 1 env, 150 resets: wrist 7 %, exterior 5 %; the camera then
+        looks from elsewhere, or from below the floor, for the whole episode). When a camera is further than CAMERA_POSE_TOL_MM from where the physics puts it, its local
+        pose in Fabric is copied from USD again (usdrt SetLocalXformFromUsd), then that camera alone is rendered again. No physics step is taken, so the start state is the
+        one the reset produced. The pose is compared, not the image: it works for any scene and any camera. In about 1 reset in 50 the pose READ stays wrong after the
+        repair (the poses of the two cameras are crossed) although the image is right: the repair is then harmless and is simply done again at the next reset."""
+        errors = {name: float(e.max()) for name, e in self._camera_errors_mm().items()}
         bad = [name for name, e in errors.items() if e > self.CAMERA_POSE_TOL_MM]
         if not bad:
             return
@@ -220,26 +216,17 @@ class ForgeSim:
         import isaaclab.sim as sim_utils
         stage = usdrt.Usd.Stage.Attach(sim_utils.get_current_stage_id())
         cams = {name: cam for name, (cam, _) in self._camera_expected_positions().items()}
-        self._last_repair = {"cameras": list(bad), "error_mm": {n: errors[n] for n in bad},          # TEMP-WRIST: the images the cameras held before the repair
-                             "images": {n: cams[n].data.output["rgb"].detach().cpu().numpy().astype(np.uint8) for n in bad}}
         for name in bad:
             view = cams[name]._view
             for path in view.prim_paths:
                 Rt.Xformable(stage.GetPrimAtPath(path)).SetLocalXformFromUsd()
             view._fabric_hierarchy.update_world_xforms()
-            self.camera_check_counts["repaired"][name] += 1
         torch.cuda.synchronize()
         self.env.sim.render()
         for name in bad:
             cams[name].update(self.env.physics_dt, force_recompute=True)       # the camera buffer is read from the last render
-        self._last_repair["error_after_mm"] = {n: float(e.max()) for n, e in self.camera_errors_mm().items() if n in bad}      # TEMP-WRIST
         print(f"[env_server] CAMERA CHECK: after the reset {', '.join(f'{n} camera {errors[n]:.0f} mm from where it should be' for n in bad)}; "
               f"its pose in Fabric was set again from USD", flush=True)
-
-    def wrist_scores(self) -> np.ndarray:
-        """(N,) distance of each environment's wrist image from the reference view of the hand (src/envs/wrist_check.py), from the image the cameras hold now."""
-        from src.envs.wrist_check import wrist_scores
-        return wrist_scores(self.env._wrist_cam.data.output["rgb"].detach().cpu().numpy().astype(np.uint8))
 
     def step_physics(self, actions: np.ndarray):
         env = self.env
@@ -299,11 +286,6 @@ class ForgeSim:
             return {"pos": env.fingertip_midpoint_pos.cpu().numpy(), "quat": env.fingertip_midpoint_quat.cpu().numpy()}
         if kind == "vram":
             return self._vram()
-        if kind == "camera_check":                # the cameras' pose against the physics, the check's counters; TEMP-WRIST: + wrist image vs the reference view of the hand (>30 = not a view from the hand)
-            return self._wrist_report()
-        if kind == "wrist_repair":                # TEMP-WRIST: puts the wrist camera prim back where the physics says it is, with ONE strategy (see _repair_wrist_camera); returns the camera_check report after
-            strategy = request.get("strategy")
-            return {"strategy": strategy, "apply_error": self._repair_wrist_camera(strategy), **self._wrist_report()}
         if kind == "state_dump":                  # what the simulation and the env hold, per environment (see _state_dump)
             return self._state_dump()
         if kind == "trace_next_reset":            # the NEXT reset records the physical state after every physics step it takes
@@ -468,18 +450,9 @@ class ForgeSim:
         out.update(phases=labels, joint_names=list(env._robot.data.joint_names), body_names=list(env._robot.body_names))
         return out
 
-    def _count_render_products(self):
-        """TEMP-WRIST: number of render products alive in the USD stage (a `rebuild_world` that leaves one behind per camera and per call would make it grow). None if unreadable."""
-        try:
-            import omni.usd
-            prim = omni.usd.get_context().get_stage().GetPrimAtPath("/Render/OmniverseKit/HydraTextures")
-            return len(prim.GetChildren()) if prim and prim.IsValid() else 0
-        except Exception:      # noqa: BLE001
-            return None
-
     def _wrist_pos_expected(self):
         """(N, 3) where the wrist camera should be (world frame) from the PHYSICS: the pose of the link it is mounted on plus its fixed offset (robots.py ROBOTIQ_WRIST).
-        None if the link is not a body of the articulation. Compared with `wrist_pos_w` (what Isaac Lab reads from the camera prim) by the debug op `camera_check`."""
+        None if the link is not a body of the articulation."""
         from isaaclab.utils.math import quat_apply
         env = self.env
         link = self.profile.wrist_camera.mount.split("/")[-1]
@@ -490,87 +463,6 @@ class ForgeSim:
         offset = torch.tensor(self.profile.wrist_camera.pos, dtype=torch.float32, device=env.device).expand(env.num_envs, 3)
         pos = env._robot.data.body_pos_w[:, i] + quat_apply(env._robot.data.body_quat_w[:, i], offset)
         return pos.detach().cpu().numpy()
-
-    def _wrist_report(self) -> dict:
-        """TEMP-WRIST: what the debug ops `camera_check` and `wrist_repair` return: image scores, the check's counters, and the camera prims against the physics."""
-        env = self.env
-        return {"scores": self.wrist_scores().astype(np.float32), "counts": {"resets": self.camera_check_counts["resets"], **self.camera_check_counts["repaired"]},
-                "camera_check": self.camera_check, "camera_error_mm": self.camera_errors_mm(), "last_repair": self._last_repair,
-                "sensor_prims": len(env._wrist_cam._sensor_prims), "annotators": len(env._wrist_cam._annotators),
-                "wrist_pos_w": env._wrist_cam.data.pos_w.detach().cpu().numpy(), "wrist_pos_expected": self._wrist_pos_expected(),
-                "render_products": self._count_render_products(), **self._wrist_poses()}
-
-    def _repair_wrist_camera(self, strategy):
-        """TEMP-WRIST: three ways to put the wrist camera prim back where the physics says it is (its pose in Fabric, what the renderer draws), then one render so the camera
-        buffers show it. No physics step is taken. Returns None, or the text of the error if the strategy failed (an unknown API is an error here, not a crash).
-          "set_world":              Isaac Lab's own XformPrimView.set_world_poses with link pose + mounting offset (robots.py ROBOTIQ_WRIST). Fixes the pose now; may not keep it once the link moves.
-          "fabric_local_from_usd":  usdrt Rt.Xformable.SetLocalXformFromUsd() on the camera prim, then the Fabric hierarchy update: Fabric's LOCAL pose of the camera (the mounting offset,
-                                    authored right in USD) is copied again, so the camera follows its link again.
-          "usd_local_rewrite":      the mounting offset written to USD twice (a small shift, then the true value) so that the change reaches Fabric."""
-        import isaaclab.sim as sim_utils
-        from isaaclab.utils.math import quat_apply, quat_mul
-        env, mount = self.env, self.profile.wrist_camera
-        try:
-            view, dev, n = env._wrist_cam._view, env.device, env.num_envs
-            offset = torch.tensor(mount.pos, dtype=torch.float32, device=dev).expand(n, 3).clone()
-            rot = torch.tensor(mount.rot, dtype=torch.float32, device=dev).expand(n, 4).clone()
-            if strategy == "set_world":
-                link_pos, link_quat = (torch.as_tensor(a, dtype=torch.float32, device=dev) for a in self._wrist_link_pose())
-                view.set_world_poses(link_pos + quat_apply(link_quat, offset), quat_mul(link_quat, rot))
-            elif strategy == "fabric_local_from_usd":
-                import usdrt
-                from usdrt import Rt
-                stage = usdrt.Usd.Stage.Attach(sim_utils.get_current_stage_id())
-                for path in view.prim_paths:
-                    Rt.Xformable(stage.GetPrimAtPath(path)).SetLocalXformFromUsd()
-                view._fabric_hierarchy.update_world_xforms()
-            elif strategy == "usd_local_rewrite":
-                view.set_local_poses(offset + torch.tensor([0.0, 0.0, 1e-3], device=dev), rot)
-                sim_utils.update_stage()
-                view.set_local_poses(offset, rot)
-                sim_utils.update_stage()
-            else:
-                return f"unknown strategy {strategy!r}"
-            torch.cuda.synchronize()
-            env.sim.render()
-            env.scene.update(dt=env.physics_dt)           # the camera buffers are read from the last render
-        except Exception as exc:      # noqa: BLE001
-            return repr(exc)
-        return None
-
-    def _wrist_link_pose(self):
-        """TEMP-WRIST: (pos (N, 3), quat (N, 4) w x y z, world frame) of the link the wrist camera is mounted on, from the physics. None if it cannot be read."""
-        try:
-            env = self.env
-            link = self.profile.wrist_camera.mount.split("/")[-1]
-            names = list(env._robot.body_names)
-            if link not in names:
-                return None
-            i = names.index(link)
-            return env._robot.data.body_pos_w[:, i].detach().cpu().numpy(), env._robot.data.body_quat_w[:, i].detach().cpu().numpy()
-        except Exception:      # noqa: BLE001
-            return None
-
-    def _wrist_poses(self) -> dict:
-        """TEMP-WRIST: for the debug op `camera_check`, the pose of the wrist camera prim as Fabric holds it (what the renderer draws; Isaac Lab's own view, read again now)
-        and as USD holds it (XformCache), the pose of its mount link from the physics, and that link's pose before the first reset. (N, 3) positions in m, (N, 4) quaternions
-        w x y z (the prim's own convention, the same in Fabric and USD). A missing value is None."""
-        out = {"cam_fabric_pos": None, "cam_fabric_quat": None, "cam_usd_pos": None, "cam_usd_quat": None, "link_pos": None, "link_quat": None,
-               "link_pos_init": None, "link_quat_init": None, "view_sync_done": None}
-        try:
-            view = self.env._wrist_cam._view
-            cpu = lambda t: t.detach().clone().cpu().numpy()
-            out["view_sync_done"] = bool(view._fabric_usd_sync_done)
-            out["cam_fabric_pos"], out["cam_fabric_quat"] = (cpu(t) for t in view.get_world_poses())
-            out["cam_usd_pos"], out["cam_usd_quat"] = (cpu(t) for t in view._get_world_poses_usd())
-        except Exception as exc:      # noqa: BLE001
-            out["error"] = repr(exc)
-        link = self._wrist_link_pose()
-        if link is not None:
-            out["link_pos"], out["link_quat"] = link
-        if self._wrist_link_init is not None:
-            out["link_pos_init"], out["link_quat_init"] = self._wrist_link_init
-        return out
 
     def _vram(self) -> dict:
         """GPU memory of THIS process, from NVML (Kit / PhysX / RTX allocate outside torch's allocator, so torch's own
