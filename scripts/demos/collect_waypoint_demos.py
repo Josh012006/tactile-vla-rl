@@ -498,7 +498,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
 
         # Gripper guard: the fingers must stay where they were at reset (closed on the peg).
         max_drift = max(max_drift, abs(finger_width() - width0))
-        gripper_moved = max_drift > GRIPPER_TOL
+        gripper_moved = max_drift > args.gripper_tol_mm * 1e-3
 
         in_a_row = in_a_row + 1 if inserted else 0
         if gripper_moved or in_a_row >= HOLD_AFTER_SUCCESS or done:
@@ -607,6 +607,8 @@ def main(argv=None):
     p.add_argument("--num-episodes", type=int, default=20, help="Successful demos to keep.")
     p.add_argument("--max-attempts", type=int, default=None, help="Default: 2 x num-episodes.")
     p.add_argument("--seed", type=int, default=0, help="Attempt i uses reset seed (seed + i): reproducible.")
+    p.add_argument("--gripper-tol-mm", type=float, default=GRIPPER_TOL * 1000.0,
+                   help="An attempt is discarded when a finger moves more than this (mm) from where it was at reset. Seed 1044 of NutThread ended after 3 steps with 1.08 mm.")
     p.add_argument("--seeds", default=None,
                    help="Comma-separated reset seeds to collect, exactly these, in this order (e.g. 1020,1022,1050), one attempt each: replaces --seed, --num-episodes and --max-attempts. "
                         "To fill the gaps of a folder (failed seeds) or extend it; together with --index-start.")

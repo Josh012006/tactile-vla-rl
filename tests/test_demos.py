@@ -210,6 +210,14 @@ class FakeLongTurnNutEnv(FakeNutEnv):
         return super().is_inserted() and abs(replay_yaw(self.quat_start, self.quat())) >= 170.0
 
 
+class FakeDriftingFingerEnv(FakeDemoEnv):
+    """The fingers move by 1.1 mm in the first steps (seed 1044 of NutThread: 1.08 mm, the attempt was discarded after 3 steps)."""
+    def debug(self, kind, **kw):
+        if kind == "finger_width":
+            return np.float32(0.0065 + (0.0011 if self.t >= 2 else 0.0))
+        return super().debug(kind, **kw)
+
+
 def replay_yaw(q0, q):
     """The yaw (degrees, counter-clockwise) that took the orientation q0 to q."""
     from scripts.demos.yaw_check import rotation_since
@@ -382,6 +390,18 @@ def test_exactly_the_asked_seeds_are_collected_and_added_to_a_folder_without_ove
 def test_the_seed_list_must_be_distinct_integers(fake_env, tmp_path):
     with pytest.raises(SystemExit, match="distinct"):
         collect.main(["--out", str(tmp_path / "x"), "--seeds", "1020,1020"])
+
+
+def test_the_gripper_guard_discards_a_drifting_finger_and_its_tolerance_can_be_set(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeDriftingFingerEnv)
+    strict = tmp_path / "strict"
+    collect.main(["--out", str(strict), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--save-failures"])
+    r = json.loads((strict / "index.jsonl").read_text().splitlines()[0])
+    assert not r["success"] and r["gripper_moved"] and r["steps"] <= 4                                              # 1.1 mm > 1.0 mm
+    loose = tmp_path / "loose"
+    collect.main(["--out", str(loose), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--gripper-tol-mm", "2"])
+    r = json.loads((loose / "index.jsonl").read_text().splitlines()[0])
+    assert r["success"] and 1.0 < r["gripper_drift_mm"] < 1.2
 
 
 def test_the_gear_waits_to_be_centred_before_it_is_pushed_down():
