@@ -39,15 +39,15 @@ checkpoint the RL starts from. Settings: `configs/algo/sft.yaml`. Code: `src/alg
 | `pi0_fast_lora_noisy.yaml` | `peg_insert_pi0_fast_lora_noisy_seed42` | pi0-FAST | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_noisy`) |
 | `pi0_fast_lora_teleop.yaml` | `peg_insert_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgePegInsert_Robotiq_teleop` | teleop demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_teleop`) |
 
-GearMesh and NutThread: one experiment per model, on the teleoperated demonstrations (the only ones that can exist for now, `docs/demos.md`); the training length, the number of demonstrations and the learning
-rate are PegInsert's, not tuned for them.
+GearMesh and NutThread: the training length, the number of demonstrations and the learning rate are PegInsert's, not tuned for them. NutThread has the three demonstration types as PegInsert
+(`nut_thread/pi05_lora_{teleop,scripted,noisy}.yaml`, `nut_thread/pi0_fast_lora_{teleop,scripted,noisy}.yaml`); GearMesh only the teleoperated ones for now.
 
 | experiment file | run folder under `runs/sft/<task>/` | model | demonstrations | normalisation statistics |
 |---|---|---|---|---|
 | `gear_mesh/pi05_lora_teleop.yaml` | `gear_mesh_pi05_lora_teleop_seed42` | pi0.5 | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi05_teleop`, to compute first (`docs/demos.md`) |
 | `gear_mesh/pi0_fast_lora_teleop.yaml` | `gear_mesh_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi0_fast_teleop`, to compute first |
-| `nut_thread/pi05_lora_teleop.yaml` | `nut_thread_pi05_lora_teleop_seed42` | pi0.5 | `ForgeNutThread_Robotiq_teleop` | asset `assets/norm_stats/nut_thread/pi05_teleop`, to compute first |
-| `nut_thread/pi0_fast_lora_teleop.yaml` | `nut_thread_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgeNutThread_Robotiq_teleop` | asset `assets/norm_stats/nut_thread/pi0_fast_teleop`, to compute first |
+| `nut_thread/pi05_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi05_lora_<set>_seed42` | pi0.5 | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi05_<set>`, 16 steps, to compute first |
+| `nut_thread/pi0_fast_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi0_fast_lora_<set>_seed42` | pi0-FAST | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi0_fast_<set>`, 10 steps, to compute first |
 
 Every statistics file is computed on the demonstrations of the run, so the files of these two tasks exist only once their teleoperated demonstrations do (`docs/demos.md`). The runs of PegInsert before this rule
 (pi0.5 scripted and teleop with the noisy set's statistics, pi0-FAST with the checkpoint's own, DROID's) are in `runs/sft/peg_insert/archive/`, under their old names, and stay as references; they are not comparable one to one with the new ones.
