@@ -182,9 +182,14 @@ GEAR_INSERT_FADE_MM = 1.0 # ... the push fades linearly to nothing at this dista
 GEAR_ON_SHAFT_MM = 1.0    # the gear is on the shaft once it is this far (mm) below the shaft's tip: from there the shaft holds it, the gate no longer applies and the push is always full
 GEAR_STALL_XY_MM = 1.0    # above the shaft the insertion counts as stalled (and the search may start) when the gear is within this of the axis (mm) over the stall steps; on the shaft there is no condition on x y
 SEARCH_STALL_MM, SEARCH_STALL_STEPS = 0.5, 8      # stalled = z went down by less than this (mm) over this many steps of `insert`, the gear being centred (or on the shaft) for all of them
-SEARCH_DEG_PER_STEP, SEARCH_MAX_DEG = 0.6, 60.0   # the search turns the hand ONE way (counter-clockwise) at this speed while pressing, up to this angle in total (a safety limit: the teeth are found long before), never back.
+SEARCH_DEG_PER_STEP, SEARCH_MAX_DEG = 0.6, 180.0  # the search turns the hand ONE way (counter-clockwise) at this speed while pressing, up to this angle in total (the wrist's own limit and the progress rule below
+                                                  # stop it first), never back. Pilot 5: a cap of 60 degrees was reached by all four failures; seed 101 was still sinking (0.4 mm per 10 steps) when it hit it.
                                                   # The gear is held ~30 mm from the fingertip, so a turn of the hand about itself swings the gear sideways (the second pilot took it 5 to 20 mm off the axis): the fingertip
                                                   # is moved to cancel that swing, which makes the hand turn about the axis of the gear.
+SEARCH_WINDOW_STEPS, SEARCH_MIN_GAIN_MM = 50, 1.0  # no progress = the gear went down by less than this (mm) over this many steps of turning (50 steps = 30 degrees)
+SEARCH_RETRIES, RETREAT_ZONE_MM, RETREAT_ABOVE_TIP_MM = 3, 10.0, 1.0   # no progress within RETREAT_ZONE_MM of the shaft's tip (pilot 5, seeds 100 and 103: stuck at z = 19.1 to 19.5 mm, 0.4 to 0.95 mm off the axis, 60 degrees
+                                                  # of turning changed nothing: the gear is wedged on the entry of the shaft, and pressing harder wedges it more): the hand lifts the gear back to this height (mm) above the tip,
+                                                  # centres it again (the `insert` gate does it) and presses again; at most SEARCH_RETRIES times. Deeper than that, or after the last retry, the turn simply stops.
 TASK_DIRS = {"peg_insert": "ForgePegInsert", "gear_mesh": "ForgeGearMesh", "nut_thread": "ForgeNutThread"}
 
 
@@ -252,6 +257,14 @@ def swing_of_a_turn(lever, turn_rad):
     """Where the end of `lever` (x, y: held object minus fingertip, m) moves when the hand turns by `turn_rad` (counter-clockwise, about the vertical through the fingertip): (R - I) lever."""
     c, s = np.cos(turn_rad), np.sin(turn_rad)
     return np.array([c * lever[0] - s * lever[1] - lever[0], s * lever[0] + c * lever[1] - lever[1]])
+
+
+def search_progress(z_search, window, min_gain, in_entry_zone, retries_left):
+    """What the GearMesh search does next, from the heights z (m) of the gear at each step of turning: 'continue' while it has gone down by at least `min_gain` (m) over the last `window` steps (or
+    has not turned for `window` steps yet); otherwise 'retreat' (lift, centre, press again) if the gear is in the entry zone of the shaft and a retry is left, else 'give_up' (stop turning, keep pressing)."""
+    if len(z_search) <= window or z_search[-1 - window] - z_search[-1] >= min_gain:
+        return "continue"
+    return "retreat" if in_entry_zone and retries_left > 0 else "give_up"
 
 
 # Observation entries saved at every step -> name in the .npz file
@@ -339,6 +352,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
     entered = {waypoints[0].name: 0}             # step at which each waypoint was entered (for the log)
     yaw_cmd, turn_ref_z, turn_steps, turned_deg = 0.0, None, 0, 0.0    # `turn`: commanded yaw (rad, counter-clockwise), height held, steps, yaw reached (deg)
     z_insert, centred_run, searching, search_dir, search_steps, search_range = [], 0, False, 1.0, 0, [0.0, 0.0]   # GearMesh search: z of the last steps, steps centred in a row, state, direction, steps, yaw range reached (deg)
+    z_search, retreating, retries, gave_up = [], False, 0, False      # GearMesh search: z at each step of turning, lifting the wedged gear back above the tip, retreats done, search ended without success
 
     recorded = {**RECORDED, **{k: v for k, v in RECORDED_OPTIONAL.items() if k in obs}}
     frames = {name: [] for name in recorded.values()}
@@ -388,17 +402,33 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
             z_insert.append(float(offset[2]))
             xy_err = float(np.hypot(offset[0], offset[1]))
             on_shaft = offset[2] < rim - GEAR_ON_SHAFT_MM * 1e-3
-            centred_run = centred_run + 1 if (on_shaft or xy_err < args.stall_xy_mm * 1e-3) else 0
-            if not searching and centred_run >= args.stall_steps and len(z_insert) > args.stall_steps and z_insert[-1 - args.stall_steps] - z_insert[-1] < args.stall_mm * 1e-3:
-                searching = True
-            elif searching and len(z_insert) > 3 and z_insert[-4] - z_insert[-1] > 1.5e-3:
-                searching = False                                           # going down again: stop turning, keep this yaw
             hand = debug("fingertip_pose")
             turned_deg = rotation_since(quat0, hand["quat"])[0]
             search_range = [min(search_range[0], turned_deg), max(search_range[1], turned_deg)]
-            if searching and np.rad2deg(yaw_cmd) < args.search_max_deg:     # one way, constant speed, up to the safety limit
-                yaw_cmd += np.deg2rad(args.search_deg_per_step)
-                search_steps += 1
+            if retreating:
+                # Wedged on the entry of the shaft: lift the gear back above the tip, x y back to the axis, no turn and no press. Then `insert` does what it does above the shaft: it keeps the height,
+                # centres the gear, and presses once the gear is within the gate.
+                goal_up = np.array([0.0, 0.0, rim + args.retreat_above_tip_mm * 1e-3])
+                peg_delta = np.clip(goal_up - offset, -np.array([caps.insert_xy, caps.insert_xy, caps.insert_z]), np.array([caps.insert_xy, caps.insert_xy, caps.insert_z]))
+                if offset[2] >= goal_up[2] - 0.2e-3:
+                    retreating, searching, z_insert, z_search, centred_run = False, False, [], [], 0
+            else:
+                centred_run = centred_run + 1 if (on_shaft or xy_err < args.stall_xy_mm * 1e-3) else 0
+                if not searching and not gave_up and centred_run >= args.stall_steps and len(z_insert) > args.stall_steps and z_insert[-1 - args.stall_steps] - z_insert[-1] < args.stall_mm * 1e-3:
+                    searching, z_search = True, []
+                elif searching and len(z_insert) > 3 and z_insert[-4] - z_insert[-1] > 1.5e-3:
+                    searching, z_search = False, []                             # going down again: stop turning, keep this yaw
+                if searching and np.rad2deg(yaw_cmd) < args.search_max_deg:     # one way, constant speed, up to the limit
+                    yaw_cmd += np.deg2rad(args.search_deg_per_step)
+                    search_steps += 1
+                    z_search.append(float(offset[2]))
+                    verdict = search_progress(z_search, args.search_window_steps, args.search_min_gain_mm * 1e-3, offset[2] > rim - args.retreat_zone_mm * 1e-3, args.search_retries - retries)
+                    if verdict == "retreat":
+                        retreating, retries = True, retries + 1
+                    elif verdict == "give_up":
+                        searching, gave_up = False, True                        # keeps pressing at this yaw until the episode ends
+                elif searching:
+                    searching, gave_up = False, True                            # the turn limit: nothing more to try
             lead = np.deg2rad(args.turn_yaw_lead_deg)
             yaw_cmd = float(np.clip(yaw_cmd, np.deg2rad(turned_deg) - lead, np.deg2rad(turned_deg) + lead))
             target_quat = quat_mul(yaw_quat(yaw_cmd), quat0)
@@ -489,7 +519,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         "task": args.task,
     }
     if searches:
-        info.update({"search_steps": search_steps, "search_range_deg": [round(search_range[0], 1), round(search_range[1], 1)]})
+        info.update({"search_steps": search_steps, "search_range_deg": [round(search_range[0], 1), round(search_range[1], 1)], "search_retreats": retries, "search_gave_up": gave_up})
     if turns:                                    # turned_deg: the hand yaw reached before the LAST step (clockwise = negative), the one FORGE tests is the server's `inserted`
         info.update({"turn_steps": turn_steps, "turned_deg": round(turned_deg, 1)})
     if args.noise_fraction > 0:
@@ -622,7 +652,13 @@ def main(argv=None):
     p.add_argument("--stall-steps", type=int, default=SEARCH_STALL_STEPS, help="GearMesh only: ... over this many steps, the gear being on the shaft (or centred on its tip). The hand then turns one way while it keeps pressing.")
     p.add_argument("--search-deg-per-step", type=float, default=SEARCH_DEG_PER_STEP,
                    help="GearMesh only: speed (degrees per step) of the slow turn that looks for the teeth, always the same way (counter-clockwise), at a constant speed.")
-    p.add_argument("--search-max-deg", type=float, default=SEARCH_MAX_DEG, help="GearMesh only: safety limit (degrees, in total) of the search's turn; it never turns back.")
+    p.add_argument("--search-max-deg", type=float, default=SEARCH_MAX_DEG, help="GearMesh only: limit (degrees, in total) of the search's turn; it never turns back.")
+    p.add_argument("--search-window-steps", type=int, default=SEARCH_WINDOW_STEPS, help="GearMesh only: the search has made no progress when the gear went down by less than --search-min-gain-mm over this many steps of turning.")
+    p.add_argument("--search-min-gain-mm", type=float, default=SEARCH_MIN_GAIN_MM, help="GearMesh only: the least descent (mm) over --search-window-steps steps of turning that counts as progress.")
+    p.add_argument("--search-retries", type=int, default=SEARCH_RETRIES,
+                   help="GearMesh only: with no progress within --retreat-zone-mm of the shaft's tip, the gear is lifted back above the tip, centred and pressed again, at most this many times; else, or deeper, the turn stops.")
+    p.add_argument("--retreat-zone-mm", type=float, default=RETREAT_ZONE_MM, help="GearMesh only: depth (mm) below the shaft's tip within which a gear with no progress is lifted and tried again.")
+    p.add_argument("--retreat-above-tip-mm", type=float, default=RETREAT_ABOVE_TIP_MM, help="GearMesh only: height (mm) above the shaft's tip to which the wedged gear is lifted before it is centred and pressed again.")
     p.add_argument("--turn-deg-per-step", type=float, default=TURN_DEG_PER_STEP, help="NutThread only: clockwise turn of the hand per control step (degrees).")
     p.add_argument("--turn-yaw-lead-deg", type=float, default=TURN_YAW_LEAD_DEG,
                    help="NutThread only: the commanded yaw never leads the yaw the hand reached by more than this (degrees; the wrist has a limit).")
@@ -712,7 +748,7 @@ def main(argv=None):
             tag = "OK  " if info["success"] else "FAIL"
             extra = f"  [noisy: {info['noise_steps']} noise steps]" if noisy else ""
             if "search_steps" in info and info["search_steps"]:
-                extra += f"  searched {info['search_steps']} steps, yaw {info['search_range_deg'][0]:+.0f} to {info['search_range_deg'][1]:+.0f} deg"
+                extra += f"  searched {info['search_steps']} steps, yaw {info['search_range_deg'][0]:+.0f} to {info['search_range_deg'][1]:+.0f} deg, {info['search_retreats']} retreat(s)" + (", gave up" if info["search_gave_up"] else "")
             if "turned_deg" in info:
                 extra += f"  hand turned {info['turned_deg']:+.0f} deg in {info['turn_steps']} steps"
             print(f"[{tag}] seed {seed:4d}  {info['steps']:3d} steps  final offset (mm) {info['final_offset_mm']}"
