@@ -47,11 +47,13 @@ def circle_ring(r, n=32):
 def asset_dir(tmp_path):
     specs = {"small": (16, 15.5, 13.5), "medium": (16, 16.0, 14.0), "large": (36, 36.0, 34.0)}
     for name, (n, tip, root) in specs.items():
+        x = gg.SHAFT_X_MM[name]
         stage = Usd.Stage.CreateNew(str(tmp_path / f"factory_gear_{name}.usd"))
         UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
         UsdGeom.SetStageMetersPerUnit(stage, 1.0)
-        _write_prism(stage, "/gear/teeth", gear_ring(n, tip, root, phase_deg=3.0), 0.0, 4.0)
-        _write_prism(stage, "/gear/hub", circle_ring(5.0), 4.0, 8.0)
+        _write_prism(stage, "/gear/teeth", gear_ring(n, tip, root, phase_deg=3.0), 0.0, 4.0, centre=(x, 0.0))
+        _write_prism(stage, "/gear/hub", circle_ring(5.0), 4.0, 8.0, centre=(x, 0.0))
+        _write_prism(stage, "/gear/ridge", circle_ring(1.0, 8), 1.0, 3.0, centre=(x + 8.0, 0.0))   # off-centre: the mean of the vertices is not on the axis
         stage.Save()
     stage = Usd.Stage.CreateNew(str(tmp_path / "factory_gear_base.usd"))
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
@@ -67,22 +69,29 @@ def test_tooth_counts_pitch_and_phase_are_recovered(asset_dir):
     pts, _, _ = gg.load_points(asset_dir / "factory_gear_medium.usd")
     g = gg.analyse_gear(pts)
     assert g["axis"] == 2
+    assert g["centre"] == pytest.approx([20.25, 0.0], abs=0.05)
     assert g["best"]["n"] == 16
     assert g["best"]["tip"] == pytest.approx(16.0, abs=0.3) and g["best"]["root"] == pytest.approx(14.0, abs=0.3)
     pitch = 360.0 / 16
-    # a tooth tip at 3 deg (the file's phase) or at its mirror inside the pitch: the profile is the max over 0.5 deg bins, so allow one bin
-    assert min(abs(g["best"]["phase"] - 3.0) % pitch, pitch - abs(g["best"]["phase"] - 3.0) % pitch) < 7.0
+    # the centre of the tooth that starts at 3 deg and spans half a pitch is at 3 + pitch / 4 = 8.6 deg (one 0.5 deg bin of slack)
+    assert abs(g["best"]["phase"] - (3.0 + pitch / 4)) < 1.5
     pts_l, _, _ = gg.load_points(asset_dir / "factory_gear_large.usd")
     assert gg.analyse_gear(pts_l)["best"]["n"] == 36
 
 
-def test_the_three_shafts_are_found_with_their_spacing(asset_dir):
+def test_the_count_is_not_a_harmonic_of_the_true_one():
+    """Teeth with two bumps each: the spectrum peak can sit on twice the count, the pitch must not."""
+    th = np.radians(np.arange(gg.NBINS) * 360.0 / gg.NBINS)
+    prof = 20.0 + 1.0 * np.cos(40 * th) + 0.9 * np.cos(80 * th)
+    n, depth, _ = gg.tooth_fit(prof)
+    assert n == 40 and depth > 0.5
+
+
+def test_the_shaft_radius_is_read_around_the_given_centre(asset_dir):
     pts, _, _ = gg.load_points(asset_dir / "factory_gear_base.usd")
-    centres, top, radii, plate_top = gg.find_shafts(pts)
-    xs = sorted(c[0] for c in centres)
-    assert len(centres) == 3
-    assert xs == pytest.approx([-30.25, 20.25, 50.75], abs=0.2)
-    assert top == pytest.approx(24.0, abs=0.01) and plate_top == pytest.approx(4.0, abs=0.01)
+    median, largest = gg.shaft_radius(pts, np.array([20.25, 0.0]), 8.0)
+    assert median == pytest.approx(3.0, abs=0.05) and largest == pytest.approx(3.0, abs=0.05)
+    assert pts[:, 2].max() == pytest.approx(24.0, abs=0.01)
 
 
 def test_the_overlap_is_periodic_in_one_pitch_and_the_report_gives_a_window(asset_dir):

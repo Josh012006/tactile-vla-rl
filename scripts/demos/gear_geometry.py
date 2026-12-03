@@ -13,6 +13,12 @@ or on local USD files (no Kit, only `pxr` and numpy):
 
     python -m scripts.demos.gear_geometry --usd-dir PATH/TO/Factory
 
+Second mode, on a running env server (what `sbatch jobs/job_demos.sh gear_probe --task gear_mesh` starts): it checks in a real episode what the window above
+needs, and tries it:
+  1. SURVEY: for a number of seeds, the yaw of the base, of the held gear and of the two free gears at reset (is the base turned at random? are the free gears at the base's yaw?).
+  2. PROBE: for each seed, the hand goes above the hole, turns by 3 degrees to find which way the gear's yaw moves with the hand's, then turns the hand until the gear's yaw
+     relative to the base is in the window, goes down and inserts. It prints what happens, step by step.
+
 Everything is printed in mm and degrees. Assumptions, printed again where they matter: the gear axis is the asset's up axis, the three gears sit on the three shafts of
 the base with their own frame aligned with the base frame, and the free gears are at their default angle (what the env resets them to).
 """
@@ -80,12 +86,27 @@ def polar_profile(uv, nbins=NBINS):
 
 
 def tooth_fit(prof):
-    """(tooth count, depth in mm, phase in deg) of a polar profile. The phase is the angle of the centre of a tooth, modulo one pitch."""
-    spec = np.fft.rfft(prof - prof.mean())
-    amp = np.abs(spec)
-    amp[:3] = 0.0                       # no 1, 2 fold shapes: those are an off-centre axis, not teeth
-    k = int(np.argmax(amp))
+    """(tooth count, depth in mm, phase in deg) of a polar profile. The pitch is the first strong self-similarity of the profile (a spectrum peak alone
+    can sit on a harmonic: twice the true count); the count is then refined on the spectrum. The phase is the angle of the centre of a tooth, modulo one pitch."""
+    s = prof - prof.mean()
     depth = float(np.percentile(prof, 95) - np.percentile(prof, 5))
+    spec = np.fft.rfft(s)
+    ac = np.fft.irfft(np.abs(spec) ** 2, n=len(s))
+    if ac[0] <= 1e-9:
+        return 0, depth, 0.0
+    ac = ac / ac[0]
+    hi = len(s) // 3
+    top = ac[4:hi].max()
+    k0 = 0
+    for lag in range(4, hi):
+        if ac[lag] >= ac[lag - 1] and ac[lag] >= ac[lag + 1] and ac[lag] >= 0.9 * top:
+            k0 = int(round(len(s) / lag))
+            break
+    if k0 < 3:
+        return 0, depth, 0.0
+    amp = np.abs(spec)
+    ks = np.arange(max(3, k0 - 2), k0 + 3)
+    k = int(ks[np.argmax(amp[ks])])
     phase = float((-np.degrees(np.angle(spec[k])) / k) % (360.0 / k))
     return k, depth, phase
 
@@ -97,7 +118,7 @@ def analyse_gear(pts):
     axis = min(range(3), key=lambda a: (round(asym[a], 2), ext[a]))     # the axis the gear is round around (ties: the thinner one)
     perp = [(axis + 1) % 3, (axis + 2) % 3]                             # right-handed pair around the axis
     uv_all = pts[:, perp]
-    centre = uv_all.mean(0)             # the vertex set is symmetric under the tooth rotation: its mean is on the axis
+    centre = (uv_all.min(0) + uv_all.max(0)) / 2     # middle of the bounding box: exact for an even tooth count (the vertex mean is biased by any hub or ridge)
     w = pts[:, axis]
     edges = np.linspace(w.min(), w.max(), ZBANDS + 1)
     bands = []
@@ -112,30 +133,20 @@ def analyse_gear(pts):
         n, depth, phase = tooth_fit(prof)
         bands.append({"w0": float(edges[i]), "w1": float(edges[i + 1]), "n": n, "depth": depth, "phase": phase, "prof": prof,
                       "tip": float(np.percentile(prof, 95)), "root": float(np.percentile(prof, 5)), "rmin": float(np.hypot(uv[:, 0], uv[:, 1]).min())})
-    toothed = [b for b in bands if b["depth"] >= MIN_TOOTH_DEPTH_MM]
+    toothed = [b for b in bands if b["depth"] >= MIN_TOOTH_DEPTH_MM and b["n"] >= 3]
+    counts = [b["n"] for b in toothed]
+    usual = max(set(counts), key=counts.count) if counts else 0
     return {"axis": axis, "centre": centre, "bands": bands, "toothed": toothed, "w_range": (float(w.min()), float(w.max())),
-            "extent": ext, "best": max(toothed, key=lambda b: b["depth"]) if toothed else None}
+            "extent": ext, "best": max((b for b in toothed if b["n"] == usual), key=lambda b: b["depth"]) if toothed else None}
 
 
-def find_shafts(pts):
-    """The three shaft tips of the base: the highest vertices, grouped in x y. Returns the centres (x, y), the tip height, the tip radius, the plate height."""
-    top = pts[:, 2].max()
-    sel = pts[pts[:, 2] >= top - 0.3][:, :2]
-    centres, members = [], []
-    for p in sel:
-        for i, c in enumerate(centres):
-            if np.hypot(*(p - c)) < 4.0:
-                members[i].append(p)
-                centres[i] = np.mean(members[i], axis=0)
-                break
-        else:
-            centres.append(p.copy())
-            members.append([p])
-    centres = [np.mean(m, axis=0) for m in members]
-    radii = [float(np.mean([np.hypot(*(p - c)) for p in m])) for c, m in zip(centres, members)]
-    far = np.array([np.min([np.hypot(*(p[:2] - c)) for c in centres]) for p in pts[::5]])
-    plate_top = float(pts[::5][far > 1.5 * max(radii) + 2.0][:, 2].max()) if (far > 1.5 * max(radii) + 2.0).any() else float("nan")
-    return centres, float(top), radii, plate_top
+def shaft_radius(base_pts, centre, z_min):
+    """Radius of the shaft around `centre` (x, y): the vertices of the base within 8 mm of it and higher than z_min (above the plate). (median, largest) in mm."""
+    d = np.hypot(base_pts[:, 0] - centre[0], base_pts[:, 1] - centre[1])
+    sel = (d < 8.0) & (base_pts[:, 2] > z_min)
+    if not sel.any():
+        return float("nan"), float("nan")
+    return float(np.median(d[sel])), float(d[sel].max())
 
 
 def overlap_curve(prof_m, c_m, flanks, psis_deg):
@@ -200,24 +211,26 @@ def report(usd_dir, out=print):
             continue
         b = g["best"]
         ns = sorted({t["n"] for t in g["toothed"]})
-        out(f"{name}: axis {axis}  teeth {b['n']}  pitch {360.0 / b['n']:.3f} deg  tip radius {b['tip']:.2f} mm  root radius {b['root']:.2f} mm  tooth depth {b['depth']:.2f} mm  "
+        out(f"{name}: axis {axis}  teeth {b['n']}  (module {2 * b['tip'] / (b['n'] + 2):.2f} mm if the tip radius is m(N+2)/2)  pitch {360.0 / b['n']:.3f} deg  tip radius {b['tip']:.2f} mm  root radius {b['root']:.2f} mm  tooth depth {b['depth']:.2f} mm  "
             f"angle of a tooth's centre {b['phase']:.2f} deg  (tooth counts seen in the toothed bands: {ns})")
         out(f"   toothed z range {min(t['w0'] for t in g['toothed']):.2f}..{max(t['w1'] for t in g['toothed']):.2f} mm of the gear's {g['w_range'][0]:.2f}..{g['w_range'][1]:.2f}  "
             f"smallest radius (bore) {min(t['rmin'] for t in g['bands']):.2f} mm")
-    out("\n==== BASE")
-    centres, top, radii, plate_top = find_shafts(data["base"])
-    order = sorted(range(len(centres)), key=lambda i: -centres[i][0])
-    out(f"shaft tips found: {len(centres)} at z {top:.2f} mm, radius {np.round(radii, 2).tolist()} mm; plate top about z {plate_top:.2f} mm (the highest vertex far from the shafts)")
-    for i in order:
-        out(f"   shaft tip centre x {centres[i][0]:.2f}  y {centres[i][1]:.2f}")
-    if len(centres) == 3:
-        xs = [centres[i][0] for i in order]
-        out(f"   spacing along x: {xs[0] - xs[1]:.2f} and {xs[1] - xs[2]:.2f} mm (expected {SHAFT_X_MM['small'] - SHAFT_X_MM['medium']:.2f} and {SHAFT_X_MM['medium'] - SHAFT_X_MM['large']:.2f}, small / medium / large)")
-    ready = len(centres) == 3 and all(gears[n]["best"] is not None and gears[n]["axis"] == 2 for n in gears)
+    out("\n==== BASE AND SHAFTS")
+    base = data["base"]
+    top = float(base[:, 2].max())
+    centres = {n: np.array([SHAFT_X_MM[n], 0.0]) for n in SHAFT_X_MM}
+    out(f"shaft tips at z {top:.2f} mm (base bounding box). The gears are modelled on their shafts in the base frame: gear centres (middle of the bounding boxes) vs the shaft offsets of the config:")
+    for n in ("small", "medium", "large"):
+        g = gears[n]
+        out(f"   {n}: gear centre x {g['centre'][0]:.2f} y {g['centre'][1]:.2f}   config x {SHAFT_X_MM[n]:.2f}   shaft radius (median, largest vertex) {shaft_radius(base, centres[n], 8.0)} mm   "
+            f"bore radius {min(t['rmin'] for t in g['bands']):.2f} mm")
+    out(f"   spacing small-medium {gears['small']['centre'][0] - gears['medium']['centre'][0]:.2f} mm, medium-large {gears['medium']['centre'][0] - gears['large']['centre'][0]:.2f} mm (config: "
+        f"{SHAFT_X_MM['small'] - SHAFT_X_MM['medium']:.2f}, {SHAFT_X_MM['medium'] - SHAFT_X_MM['large']:.2f})")
+    ready = all(gears[n]["best"] is not None and gears[n]["axis"] == 2 for n in gears)
     if not ready:
-        out("\nWindow scan skipped: it needs three shafts in the base and three toothed gears round the z axis.")
+        out("\nWindow scan skipped: it needs three toothed gears round the z axis.")
         return
-    shaft = {"small": centres[order[0]], "medium": centres[order[1]], "large": centres[order[2]]}
+    shaft = centres
     prof = {n: gears[n]["best"]["prof"] for n in gears}
     n_m = gears["medium"]["best"]["n"]
     pitch = 360.0 / n_m
@@ -233,10 +246,172 @@ def report(usd_dir, out=print):
     out(f"\nSo: any held yaw is at most {pitch / 2:.2f} deg from a fitting one (half the pitch). The fitting window is {pitch:.2f} deg apart, and as wide as listed above.")
 
 
+# ---- Second mode: what a real episode says ------------------------------------------------------
+def yaw_deg(quat):
+    """Rotation about the vertical (deg) of a quaternion (w, x, y, z)."""
+    w, x, y, z = (float(v) for v in np.asarray(quat, dtype=np.float64).reshape(-1)[:4])
+    return math.degrees(math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
+
+
+def wrap_deg(angle, period=360.0):
+    """angle brought to [-period/2, period/2)."""
+    return (angle + period / 2.0) % period - period / 2.0
+
+
+def read_yaws(debug):
+    """(held, base, fingertip) yaw in the env frame (deg), and the free gears' yaw (deg, None when the server cannot say)."""
+    g = debug("grasp_trace")
+    flank = {}
+    try:
+        info = debug("flank_gears")
+        flank = {n: yaw_deg(info[n]["quat"]) for n in ("small", "large") if isinstance(info, dict) and n in info}
+    except Exception:  # noqa: BLE001 -- a server without the op
+        pass
+    return yaw_deg(g["held_quat"]), yaw_deg(g["fixed_quat"]), yaw_deg(g["fingertip_quat"]), flank
+
+
+def survey(env, seeds, pitch, window, out=print):
+    out("\n==== SURVEY at reset (deg): yaw of the base, and of the held and the free gears relative to it")
+    out("seed   base yaw   held - base   (held - base) mod pitch   small - base   large - base")
+    for seed in seeds:
+        env.reset(seed)
+        held, base, _, flank = read_yaws(env.debug)
+        rel = wrap_deg(held - base)
+        free = "   ".join(f"{wrap_deg(flank[n] - base):+9.3f}" if n in flank else "      n/a" for n in ("small", "large"))
+        out(f"{seed:4d}  {base:+9.3f}  {rel:+11.3f}   {rel % pitch:22.3f}   {free}")
+
+
+def probe_seed(env, seed, args, out=print):
+    """One episode: hover, find the sign (gear yaw per hand yaw), turn the gear into the window, insert. Returns a dict."""
+    from scripts.demos import collect_waypoint_demos as collect
+    from scripts.demos.yaw_check import quat_mul, rotation_since, yaw_quat
+    debug, pitch, window = env.debug, args.pitch_deg, args.window_deg
+    env.reset(seed)
+    geom = debug("task_geometry")
+    quat0 = np.asarray(debug("fingertip_pose")["quat"], dtype=np.float64)
+    rim = geom["hole_depth"] + collect.GEAR_RIM_EXTRA_MM * 1e-3
+    waypoints = collect.make_waypoints(rim, collect.ALIGN_TOL_MM * 1e-3, collect.HOVER_MARGIN, 1.0, collect.Caps(), None,
+                                       collect.GEAR_INSERT_GATE_MM * 1e-3, collect.GEAR_INSERT_FADE_MM * 1e-3)
+    state = {"obs": env.observation(), "yaw_cmd": 0.0, "t": 0, "inserted_run": 0, "status": None}
+    lead = np.deg2rad(2.0)
+
+    def offset():
+        return np.asarray(state["obs"]["extra/peg_socket_offset"], dtype=np.float64)
+
+    def goal_move(w):
+        limit = np.array([w.max_xy, w.max_xy, w.max_z])
+        return np.clip(np.asarray(w.goal(offset())) - offset(), -limit, limit)
+
+    def step(peg_delta, turn_deg=0.0):
+        """One env step: the peg moves by peg_delta, the hand's yaw command moves by turn_deg (about the gear's own axis: the swing of the lever is cancelled)."""
+        peg_delta = np.array(peg_delta, dtype=np.float64)
+        if turn_deg != 0.0:
+            hand = debug("fingertip_pose")
+            turned = np.deg2rad(rotation_since(quat0, hand["quat"])[0])
+            new = float(np.clip(state["yaw_cmd"] + np.deg2rad(turn_deg), turned - lead, turned + lead))
+            turn = new - turned
+            state["yaw_cmd"] = new
+            lever = np.asarray(debug("peg_pose")["pos"], np.float64)[:2] - np.asarray(hand["pos"], np.float64)[:2]
+            peg_delta[:2] -= collect.swing_of_a_turn(lever, turn)
+        q_meas = np.asarray(state["obs"]["observation/joint_position"], dtype=np.float64)
+        q_ik = np.asarray(debug("ik_joint_target", delta_pos=peg_delta, target_quat=quat_mul(yaw_quat(state["yaw_cmd"]), quat0))["q_target"], dtype=np.float64)
+        q_target = q_meas + np.clip(q_ik - q_meas, -collect.MAX_JOINT_STEP, collect.MAX_JOINT_STEP)
+        env.step(np.concatenate([q_target, [collect.GRIPPER_CLOSED]]).astype(np.float32))
+        state["obs"], state["status"] = env.observation(), env.status()
+        state["t"] += 1
+        state["inserted_run"] = state["inserted_run"] + 1 if state["status"].inserted else 0
+
+    def rel_yaw():
+        held, base, hand, _ = read_yaws(debug)
+        return wrap_deg(held - base), hand
+
+    result = {"seed": seed, "ok": False}
+    # 1. above the hole
+    for _ in range(150):
+        w = waypoints[1] if waypoints[0].reached(offset()) else waypoints[0]
+        if w is waypoints[1] and w.reached(offset()):
+            break
+        step(goal_move(w))
+    rel0, hand0 = rel_yaw()
+    held, base, _, flank = read_yaws(debug)
+    out(f"\nseed {seed}: above the hole after {state['t']} steps, xy {np.hypot(*offset()[:2]) * 1e3:.2f} mm, z {offset()[2] * 1e3:.1f} mm. Gear yaw relative to the base {rel0:+.2f} deg "
+        f"(mod pitch {rel0 % pitch:.2f}; the window is at {window:.2f} mod {pitch:g}); base yaw {base:+.2f}"
+        + (f"; free gears relative to the base: " + ", ".join(f"{n} {wrap_deg(v - base):+.2f}" for n, v in flank.items()) if flank else ""))
+    # 2. which way does the gear turn when the hand turns?
+    for _ in range(3):
+        step(goal_move(waypoints[1]), turn_deg=1.0)
+    for _ in range(5):
+        step(goal_move(waypoints[1]))
+    rel1, hand1 = rel_yaw()
+    d_hand, d_gear = wrap_deg(hand1 - hand0), wrap_deg(rel1 - rel0)
+    gain = d_gear / d_hand if abs(d_hand) > 0.5 else float("nan")
+    out(f"   a turn of the hand: +1 deg x 3 -> the hand turned {d_hand:+.2f} deg, the gear {d_gear:+.2f} deg: gear / hand = {gain:+.2f}  (xy now {np.hypot(*offset()[:2]) * 1e3:.2f} mm)")
+    if not np.isfinite(gain) or abs(gain) < 0.3:
+        out("   the gear does not follow the hand: no alignment possible, stop.")
+        result.update(gain=gain)
+        return result
+    gain = math.copysign(1.0, gain)
+    # 3. turn the gear into the window, 4. insert; the yaw is corrected all along
+    inserted_at, log_every, aligned_at = None, 10, None
+    for _ in range(args.max_steps):
+        rel, _ = rel_yaw()
+        err = wrap_deg(window - rel, pitch)
+        rate = args.yaw_rate_deg if aligned_at is None else 0.2
+        turn = float(np.clip(0.6 * err * gain, -rate, rate)) if abs(err) > 0.15 else 0.0
+        if aligned_at is None and abs(err) <= 0.15:
+            aligned_at = state["t"]
+            out(f"   in the window at step {state['t']}: gear yaw {rel:+.2f} (error {err:+.2f} deg), xy {np.hypot(*offset()[:2]) * 1e3:.2f} mm")
+        w = waypoints[1] if aligned_at is None else None
+        if w is None:
+            wp = max(2, 0)
+            while wp < len(waypoints) - 1 and waypoints[wp].reached(offset()):
+                wp += 1
+            w = waypoints[wp]
+        step(goal_move(w), turn_deg=turn)
+        if (state["t"] % log_every) == 0:
+            out(f"   t={state['t']:3d} {w.name:7s} xy {np.hypot(*offset()[:2]) * 1e3:5.2f} mm  z {offset()[2] * 1e3:5.1f} mm  gear yaw {rel:+7.2f}  error {err:+6.2f}")
+        if state["status"].done or state["inserted_run"] >= collect.HOLD_AFTER_SUCCESS:
+            break
+    rel, _ = rel_yaw()
+    result.update(ok=bool(state["inserted_run"] >= collect.HOLD_AFTER_SUCCESS or state["status"].success), steps=state["t"], gain=gain, aligned_at=aligned_at,
+                  final_mm=(offset() * 1e3).round(2).tolist(), final_yaw_mod=round(rel % pitch, 2))
+    out(f"   {'INSERTED' if result['ok'] else 'NOT inserted'} after {state['t']} steps; final offset (mm) {result['final_mm']}; gear yaw mod {pitch:g} = {result['final_yaw_mod']:.2f} (window {window:.2f})")
+    return result
+
+
+def run_probe(args, out=print):
+    from scripts.demos import collect_waypoint_demos as collect
+    from scripts.demos.single_env import SingleEnv
+    env = SingleEnv(args.host, args.port, hold_steps=collect.HOLD_AFTER_SUCCESS, gripper_can_open=False)
+    if env.debug("task_geometry").get("task") not in (None, "gear_mesh"):
+        raise SystemExit("this probe needs the GearMesh server: sbatch jobs/job_demos.sh gear_probe --task gear_mesh")
+    survey_seeds = list(range(args.survey_from, args.survey_from + args.survey_count))
+    if survey_seeds:
+        survey(env, survey_seeds, args.pitch_deg, args.window_deg, out)
+    results = [probe_seed(env, int(s), args, out) for s in args.seeds.split(",") if s.strip()]
+    out("\n==== SUMMARY")
+    for r in results:
+        out(f"seed {r['seed']}: {'INSERTED' if r.get('ok') else 'not inserted'}  steps {r.get('steps', '-')}  gear/hand {r.get('gain', float('nan')):+.2f}  final offset {r.get('final_mm', '-')}")
+    out(f"{sum(bool(r.get('ok')) for r in results)} of {len(results)} inserted")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--usd-dir", default=None, help="Folder (or URL) holding factory_gear_{base,small,medium,large}.usd. Default: Isaac Lab's Factory asset folder, read through Kit (needs a compute node).")
+    p.add_argument("--probe", action="store_true", help="Second mode: survey and episodes on a running GearMesh env server (see the top of this file).")
+    p.add_argument("--host", default="localhost")
+    p.add_argument("--port", type=int, default=8102)
+    p.add_argument("--seeds", default="100,101,102,103,104", help="--probe: the seeds of the episodes.")
+    p.add_argument("--survey-from", type=int, default=100, help="--probe: first seed of the survey.")
+    p.add_argument("--survey-count", type=int, default=20, help="--probe: number of seeds of the survey (0 = none).")
+    p.add_argument("--window-deg", type=float, default=5.12, help="--probe: the gear's yaw relative to the base (deg, modulo --pitch-deg) at which its teeth fit (the window of the geometry report).")
+    p.add_argument("--pitch-deg", type=float, default=9.0, help="--probe: the medium gear's tooth pitch (deg).")
+    p.add_argument("--yaw-rate-deg", type=float, default=0.5, help="--probe: the fastest turn of the hand per step while aligning (deg).")
+    p.add_argument("--max-steps", type=int, default=200, help="--probe: steps of the episode after the hover.")
     args = p.parse_args()
+    if args.probe:
+        run_probe(args)
+        return
     kit = args.usd_dir is None
     try:
         usd_dir = args.usd_dir
