@@ -12,6 +12,7 @@
 #   collect, replay : success_hold_steps=5, gripper_can_open=false   (the peg stays in the closed gripper; an episode ends 5 'inserted' steps in a row)
 #   robot_check     : gripper_can_open=true                          (it opens and closes the gripper)
 #   yaw_check       : gripper_can_open=false
+# The server's port is chosen by the OS (a free one, on any node): two jobs on the same node never share one. DEMO_PORT=<n> forces a port.
 # Extra server settings: DEMO_SERVER_SETS="--set robot=robotiq_2f85 --set reset_passes=3" sbatch --export=ALL jobs/job_demos.sh ...
 # The task of the server: --task peg_insert|gear_mesh|nut_thread picks configs/task/<task>_forge.yaml (peg_insert when it is not given; ENV_CONFIG=<yaml> wins over it). `collect` also
 # receives --task and checks it against the server; the other tools do not take it (the job removes it for them: replay, yaw_check and robot_check read the task from the server,
@@ -57,7 +58,7 @@ case "$TOOL" in
     yaw_check)   MODULE=yaw_check;              SETS=(--set num_envs=1 --set gripper_can_open=false) ;;
     *) echo "unknown tool '$TOOL' (collect | replay | robot_check | yaw_check)" >&2; exit 1 ;;
 esac
-PORT="${DEMO_PORT:-8102}"
+PORT="${DEMO_PORT:-0}"      # 0 (the default): the OS picks a free port when the server opens its socket, so that another job on the same node (its own server, an evaluation, an RL run) can never be in the way; the port is read below from the `ready` line (as the evaluations do). DEMO_PORT=<n> forces one.
 nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader
 
 SERVER_PID=""
@@ -75,6 +76,10 @@ for _ in $(seq 1 360); do
     sleep 5
 done
 grep -q "\[env_server\] ready" "$SERVER_LOG" || { echo "ERROR: the env server did not become ready in 30 min"; tail -30 "$SERVER_LOG"; exit 1; }
+READY_PORT=$(grep -oP '\[env_server\] ready.*port \K[0-9]+' "$SERVER_LOG" | tail -1)      # the port that is really open
+[ -n "$READY_PORT" ] || { echo "ERROR: no port in the env server's ready line:"; grep "\[env_server\] ready" "$SERVER_LOG"; exit 1; }
+PORT="$READY_PORT"
+echo "env server ready on port $PORT"
 
 source .venv/bin/activate
 echo "task YAML: ${ENV_CONFIG:-configs/task/peg_insert_forge.yaml}"

@@ -143,7 +143,8 @@ Measured start-up: 25 to 55 s (N = 1 to 64), plus the USD construction on the ve
 
 - **Several servers** (one per GPU): start the first one alone and wait for `ready`: the first start writes the USD into `third_party/robotiq/_build/`,
   and two first starts at the same time would write it simultaneously.
-- Servers started by hand (`jobs/job_demos.sh`, `jobs/job_probe_vla.sh`, `jobs/job_teleop_server.sh`, `jobs/yaw_sweep.sh`) use a fixed port (`DEMO_PORT` / `PROBE_PORT`, 8102 by default): two of them on
+- `jobs/job_demos.sh` (collect, replay, robot_check, yaw_check) lets the OS pick a free port (`server_port=0`, read from the `ready` line like the evaluations do; `DEMO_PORT=<n>` forces one): another job's server on the same node cannot be in the way.
+- The other servers started by hand (`jobs/job_probe_vla.sh`, `jobs/job_teleop_server.sh`, `jobs/yaw_sweep.sh`) use a fixed port (`DEMO_PORT` / `PROBE_PORT`, 8102 by default): two of them on
   the same node need different ports; the second one exits with the bind error.
 - Clean shutdown on SIGINT / SIGTERM.
 - The client waits for a starting server only at the first connection.
