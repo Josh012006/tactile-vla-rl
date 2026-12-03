@@ -196,6 +196,20 @@ class FakeEntryWedgeEnv(FakeStuckGearEnv):
             self.offset[2], self.offset[:2] = max(self.offset[2], 0.024), self.frozen_xy
 
 
+class FakeSeatedOffAxisNutEnv(FakeNutEnv):
+    """The nut of seed 1022 (scripted NutThread): it goes to the bottom (below 1.5 mm) but stops 1.8 mm off the axis, which nothing the hand does corrects."""
+    def step(self, action):
+        super().step(action)
+        if self.offset[2] < 0.0015:
+            self.offset[:2] = [0.0018, 0.0]
+
+
+class FakeLongTurnNutEnv(FakeNutEnv):
+    """The nut of seed 1020: FORGE's success also needs the hand to have turned 170 degrees (the hand stopped at 152 with a cap of 150)."""
+    def is_inserted(self):
+        return super().is_inserted() and abs(replay_yaw(self.quat_start, self.quat())) >= 170.0
+
+
 def replay_yaw(q0, q):
     """The yaw (degrees, counter-clockwise) that took the orientation q0 to q."""
     from scripts.demos.yaw_check import rotation_since
@@ -325,6 +339,49 @@ def test_the_nut_gets_a_fifth_waypoint_that_takes_over_once_it_is_centred_and_do
     assert not insert.reached(np.array([0.0, 0.0, 0.002])) and not insert.reached(np.array([0.0005, 0.0, 0.0]))     # not down yet / not centred yet
     assert insert.reached(np.array([0.0001, 0.0, 0.0005])) and not turn.reached(np.array([0.0, 0.0, -0.005]))       # the turn is the last one
     assert turn.max_z == 0.0 and turn.max_xy == collect.Caps().insert_xy                                            # xy by the offset, z left to the hand-height hold
+
+
+def test_a_nut_that_is_seated_takes_the_turn_even_when_it_stopped_off_the_axis():
+    insert = collect.make_waypoints(0.025, 0.0002, turn_at=(0.0005, 0.0015, 0.002, 0.001))[3]
+    assert insert.reached(np.array([0.0018, 0.0, 0.0008]))                                                           # seed 1022: 1.8 mm off at 0.8 mm
+    assert not insert.reached(np.array([0.0018, 0.0, 0.0030])) and not insert.reached(np.array([0.0030, 0.0, 0.0008]))   # not down yet / too far from the axis
+    assert collect.make_waypoints(0.025, 0.0002, turn_at=(0.0005, 0.0015))[3].reached(np.array([0.0018, 0.0, 0.0008])) is False   # without the last two numbers: the old rule
+
+
+def test_the_hand_turns_a_seated_off_axis_nut_and_reaches_success(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeSeatedOffAxisNutEnv)
+    out = tmp_path / "seated"
+    collect.main(["--task", "nut_thread", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5"])
+    r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
+    assert r["success"] and r["turn_steps"] > 50 and "turn" in r["waypoint_entered_at_step"]
+
+
+def test_the_hand_turns_further_than_150_degrees_when_the_nut_needs_it(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeLongTurnNutEnv)
+    out = tmp_path / "long"
+    collect.main(["--task", "nut_thread", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--max-steps", "400"])
+    r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
+    assert r["success"] and abs(r["turned_deg"]) >= 170.0
+
+
+def test_exactly_the_asked_seeds_are_collected_and_added_to_a_folder_without_overwriting(fake_env, tmp_path):
+    out = tmp_path / "gaps"
+    collect.main(["--out", str(out), "--num-episodes", "3", "--seed", "1000"])                                        # ep_0000..2, seeds 1000, 1001, 1002
+    before = {f.name: f.read_bytes() for f in _demos(out)}
+    collect.main(["--out", str(out), "--seeds", "1020,1050", "--index-start", "3"])
+    names = [f.name for f in _demos(out)]
+    assert names == sorted(before) + ["ep_0003_seed1020.npz", "ep_0004_seed1050.npz"]
+    assert all((out / n).read_bytes() == b for n, b in before.items())                                              # the first three are untouched
+    rows = [json.loads(line) for line in (out / "index.jsonl").read_text().splitlines()]
+    assert [r["file"] for r in rows[-2:]] == ["ep_0003_seed1020.npz", "ep_0004_seed1050.npz"]
+    with pytest.raises(SystemExit, match="already has this number"):
+        collect.main(["--out", str(out), "--seeds", "1060"])                                                          # index 0 is taken: stops, nothing overwritten
+    assert {f.name for f in _demos(out)} == set(names)
+
+
+def test_the_seed_list_must_be_distinct_integers(fake_env, tmp_path):
+    with pytest.raises(SystemExit, match="distinct"):
+        collect.main(["--out", str(tmp_path / "x"), "--seeds", "1020,1020"])
 
 
 def test_the_gear_waits_to_be_centred_before_it_is_pushed_down():

@@ -166,7 +166,10 @@ TURN_Z_MM = 1.5           # ... pressed down to this offset z (mm) before the ha
                           # whatever the push (8 N): the nut goes down the last millimetres while it turns, as in teleoperation
 TURN_DEG_PER_STEP = 1.0   # at 3 degrees per step the wrist turned only 1.1 degrees per step (yaw_check); at 1 it follows with a lag of ~2 degrees
 TURN_YAW_LEAD_DEG = 3.0   # the commanded yaw never leads the yaw the hand reached by more than this (the wrist has a limit: no wind-up)
-TURN_MAX_DEG = 150.0      # never command more than this clockwise: FORGE's window is ~93 to ~218 degrees, success ends the episode long before
+TURN_MAX_DEG = 200.0      # never command more than this clockwise: FORGE's window is ~93 to ~218 degrees, success ends the episode long before. 150 was too short for seed 1020 of the scripted NutThread demos: the hand
+                          # stopped at 152 degrees with the nut at z = 0.8 mm (FORGE asks for 0.75), after it had still gone down from 1.4 mm during the turn
+TURN_SEATED_XY_MM, TURN_SEATED_Z_MM = 2.0, 1.0   # the nut is also seated when it is this close to the bottom (z, mm) and this close to the axis (xy, mm; FORGE's success asks xy < 2.5): `turn` starts, whatever the x y error.
+                          # Seed 1022: the nut went to the bottom (z = 0.8 mm) but stopped 1.8 mm off the axis, which the hand cannot correct; `insert` waited for 0.5 mm for 390 steps and the hand never turned
 TURN_Z_LEAD_MM = 3.0      # largest correction (mm) of the fingertip height per step while turning
 TURN_PRESS_MM = 1.0       # press (mm per step) on the nut while turning ...
 TURN_PRESS_FLOOR_MM = 6.0 # ... only while the offset z is above -this (the pads touch the base of the bolt at about -7.4 mm)
@@ -218,8 +221,9 @@ class Caps(NamedTuple):
 
 def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, caps=Caps(), turn_at=None, insert_gate=None, insert_fade=None):
     """speed scales the per-step caps of `lift`, `align` and `descend`; `insert` keeps its slow caps.
-    turn_at = (xy_tol, z_tol) in m adds the fifth waypoint of NutThread, `turn`: `insert` hands over to it once the nut is centred to xy_tol and below z_tol
-    (turn_at[1]), and `turn` holds x, y by the offset (the hand's turn and its height are run_episode's: they are not an offset goal).
+    turn_at = (xy_tol, z_tol[, seated_xy, seated_z]) in m adds the fifth waypoint of NutThread, `turn`: `insert` hands over to it once the nut is centred to xy_tol and below z_tol
+    (turn_at[1]), or, when the last two are given, once it is seated: within seated_xy of the axis and below seated_z (a nut that went to the bottom but stopped off-centre cannot be centred).
+    `turn` holds x, y by the offset (the hand's turn and its height are run_episode's: they are not an offset goal).
     insert_gate (m): above the shaft (GearMesh), `insert` pushes down at full speed while the object is within this of the axis; None = always pushes (PegInsert, NutThread).
     insert_fade (m): beyond the gate the push fades linearly to nothing at this distance, then `insert` keeps its height and corrects x y; None = no fade (hard gate at insert_gate).
     The gate only holds above GEAR_ON_SHAFT_MM below the shaft's tip (the first parameter): once the gear is on the shaft the push is always full, whatever the x y error.
@@ -237,7 +241,11 @@ def make_waypoints(hole_depth, align_tol, hover_margin=HOVER_MARGIN, speed=1.0, 
         if push == 0.0:
             return (0.0, 0.0, o[2])                                                  # not centred: keep the height, correct x y
         return (0.0, 0.0, max(-INSERT_PUSH, o[2] - push * caps.insert_z))            # push = 1 is the goal of the other tasks (the cap clips it); less pushes slower
-    insert_done = (lambda o: False) if turn_at is None else (lambda o: np.linalg.norm(o[:2]) < turn_at[0] and o[2] < turn_at[1])
+    def insert_done(o):
+        if turn_at is None:
+            return False
+        xy = np.linalg.norm(o[:2])
+        return bool((xy < turn_at[0] and o[2] < turn_at[1]) or (len(turn_at) > 2 and xy < turn_at[2] and o[2] < turn_at[3]))
     waypoints = [
         Waypoint("lift",    lambda o: (o[0], o[1], hover_z),  0.0,  caps.lift_z * speed,  # keep x, y: straight up
                  lambda o: o[2] >= hover_z - 0.002),
@@ -343,7 +351,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         insert_xy=args.insert_max_xy_mm * 1e-3, insert_z=args.insert_max_z_mm * 1e-3)
     turns = args.task == "nut_thread"            # NutThread: after the insert, the hand turns (phase `turn`)
     searches = args.task == "gear_mesh"          # GearMesh: when the insertion stalls, the hand turns one way, pressing, to find the teeth
-    turn_at = (args.turn_xy_mm * 1e-3, args.turn_z_mm * 1e-3) if turns else None
+    turn_at = (args.turn_xy_mm * 1e-3, args.turn_z_mm * 1e-3, args.turn_seated_xy_mm * 1e-3, args.turn_seated_z_mm * 1e-3) if turns else None
     rim = geom["hole_depth"] + (args.rim_extra_mm if args.rim_extra_mm is not None else (GEAR_RIM_EXTRA_MM if searches else 0.0)) * 1e-3
     gate = (args.insert_gate_mm if args.insert_gate_mm is not None else GEAR_INSERT_GATE_MM) * 1e-3 if searches else None
     fade = args.insert_fade_mm * 1e-3 if searches else None
@@ -599,6 +607,12 @@ def main(argv=None):
     p.add_argument("--num-episodes", type=int, default=20, help="Successful demos to keep.")
     p.add_argument("--max-attempts", type=int, default=None, help="Default: 2 x num-episodes.")
     p.add_argument("--seed", type=int, default=0, help="Attempt i uses reset seed (seed + i): reproducible.")
+    p.add_argument("--seeds", default=None,
+                   help="Comma-separated reset seeds to collect, exactly these, in this order (e.g. 1020,1022,1050), one attempt each: replaces --seed, --num-episodes and --max-attempts. "
+                        "To fill the gaps of a folder (failed seeds) or extend it; together with --index-start.")
+    p.add_argument("--index-start", type=int, default=0,
+                   help="Number of the first demo file written (ep_<number>_seed<seed>.npz). Default 0 = a new folder. To add to a folder that has 46 demos (ep_0000 to ep_0045): --index-start 46. "
+                        "The index.jsonl lines are appended in any case. A demo number that is already taken in the folder is never reused: the run stops.")
     p.add_argument("--max-steps", type=int, default=None, help="Default: the server's max_steps_per_episode.")
     p.add_argument("--noise-mm", type=float, default=0.0,
                    help="Gaussian xy jitter (mm) on lift/align moves; the label contains it (variety, not noise injection).")
@@ -640,6 +654,9 @@ def main(argv=None):
     p.add_argument("--turn-xy-mm", type=float, default=TURN_XY_MM, help="NutThread only: the nut must be centred on the bolt to this (mm) ...")
     p.add_argument("--turn-z-mm", type=float, default=TURN_Z_MM,
                    help="NutThread only: ... and pressed down below this offset z (mm) before the hand starts to turn (FORGE's success threshold is 0.75 mm; the nut stalled at 0.9 to 1.0 mm in the first pilot).")
+    p.add_argument("--turn-seated-xy-mm", type=float, default=TURN_SEATED_XY_MM,
+                   help="NutThread only: `turn` also starts when the nut is within this of the axis (mm) and below --turn-seated-z-mm: a nut that went to the bottom but stopped off-centre (seed 1022: 1.8 mm) is turned anyway.")
+    p.add_argument("--turn-seated-z-mm", type=float, default=TURN_SEATED_Z_MM, help="NutThread only: see --turn-seated-xy-mm (offset z, mm).")
     p.add_argument("--rim-extra-mm", type=float, default=None,
                    help=f"Height (mm) of the top of the fixed object above the fixed asset's height. Default: {GEAR_RIM_EXTRA_MM:g} for gear_mesh (the shaft's tip), 0 otherwise.")
     p.add_argument("--insert-gate-mm", type=float, default=None,
@@ -692,7 +709,13 @@ def main(argv=None):
                                     or args.noise_start_max < 1 or args.noise_insert_scale < 0):
         raise SystemExit("noise injection needs --action-noise-sigma > 0, --noise-burst-len >= 1, --noise-bursts >= 1, "
                          "--noise-start-max >= 1 and --noise-insert-scale >= 0")
-    max_attempts = args.max_attempts or 2 * args.num_episodes
+    seed_list = None
+    if args.seeds:
+        seed_list = [int(x) for x in args.seeds.split(",") if x.strip()]
+        if not seed_list or len(set(seed_list)) != len(seed_list):
+            raise SystemExit(f"--seeds must be a list of distinct integers, got {args.seeds!r}")
+        args.num_episodes = len(seed_list)
+    max_attempts = len(seed_list) if seed_list else (args.max_attempts or 2 * args.num_episodes)
     n_noisy = int(round(args.noise_fraction * args.num_episodes))
     quota = {"clean": args.num_episodes - n_noisy, "noisy": n_noisy}      # successful demos wanted of each kind
     out = Path(args.out or f"demos/isaaclab/{TASK_DIRS[args.task]}")
@@ -737,7 +760,7 @@ def main(argv=None):
     kinds = {k: {"tried": 0, "ok": 0, "steps": [], "peak": [], "align": []} for k in quota}
     with open(out / "index.jsonl", "a") as index:
         while saved < args.num_episodes and attempts < max_attempts:
-            seed = args.seed + attempts
+            seed = seed_list[attempts] if seed_list else args.seed + attempts
             attempts += 1
             # clean / noisy interleaved: the kind that is furthest behind its quota goes next (all clean at fraction 0)
             kind = min((k for k in quota if kinds[k]["ok"] < quota[k]), key=lambda k: kinds[k]["ok"] / quota[k])
@@ -756,7 +779,10 @@ def main(argv=None):
                   f"  waypoints {info['waypoint_entered_at_step']}  clipped {info['clipped_steps']}{extra}"
                   f"  ({time.time() - t0:.0f}s)")
             if info["success"]:
-                fname = f"ep_{saved:04d}_seed{seed}{'_noisy' if noisy else ''}.npz"
+                fname = f"ep_{args.index_start + saved:04d}_seed{seed}{'_noisy' if noisy else ''}.npz"
+                taken = sorted(out.glob(f"ep_{args.index_start + saved:04d}_*.npz"))
+                if taken:
+                    raise SystemExit(f"{taken[0]} already has this number: nothing written. Use --index-start with the number of the first free file (the number of demos already in the folder).")
                 saved += 1
                 step_counts.append(info["steps"])
                 kinds[kind]["ok"] += 1
