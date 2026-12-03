@@ -175,6 +175,27 @@ class FakeWedgedGearEnv(FakeStuckGearEnv):
             self.offset[:2] = self.FLOOR * (xy / np.hypot(*xy) if np.hypot(*xy) > 1e-9 else np.array([1.0, 0.0]))
 
 
+class FakeEntryWedgeEnv(FakeStuckGearEnv):
+    """The gear of pilot 5 (seeds 100 and 103): the first time it goes below the shaft's tip (28 mm here: the fake hole is 25 mm high) it wedges 0.8 mm off the axis at 24 mm, whatever the hand does
+    (pressing, turning, x y correction), until it is lifted back above the tip (29 mm). The second entry goes in. No teeth."""
+    TEETH_DEG = (0.0, 360.0)
+
+    def reset(self, seed):
+        self.entries, self.wedged, self.frozen_xy = 0, False, np.zeros(2)
+        return super().reset(seed)
+
+    def step(self, action):
+        super().step(action)
+        if self.wedged:
+            if self.offset[2] >= 0.029:
+                self.wedged = False
+            else:
+                self.offset[2], self.offset[:2] = max(self.offset[2], 0.024), self.frozen_xy
+        elif self.entries == 0 and self.offset[2] < 0.028:
+            self.entries, self.wedged, self.frozen_xy = 1, True, np.array([0.0008, 0.0])
+            self.offset[2], self.offset[:2] = max(self.offset[2], 0.024), self.frozen_xy
+
+
 def replay_yaw(q0, q):
     """The yaw (degrees, counter-clockwise) that took the orientation q0 to q."""
     from scripts.demos.yaw_check import rotation_since
@@ -353,6 +374,34 @@ def test_a_gear_stopped_by_its_teeth_is_found_by_turning_the_hand_one_way(monkey
     wrist = np.rad2deg(z["actions"][:, 3])
     moving = np.diff(wrist)[np.abs(np.diff(wrist)) > 1e-6]
     assert np.all(np.sign(moving) == np.sign(moving[0]))                                              # one way until the teeth were found: no jolt between two directions
+
+
+def test_the_search_goes_on_while_the_gear_sinks_and_stops_when_it_does_not():
+    sinking = [0.020 - 0.00004 * i for i in range(60)]                           # 0.04 mm per step: 2 mm over 50 steps (seed 101 of pilot 5)
+    assert collect.search_progress(sinking, 50, 0.001, False, 3) == "continue"
+    flat = [0.0193] * 60                                                          # seeds 100 and 103 of pilot 5: nothing in 60 degrees
+    assert collect.search_progress(flat, 50, 0.001, True, 3) == "retreat"         # in the entry zone with a retry left: lift, centre, press again
+    assert collect.search_progress(flat, 50, 0.001, True, 0) == "give_up"         # no retry left
+    assert collect.search_progress(flat, 50, 0.001, False, 3) == "give_up"        # deeper: stop turning
+    assert collect.search_progress(flat[:50], 50, 0.001, True, 3) == "continue"   # not enough steps of turning yet
+
+
+def test_a_gear_wedged_on_the_entry_of_the_shaft_is_lifted_centred_and_pressed_again(monkeypatch, tmp_path):
+    use_fake(monkeypatch, FakeEntryWedgeEnv)
+    out = tmp_path / "entry"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5"])
+    r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
+    assert r["success"] and r["search_retreats"] == 1 and not r["search_gave_up"]
+    assert r["search_range_deg"][0] > -0.5                                                              # still one way only
+    z = np.load(sorted(out.glob("ep_*.npz"))[0])["peg_socket_offset"][:, 2]
+    assert z.max() > 0.029 and z[int(np.argmax(z > 0.0285)):].min() < 0.001                              # it went back above the tip, then all the way down
+
+
+def test_without_a_retry_left_a_wedged_gear_stops_turning_and_the_demo_fails(monkeypatch, tmp_path, capsys):
+    use_fake(monkeypatch, FakeEntryWedgeEnv)
+    out = tmp_path / "noretry"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--search-retries", "0", "--save-failures"])
+    assert "gave up" in capsys.readouterr().out
 
 
 def test_the_push_fades_with_the_distance_instead_of_stopping_at_a_hard_gate():
