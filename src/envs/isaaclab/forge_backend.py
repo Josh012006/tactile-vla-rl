@@ -314,6 +314,13 @@ class ForgeSim:
             held = env._held_asset.data
             return {"pos": np_({"p": held.root_pos_w - env.scene.env_origins})["p"],
                     "axis": np_({"a": quat_apply(held.root_quat_w, axis)})["a"]}
+        if kind == "flank_gears":                 # GearMesh: the two free gears, env frame: position (m), orientation (w x y z) and joint angle (rad); scripts/demos/gear_geometry.py --probe
+            out = {}
+            for name in ("small", "large"):
+                gear = getattr(env, f"_{name}_gear_asset", None)
+                if gear is not None:
+                    out[name] = np_({"pos": gear.data.root_pos_w - env.scene.env_origins, "quat": gear.data.root_quat_w, "joint_pos": gear.data.joint_pos})
+            return out
         return {"error": f"unknown debug kind: {kind}"}
 
     def _ik_joint_target(self, delta_pos, target_quat, iterations: int = 1) -> dict:
