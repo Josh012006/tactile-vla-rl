@@ -468,7 +468,7 @@ def test_a_turn_of_the_hand_swings_the_held_object_by_the_known_arc():
 def test_a_gear_caught_on_the_teeth_and_1_5_mm_off_the_axis_is_still_pressed_and_turned(monkeypatch, tmp_path):
     use_fake(monkeypatch, FakeWedgedGearEnv)
     out = tmp_path / "wedged"
-    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5"])
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--search-hops", "0"])
     r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
     assert r["success"] and r["search_steps"] >= 3 and r["search_range_deg"][1] >= 7.0               # the old rule (turn slowed to nothing at 1 mm) never got there
 
@@ -476,7 +476,7 @@ def test_a_gear_caught_on_the_teeth_and_1_5_mm_off_the_axis_is_still_pressed_and
 def test_a_gear_stopped_by_its_teeth_is_found_by_turning_the_hand_one_way(monkeypatch, tmp_path):
     use_fake(monkeypatch, FakeStuckGearEnv)
     out = tmp_path / "stuck"
-    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "2", "--seed", "5"])
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "2", "--seed", "5", "--search-hops", "0"])      # the old search, turning the hand while pressing
     index = [json.loads(line) for line in (out / "index.jsonl").read_text().splitlines()]
     assert len(index) == 2 and all(r["success"] for r in index)
     r = index[0]
@@ -501,13 +501,13 @@ def test_the_search_goes_on_while_the_gear_sinks_and_stops_when_it_does_not():
     assert collect.search_progress(flat[:50], 50, 0.001, True, 3) == "continue"   # not enough steps of turning yet
 
 
-def test_a_gear_wedged_on_the_entry_of_the_shaft_is_lifted_centred_and_pressed_again(monkeypatch, tmp_path):
+def test_a_gear_wedged_on_the_entry_of_the_shaft_is_lifted_above_the_tip_turned_and_pressed_again(monkeypatch, tmp_path):
     use_fake(monkeypatch, FakeEntryWedgeEnv)
     out = tmp_path / "entry"
     collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5"])
     r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
-    assert r["success"] and r["search_retreats"] == 1 and not r["search_gave_up"]
-    assert r["search_range_deg"][0] > -0.5                                                              # still one way only
+    assert r["success"] and r["search_hops"] >= 1 and r["search_retreats"] == 0 and not r["search_gave_up"]   # the stall on the entry is a hop: no turn while pressing
+    assert r["search_steps"] == 0
     z = np.load(sorted(out.glob("ep_*.npz"))[0])["peg_socket_offset"][:, 2]
     assert z.max() > 0.029 and z[int(np.argmax(z > 0.0285)):].min() < 0.001                              # it went back above the tip, then all the way down
 
@@ -537,7 +537,7 @@ def test_a_hop_that_cannot_lift_the_gear_is_dropped_after_its_timeout_and_tried_
     collect.main(["--task", "gear_mesh", "--out", str(tmp_path / "never"), "--num-episodes", "1", "--max-attempts", "1", "--seed", "5", "--save-failures", "--hop-timeout-steps", "10"])
     r = json.loads((tmp_path / "never" / "index.jsonl").read_text().splitlines()[0]) if (tmp_path / "never" / "index.jsonl").read_text().strip() else None
     out = capsys.readouterr().out
-    assert "[FAIL]" in out and "0 lifted" in out and "6 hop(s)" in out
+    assert "[FAIL]" in out and "0 lifted" in out and "10 hop(s)" in out
 
 
 def test_without_a_hop_left_a_gear_held_at_a_height_gives_up(monkeypatch, tmp_path, capsys):
@@ -575,7 +575,7 @@ def test_a_gear_hovering_at_half_a_millimetre_is_pushed_and_searched_not_left_wa
     """Pilot 3: three failures at xy 0.4 to 0.65 mm, never pushed, never turned (the gate and the stall test both asked for xy < 0.4 mm). Pilot 4 went further: no condition on x y once the gear is on the shaft."""
     use_fake(monkeypatch, FakeSteadyErrorGearEnv)
     out = tmp_path / "hover"
-    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--seed", "5"])
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--num-episodes", "1", "--seed", "5", "--search-hops", "0"])
     r = json.loads((out / "index.jsonl").read_text().splitlines()[0])
     assert r["success"] and r["search_steps"] >= 3
 
