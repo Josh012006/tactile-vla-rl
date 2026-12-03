@@ -165,6 +165,7 @@ Measured start-up: 25 to 55 s (N = 1 to 64), plus the USD construction on the ve
 | `enhanced_determinism` | true | deterministic GPU PhysX solver; **identical for all the data of an experiment** |
 | `reset_passes` | 2 | number of chained resets at each `reset` (each costs a real reset); must stay 2 with `reset_rebuild: 2` (1 is not enough, 3 gives nothing more) |
 | `reset_rebuild` | 2 | 0 = off; 1 = the PhysX scene is created again once per `reset`, before the first pass (partial); **2 = before every pass: the start of a `(seed, round)` no longer depends on the previous episode (Robotiq)**. Costs 2.1 to 2.8 s per scene creation, twice per `reset` (section 6) |
+| `camera_check` | 1 | 0 = off; 1 = after every `reset` the position of each camera (exterior, wrist) is compared with where the physics puts it, and a camera more than 5 mm off is set again from USD and rendered again (N7). Needed with `reset_rebuild` |
 | `reset_parking_steps` | 0 | trial without effect (assets moved away before the reset, section 7.4); keep 0 |
 | `finger_stiffness`, `finger_damping`, `finger_effort`, `fingerpad_length`, `robot_usd`, `tactile_exclude_zone_joints`, `reset_grip_open_width` | (commented out) | optional Robotiq settings |
 | `physx_<field>` (via `--set`) | | any field of Isaac Lab's `PhysxCfg`, converted to the field's type |
@@ -402,21 +403,17 @@ grasp: nothing lost, same slip), so the existing demonstrations, SFT runs and RL
 by the old residual (median hundredths of a millimetre). For GearMesh the grasp is better with the rebuild (lost 1 → 0 of 24, slip maximum 9.7 → 1.8 mm,
 tactile peak 143 → 116 N). The effect of the old residual on a success rate over hundreds of episodes was not measured and no longer needs to be.
 
-**N7. The wrist camera can show a wrong view for a whole episode (seen 2026-12-02; cause NOT established).** What was seen: no fingers, a dark slab with a white cross turning with the hand,
-instead of the view of the hand (exterior camera, physics and the policy's state observations are fine; the scripted collector does not read images). Where: the 300 frames of the
-gear_mesh pilot 2, seed 101 (`021cb46b`; the same seed was fine in pilot 1, so it is not a property of the seed) and the teleop client on nut_thread (seed 1000, step 6) and gear_mesh.
-Not seen in the 14 other pilot videos (nut and gear), nor in 8 PegInsert videos of 2026-11-06, which were recorded before `reset_rebuild` existed (2026-12-01): small samples, so this is a
-coincidence in time, not a proof. A wrong image lasts for the whole episode, so it is set at the reset, not by something that happens during the episode.
-Suspects, none verified: (a) `rebuild_world` calls `sim.reset()` (timeline stop then play) twice per reset, which makes Isaac Lab initialise the TiledCameras again (`Sensor._initialize_callback`:
-new render product, new annotators, new view) and makes `omni.physxfabric` attach to the new PhysX scene; the wrist camera is the only camera that is a child of a moving link, so the only one that
-depends on the transform of that link in Fabric. Related reports, none identical: Isaac Lab issue 8428 / PR 8433 (stale camera frame after a stop-to-play: Fabric ignores poses written through the GPU
-tensor API until the next `simulate()`), issue 3177 (`XFormPrim.get_world_poses` stale for some prims under a robot link), the Known Issues page of Isaac Lab ("Stale values after resetting the environment").
-Against (a): `tests/test_isaac_reset_drift.py` saw no growth of time or memory over 200 rebuilds (a render product left behind at every rebuild should have shown up).
-(b) something else in the start-up of a server (the first renders), independent of the rebuild.
-Tools: `src/envs/wrist_check.py` scores a wrist image against the reference view of the hand (good 0.9 to 13.4, wrong 49 to 63, limit 30; Robotiq camera only);
-`python -m scripts.demos.check_wrist_images --demos-dir <dir>` scans demonstrations (.npz `wrist_image`) for it; the server setting `wrist_check: N` (YAML default 3, 0 = off) checks every reset and
-redoes it up to N times, then stops the server instead of recording the images (log lines `[env_server] WRIST CHECK`; debug op `wrist_check`); `tests/test_isaac_wrist_camera.py` measures the raw rate with
-`--isaac-set wrist_check=0`, with and without `--isaac-set reset_rebuild=0`, and whether redoing the reset removes it. Until that test has been run, redoing the reset is a safeguard, not a fix.
+**N7. A camera can show a wrong view for a whole episode: resolved by `camera_check` (seen 2026-12-02, fixed 2026-12-02).** Seen: no fingers, a dark slab with a white cross turning with the
+hand instead of the view of the hand (wrist camera), or a black plane with a white cross instead of the scene (exterior camera); physics and the state observations are fine. Cause: `rebuild_world`
+(`sim.reset(soft=False)`) initialises the sensors again, which re-creates the view of every camera; in about 1 reset in 10 Fabric (what the renderer reads) keeps a wrong local pose for a camera
+instead of the one authored in USD. It lasts the whole episode and is set at the reset. Measured on GearMesh, 1 env: without the check 0 / 100 wrong views with `reset_rebuild: 0`, about 10 % of the
+resets with `reset_rebuild: 2` (wrist); with the check, 150 resets: wrist 10 wrong views (7 %) and exterior 8 (5 %), all 18 right after the repair, none worse, no round with both cameras wrong.
+Fix: server setting `camera_check` (YAML default 1, 0 = off): after every reset the position of each camera (exterior, wrist) is compared with where the physics puts it; a camera more than 5 mm off
+has its local pose in Fabric copied from USD again (usdrt `SetLocalXformFromUsd`) and is rendered again (log line `[env_server] CAMERA CHECK`; no physics step, the start is unchanged). Two other
+repairs were measured and dropped: writing the world pose (`set_world`, no effect) and rewriting the local pose in USD (also works, less direct). In about 1 reset in 50 the pose that Isaac Lab reads
+back stays wrong after the repair (the poses of the two cameras are crossed) although the image is right; the repair is then harmless and is simply done again at the next reset.
+Data collected with `reset_rebuild: 2` before `camera_check` (2026-12-01 to 2026-12-02) can contain wrong views, about 5 % of the episodes for the exterior camera and, without the earlier image
+check, about 7 % for the wrist camera; episodes recorded with `reset_rebuild: 0` or before 2026-12-01 are not concerned.
 
 ### 7.3 Cause and fix
 
@@ -480,7 +477,6 @@ Reports: `reports/finger_sweep_val_peg.json`, `reports/finger_sweep_val_gear.jso
 | `COST_NUM_ENVS=1,4,16,64 SLURM_SUBMIT_DIR=$PWD bash jobs/job_isaac_tests.sh tests/test_isaac_cost.py` | time and VRAM as a function of N (other variables: `COST_STEPS`, `COST_RESETS`, `COST_MEASURED_EPISODE`, `COST_ROLLOUT_STEPS`, `COST_EPISODE_STEPS`) |
 | `SLURM_SUBMIT_DIR=$PWD SWEEP="default;finger_damping=50" SWEEP_TAG=x bash jobs/job_isaac_tests.sh tests/test_isaac_finger_sweep.py` | sweep of finger / PhysX settings against the residual (3 settings per job, ≈ 8 to 10 min each with the rebuild); report `reports/finger_sweep_<tag>.json`. `SWEEP="reset_rebuild=0"` reproduces the old residual, the default (the YAML) must give `differ` 0/24 |
 | `SLURM_SUBMIT_DIR=$PWD bash jobs/job_isaac_tests.sh tests/test_isaac_reset_drift.py --isaac-config configs/task/nut_thread_forge.yaml` | memory and reset time over `DRIFT_RESETS` rounds (default 100, N = `DRIFT_NUM_ENVS` 16); report `reports/reset_drift_<DRIFT_TAG>.json`; a measurement, no threshold |
-| `SLURM_SUBMIT_DIR=$PWD bash jobs/job_isaac_tests.sh tests/test_isaac_wrist_camera.py --isaac-config configs/task/gear_mesh_forge.yaml --isaac-set wrist_check=0` | wrong wrist view after a reset (N7): raw rate over `WRIST_RESETS` rounds (default 60, 1 env), does it last, pose error of the camera prim; report `reports/wrist_camera_<WRIST_TAG>.json`; a measurement |
 | the same fidelity command followed by `--isaac-config configs/task/<task>_forge.yaml` (the extra arguments go to pytest) | the fidelity tests for GearMesh and NutThread (≈ 31 and 35 min) |
 
 The Isaac tests accept `--isaac-config` and `--isaac-set KEY=VALUE` (applied to every server) to change the YAML or a setting, e.g. `--isaac-set reset_rebuild=0` for the old behaviour. The static tests check among other things that no file of
