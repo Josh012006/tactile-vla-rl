@@ -471,6 +471,7 @@ class ForgeEnvJointPosPi05(ForgeEnv):
     gear_lower_target_mm = 16.5    # `reset_gear_lower_target_mm`: where a lowered gear ends, below the fingertip (FORGE's own placement)
     gear_lower_max_mm = 20.0       # `reset_gear_lower_max_mm`: a start that needs more is left as it is and reported
     gear_lower_stage = 0           # `reset_gear_lower_stage`: 0 = at the end of the closing of the fingers (inside the reset pass), 1 = after the hold step that ends the whole reset
+    gear_regrasp_open_mm = 0.0     # `reset_gear_regrasp_open_mm`: 0 = the gear's pose is just written; > 0 = the fingers of the environments that need it open to this width per finger, the gear is lowered, the fingers close again (stage 0 only)
     last_gear_lowering = None      # what the last reset did, per environment (see lower_gear_in_hand)
 
     def _gear_lowering_on(self):
@@ -511,12 +512,63 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         move = [e for e, (d, ok) in enumerate(plan) if d > 0.0 and ok]
         self.last_gear_lowering = [{"grasp_before_mm": float(g), "lowering_mm": d if ok else 0.0, "needed_mm": d, "done": bool(d > 0.0 and ok)} for g, (d, ok) in zip(grasp, plan)]
         if move:
-            self._write_held_down(torch.tensor(move, device=self.device, dtype=torch.long), [plan[e][0] for e in move])
-        said = [f"env {e}: grasp {r['grasp_before_mm']:+.2f} mm -> " + (f"gear lowered by {r['lowering_mm']:.2f} mm" if r["done"] else f"needs {r['needed_mm']:.2f} mm, more than the {self.gear_lower_max_mm:g} mm allowed: left as it is")
+            ids, downs = torch.tensor(move, device=self.device, dtype=torch.long), [plan[e][0] for e in move]
+            if self.gear_regrasp_open_mm > 0.0:
+                self._regrasp_lower(ids, downs)
+                after = self.grasp_offset_mm()
+                for e in move:
+                    self.last_gear_lowering[e]["regrasp"], self.last_gear_lowering[e]["grasp_after_mm"] = True, float(after[e])
+            else:
+                self._write_held_down(ids, downs)
+        said = [f"env {e}: grasp {r['grasp_before_mm']:+.2f} mm -> " + (f"gear lowered by {r['lowering_mm']:.2f} mm" + (f" with the fingers opened to {self.gear_regrasp_open_mm:g} mm per finger, grasp now {r['grasp_after_mm']:+.2f} mm" if r.get("regrasp") else "") if r["done"] else f"needs {r['needed_mm']:.2f} mm, more than the {self.gear_lower_max_mm:g} mm allowed: left as it is")
                 for e, r in enumerate(self.last_gear_lowering) if r["needed_mm"] > 0.0]
         if said:
             print(f"[forge_env] gear held too high (below {self.gear_lower_below_mm:g} mm, stage {self.gear_lower_stage}): " + "; ".join(said), flush=True)
         return bool(move)
+
+    GEAR_REGRASP_OPEN_TIME = 0.15      # s the fingers are given to open (FORGE's closing of the fingers lasts 0.25 s)
+
+    def _hold_fingers(self, width):
+        """One iteration of FORGE's `close_gripper_in_place` (the arm holds the fingertip where it is, with the controller and the gains of the reset), with the finger target `width` (N, 1): m per finger, 0 = closed."""
+        super().close_gripper_in_place()                       # FORGE's own (not the one of this class: no grasp pin here), its gripper target is 0
+        self.ctrl_target_joint_pos[:, 7:9] = width
+        self._robot.set_joint_position_target(self.ctrl_target_joint_pos)
+
+    def _regrasp_lower(self, ids, down_mm):
+        """The fingers of the environments `ids` open to `gear_regrasp_open_mm` per finger, their gear is moved straight down by `down_mm` (the other environments keep their fingers closed), and the
+        fingers close again for 0.25 s, as at the reset: the pads take hold of the gear where it now is instead of pushing it back. Gravity is off and the controller is the one of the reset during all of it, and
+        the bookkeeping of the end of FORGE's reset is done again afterwards. It adds physics steps: with num_envs > 1 the other environments get them too (not for num_envs = 1, where nothing is called when no gear is too high)."""
+        import carb
+        from isaaclab_tasks.direct.factory import factory_utils
+        view = sim_utils.SimulationContext.instance().physics_sim_view
+        view.set_gravity(carb.Float3(0.0, 0.0, 0.0))
+        gains = torch.tensor(self.cfg.ctrl.reset_task_prop_gains, device=self.device).repeat((self.num_envs, 1))
+        self.task_prop_gains = gains
+        self.task_deriv_gains = factory_utils.get_deriv_gains(gains, self.cfg.ctrl.reset_rot_deriv_scale)
+        opened = torch.zeros(self.num_envs, 1, device=self.device)
+        opened[ids] = self.gear_regrasp_open_mm * 1e-3
+        closed = torch.zeros_like(opened)
+        elapsed = 0.0
+        while elapsed < self.GEAR_REGRASP_OPEN_TIME:
+            self._hold_fingers(opened)
+            self.step_sim_no_action()
+            elapsed += self.sim.get_physics_dt()
+        self._write_held_down(ids, down_mm)
+        elapsed = 0.0
+        while elapsed < 0.25:
+            self._hold_fingers(closed)
+            self.step_sim_no_action()
+            elapsed += self.sim.get_physics_dt()
+        self.prev_joint_pos = self.joint_pos[:, 0:7].clone()
+        self.prev_fingertip_pos = self.fingertip_midpoint_pos.clone()
+        self.prev_fingertip_quat = self.fingertip_midpoint_quat.clone()
+        self.actions = torch.zeros_like(self.actions)
+        self.prev_actions = torch.zeros_like(self.actions)
+        self.ee_angvel_fd[:, :] = 0.0
+        self.ee_linvel_fd[:, :] = 0.0
+        self.task_prop_gains = self.default_gains
+        self.task_deriv_gains = factory_utils.get_deriv_gains(self.default_gains)
+        view.set_gravity(carb.Float3(*self.cfg.sim.gravity))
 
     def lowering_trial(self, lowering_mm: float, steps: int):
         """Diagnostic, writes: lowers the gear of every environment by `lowering_mm` NOW, then takes `steps` physics steps with the targets as they are, and returns the grasp offset (mm) before and after

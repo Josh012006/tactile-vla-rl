@@ -155,7 +155,7 @@ class ForgeSim:
 
     def __init__(self, env, profile, gripper_obs: str, reset_passes: int, reset_parking_steps: int = 0, reset_rebuild: int = 0,
                  camera_check: int = 0, reset_grasp_pin: int = 0, reset_gear_lower_below_mm: float = 0.0, reset_gear_lower_target_mm: float = 16.5,
-                 reset_gear_lower_max_mm: float = 20.0, reset_gear_lower_stage: int = 0):
+                 reset_gear_lower_max_mm: float = 20.0, reset_gear_lower_stage: int = 0, reset_gear_regrasp_open_mm: float = 0.0):
         if gripper_obs not in GRIPPER_OBS_MODES:
             raise ValueError(f"gripper_obs must be one of {GRIPPER_OBS_MODES}, got {gripper_obs!r}")
         if int(reset_passes) < 1:
@@ -181,6 +181,9 @@ class ForgeSim:
                              f"{reset_gear_lower_below_mm}, {reset_gear_lower_target_mm}, {reset_gear_lower_max_mm}, {reset_gear_lower_stage}")
         env.gear_lower_below_mm, env.gear_lower_target_mm = float(reset_gear_lower_below_mm), float(reset_gear_lower_target_mm)
         env.gear_lower_max_mm, env.gear_lower_stage = float(reset_gear_lower_max_mm), int(reset_gear_lower_stage)
+        if float(reset_gear_regrasp_open_mm) < 0 or (float(reset_gear_regrasp_open_mm) > 0 and int(reset_gear_lower_stage) != 0):
+            raise ValueError(f"reset_gear_regrasp_open_mm must be >= 0 and needs reset_gear_lower_stage 0, got {reset_gear_regrasp_open_mm}, stage {reset_gear_lower_stage}")
+        env.gear_regrasp_open_mm = float(reset_gear_regrasp_open_mm)       # 0 = the gear's pose is written; > 0 = the fingers open to this width per finger, the gear is lowered, they close again
 
     # -- SimAdapter ------------------------------------------------------------------------------------------------------
     def reset(self, seed: int):
@@ -319,7 +322,11 @@ class ForgeSim:
                     setattr(env, attr, float(request[key]))
             if request.get("stage") is not None:
                 env.gear_lower_stage = int(request["stage"])
-            return {"below_mm": env.gear_lower_below_mm, "target_mm": env.gear_lower_target_mm, "max_mm": env.gear_lower_max_mm, "stage": env.gear_lower_stage}
+            if request.get("regrasp_open_mm") is not None:
+                env.gear_regrasp_open_mm = max(0.0, float(request["regrasp_open_mm"]))
+            if env.gear_regrasp_open_mm > 0 and env.gear_lower_stage != 0:
+                return {"error": "regrasp_open_mm needs stage 0"}
+            return {"below_mm": env.gear_lower_below_mm, "target_mm": env.gear_lower_target_mm, "max_mm": env.gear_lower_max_mm, "stage": env.gear_lower_stage, "regrasp_open_mm": env.gear_regrasp_open_mm}
         if kind == "gear_lower_trial":            # WRITES: lowers the gear now and returns its grasp offset before and after each physics step (reset after it)
             return {"grasp_offset_mm": env.lowering_trial(float(request["lowering_mm"]), int(request["steps"]))}
         if kind == "reset_trace":                 # ... and this returns that record (see _traced)
@@ -533,7 +540,7 @@ def build_backend(cfg: dict, device: str = "cuda:0"):
     sim = ForgeSim(env, profile, cfg.get("gripper_obs", "normalized"), int(cfg.get("reset_passes", 1)),
                    int(cfg.get("reset_parking_steps", 0)), int(cfg.get("reset_rebuild", 0)), int(cfg.get("camera_check", 0)),
                    int(cfg.get("reset_grasp_pin", 0)), float(cfg.get("reset_gear_lower_below_mm", 0.0)), float(cfg.get("reset_gear_lower_target_mm", 16.5)),
-                   float(cfg.get("reset_gear_lower_max_mm", 20.0)), int(cfg.get("reset_gear_lower_stage", 0)))
+                   float(cfg.get("reset_gear_lower_max_mm", 20.0)), int(cfg.get("reset_gear_lower_stage", 0)), float(cfg.get("reset_gear_regrasp_open_mm", 0.0)))
     manager = VectorEnvManager(
         sim, max_steps=int(cfg["max_steps_per_episode"]), success_hold_steps=int(cfg.get("success_hold_steps", 1)),
         auto_reset=bool(cfg.get("auto_reset", True)), seed=int(cfg.get("env_seed", 0)))
