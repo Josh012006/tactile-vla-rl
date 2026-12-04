@@ -1,0 +1,172 @@
+# Collecting demonstrations with the teleop client
+
+How to record teleoperated demonstrations of a FORGE task (PegInsert, GearMesh, NutThread): start the server on the cluster, connect from your PC, drive the arm, save the demos.
+The files and the folders they land in are described in `docs/demos/demos.md`; this page is the procedure and the controls. The source of truth for every option is the docstring and `--help` of
+`scripts/demos/teleop_client.py`.
+
+```
+ your PC                                              the cluster (Mila)
+ ┌────────────────────────────┐   ssh tunnel          ┌──────────────────────────────────────────┐
+ │ teleop_client.py (pygame)  │◄────────────────────► │ env server (Isaac Lab, ONE environment)  │
+ │ mouse + keyboard, 2 cameras│  localhost:8102       │ on an L40S node, started by              │
+ │ and the taxel panel        │                       │ jobs/job_teleop_server.sh                │
+ └────────────────────────────┘                       │ writes the demos in demos/... (scratch)  │
+                                                      └──────────────────────────────────────────┘
+```
+
+The simulation runs on the cluster, the window and the inputs are on your PC. One round trip per control step: the client sends your move, the server turns it into joint targets (FORGE's IK), steps
+the simulation and answers with the new observation. A demo is recorded in memory on the PC, and sent to the server when you save it: the server writes the `.npz` on the cluster.
+
+## 1. One-time setup on your PC
+
+The client is one self-contained file: it imports nothing from the repo.
+
+```
+py -m venv teleop-venv
+teleop-venv\Scripts\activate
+pip install numpy pygame websockets msgpack
+```
+
+(PowerShell shown; in WSL use `python3 -m venv` and `source teleop-venv/bin/activate`.) Copy `scripts/demos/teleop_client.py` to the PC. **Copy it again whenever it changes in the repo**: the client runs from
+your copy, not from the repo, and an old copy keeps the old behaviour. An `ssh mila` entry must work from the PC (the tunnel below goes through it).
+
+## 2. Start the server (cluster)
+
+On the login node, in `~/projects/tactile-vla-rl`:
+
+```
+sbatch jobs/job_teleop_server.sh --task gear_mesh
+```
+
+`--task` is `peg_insert` (default), `gear_mesh` or `nut_thread`: it picks `configs/task/<task>_forge.yaml`. The job takes an L40S for 8 hours (`sbatch --time=03:00:00 ...` for less), and starts the env
+server with the three settings teleoperation needs: `num_envs=1`, `success_hold_steps=5` (the episode ends 5 steps after FORGE's success, as in the scripted demos) and `gripper_can_open=false`.
+Isaac takes a few minutes to start (the job waits up to 30 minutes). Read the job's log:
+
+```
+tail -f logs/slurm/teleop_server_<jobid>.out
+```
+
+When it prints `READY on <node>, port 8102, task YAML ...` it also prints the two commands of the next section, with the node filled in. If you start `jobs/env_server.sh` yourself, give it the three
+settings above: the client checks them at start-up and refuses a server that has other values, saying what to restart it with.
+
+## 3. Connect (PC)
+
+Two terminals on the PC.
+
+1. The tunnel, to leave open for the whole session (`<node>` is the node printed by the job, e.g. `cn-l042`):
+   ```
+   ssh -J mila -L 8102:localhost:8102 <node>
+   ```
+2. The client:
+   ```
+   python teleop_client.py --host localhost --port 8102 --seed 100
+   ```
+   - `--seed` is the reset seed of the first episode; the next one uses `seed + 1`, and so on. The same seed always gives the same start state: use **another `--seed` for every session** so that two sessions do not
+     record the same episodes twice.
+   - `--scale 2` makes the window smaller (default 3: 1792 px wide with the taxel panel); `--no-tactile` removes the taxel panel.
+   - The demos go to `demos/isaaclab/Forge<Task>_Robotiq_teleop` on the cluster (`--out-dir` to change it, `--out-dir ''` to record nothing).
+
+At start-up the client connects, checks the server, and prints the task, its prompt, the geometry of the success rule, the network round trip, the directions of the mouse and, last, the line
+`long-demo warning: after N of the M steps`. The window opens on the first episode.
+
+## 4. The window
+
+| Where | What |
+|---|---|
+| left image | the exterior camera |
+| middle image | the wrist camera (the mouse and the arrows refer to this one, `--view exterior` for the left one) |
+| right column | the taxel panel: the two 7x4 grids of contact force, the verdict (BOTH FINGERS / ONE FINGER ONLY / NO CONTACT), the hand force |
+| first line below | the offset of the object to its goal: `xy` (mm), `z` (mm), then `x`, `y` |
+| status line | `seed S   step N/MAX` and the state (below) |
+| next lines | your last move, the contact force, the hand yaw (command, reached, and FORGE's yaw on NutThread), the success hold counter, the latency, the inputs and the mouse state, the help |
+
+States shown on the status line:
+
+| Status | Meaning |
+|---|---|
+| `mouse FREE -- press Tab to take control` | the window has not captured the inputs: nothing moves. Press Tab |
+| `mouse LOCKED, keys only -- M = steer with the mouse` | captured, mouse control off (the state after Tab at start-up): the keys move the object, the mouse does nothing |
+| `your move (C = auto steps)` | captured, mouse control on, slow motion |
+| `AUTO: steps counted continuously (C = stop)` | AUTO mode |
+| `SUCCESS -- Enter = SAVE + next seed, Z = redo, R = skip` | FORGE's success rule held for 5 steps: the demo can be saved |
+| `episode over -- Z = same seed again, R = next seed` | the step limit was reached without success |
+| `SAVED` | the demo is on the cluster |
+
+The status line turns orange after 60 % of the episode length (`--soft-limit-steps` to change it; 90 of 150 steps for PegInsert, 180 of 300 for GearMesh, 270 of 450 for NutThread), with
+`-- long demo, try to be quicker`: a shorter demo is closer to the scripted ones. It is only a warning, the episode goes on to its limit.
+
+## 5. Controls
+
+**First press Tab, then M.** Two separate switches:
+
+- **Tab captures / releases the window.** Without it nothing moves, not even the keys. Captured, the mouse pointer is hidden and held in the window. Press Tab again to get your pointer back (to
+  switch window, for example).
+- **M locks / unlocks the mouse control.** The mouse is **locked at start-up**: moving it does nothing, only the keys move the object, so a mouse bump cannot move the arm. Press **M** to let the mouse
+  steer, press **M** again to lock it again. Whichever way the mouse is set, Tab and the keys behave the same; the status line and the `inputs` line show `mouse CAPTURED, ON` or `LOCKED`.
+
+| Input | Action |
+|---|---|
+| mouse (unlocked) | moves the object in the horizontal plane, as seen in the wrist image: mouse up = towards the top of the image, right = towards its right. No button to hold; the pixels travelled between two steps are added up and sent as one move |
+| arrow keys | the same directions (`--key-xy-mm`, 2 mm per step, repeated while the key is down); they add up with the mouse |
+| W / S | the object up / down (`--z-rate-mm`, 4 mm per step) |
+| Q / E | turn the hand about the vertical, 1 degree per step while the key is down (Q counter-clockwise seen from above, E clockwise). For NutThread (the nut has to be screwed on); never needed on the other tasks. The directions of the mouse and the arrows turn with the hand |
+| Shift | fine mode, x 0.25 (the last millimetres) |
+| Ctrl | fast mode, x 2.5 (the yaw keys x 2) |
+| Space | one step with no move (let the arm settle) |
+| C | AUTO mode on / off |
+| M | mouse control on / off (locked at start-up) |
+| Tab | capture / release the window |
+| Enter | after a SUCCESS: save the demo on the cluster, then load the next seed |
+| Z | the same seed again: the current episode is discarded, you retry the same start state |
+| R | the next seed: the current episode is discarded |
+| Esc | quit |
+
+**Slow motion (default).** The simulation only advances when you give an input (a mouse move, a key, Space): one step is always 1/15 s of simulated time, however long it takes on the wall clock (a step
+takes 0.3 to 0.4 s through the tunnel). You can stop and look at no cost, and what is recorded is at the policy's 15 Hz, in the same format as the scripted demos. **AUTO mode (C)** steps the simulation
+at every loop even without input: use it to let the 5 success steps pass once the object is in place (or press Space 5 times). `--continuous` starts in AUTO mode.
+
+**Directions.** If a direction is wrong for your window, `--flip-x`, `--flip-y` or `--rotate-deg` fix it; the directions are printed at every reset. The size of the moves: `--xy-gain-mm` (0.1 mm per mouse
+pixel), `--max-xy-mm` and `--max-z-mm` (caps per step).
+
+**NutThread.** The hand has to turn about 93 degrees clockwise (E) for FORGE's success; the wrist stops at about 53 degrees counter-clockwise (Q), and the hand yaw line turns red from 45. The client holds the
+hand's horizontal position and the fingertip's height while it turns (`--pos-lead-mm`, `--z-lead-mm`, 3 mm), so the nut does not drift or sink with no key pressed; W / S still move what is held. Measurements:
+`docs/demos/demos.md`, "NutThread teleoperation".
+
+## 6. One demo, start to end
+
+1. The window shows the start state of the seed. Press **Tab**, then **M** if you want the mouse.
+2. Bring the object to its goal. Look at the `xy` and `z` offsets under the left image and at the taxel panel; go slowly at the end (Shift).
+3. When FORGE's success rule is met, the `success hold` counter counts to 5 (AUTO mode, or Space, to let the steps pass). Then the status shows `SUCCESS`.
+4. **Enter** saves. A **loading bar** covers the window while the demo is compressed and sent (the percentage is the real share of the message sent, then "the cluster is writing the file"), then another
+   while the next seed loads (that percentage is an estimate from the previous loads: the server does not report the progress of a reset, so it waits at 99 % if this load is slower). The window
+   does not react during these waits; the keys you press are handled afterwards.
+5. If you are not happy with an episode: **Z** (same start state) or **R** (next seed). Nothing is written until you press Enter: failed episodes and the ones you skip are not saved.
+
+The server writes `ep_NNNN_seedS.npz` and a line of `index.jsonl` per saved demo. The numbering continues after the files already in the folder, so you can quit and come back (with another `--seed`).
+The `.npz` keys are those of the scripted demos plus the taxels (`docs/demos/demos.md`).
+
+## 7. After the session
+
+Press **Esc** in the window (the client prints its latency summary), close the tunnel, and **cancel the job** so it does not hold the GPU for the rest of its 8 hours:
+
+```
+scancel <jobid>
+```
+
+Check the new demos on the cluster (`demos/isaaclab/Forge<Task>_Robotiq_teleop`), then replay them (`docs/demos/demos.md`, "replay demonstrations").
+
+## 8. When something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `the env server is not set up for teleoperation` | restart the server with the three settings it names (`jobs/job_teleop_server.sh` does it) |
+| `unknown debug kind` / the server is an old version | pull the repo on the cluster and restart the server |
+| the window opens but nothing moves | the status line says `mouse FREE`: press Tab. With `mouse LOCKED`, the keys work and the mouse does not: press M |
+| the mouse does nothing after Tab | by design, it is locked at start-up: press M |
+| the mouse moves the object the wrong way | `--flip-x`, `--flip-y`, `--rotate-deg` |
+| `connection lost, reconnecting ...` | the client reconnects once and tries the save again. If the tunnel or the job is gone, restart them |
+| `NOT saved on the cluster -- a copy is in teleop_unsaved_seedN_<time>.npz` | the demo was kept next to the client; Enter tries again, and if the server is gone, copy the file to the cluster by hand (`scp`) into the demos folder |
+| `JOINT CLIP` on the move line | a joint target was clipped by the safety limit (`--max-joint-step`): the arm did not do the whole move; move more slowly |
+| `WRIST NEAR ITS LIMIT` (NutThread) | the hand is turned about 45 degrees counter-clockwise: turn back with E |
+| the long-demo warning shows too early | your copy of the client is older than the repo's, or you passed `--soft-limit-steps`: check the `long-demo warning: after N of the M steps` line printed at start-up |
+| the window is too big for the screen | `--scale 2` (and `--no-tactile`) |

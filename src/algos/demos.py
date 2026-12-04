@@ -1,4 +1,4 @@
-"""The FORGE demonstrations (the ep_*.npz files of scripts/demos, see docs/demos.md) as a training set. numpy only: no JAX, no openpi.
+"""The FORGE demonstrations (the ep_*.npz files of scripts/demos, see docs/demos/demos.md) as a training set. numpy only: no JAX, no openpi.
 
 A demonstration holds, for every step t of an episode, the observation BEFORE the action `actions[t]` (7 absolute joint targets + the
 gripper command). A training sample is a step t of an episode: the observation at t, and the chunk of the next `horizon` actions,

@@ -65,11 +65,12 @@ Run (this one file is all you need on the PC; copy scripts/demos/teleop_client.p
 
     python teleop_client.py --host localhost --port 8102 --seed 100
 
-Controls (Tab first: the mouse must be captured, otherwise nothing moves):
+Controls (Tab first: the window must capture the mouse and the keyboard, otherwise nothing moves. The MOUSE is LOCKED at start-up: moving it does nothing, only the keys move the peg,
+until you press M, which hands the peg to the mouse; M again locks it again. M is not Tab: Tab captures / releases the window, M locks / unlocks the mouse control):
     mouse        move the peg in the horizontal plane, as seen in the WRIST camera (right image): mouse up = towards
                  the top of that image, mouse right = towards its right (the hand goes where you point; the scene
                  then slides the other way in the image). --view exterior uses the left image instead.
-                 No button to hold: once captured, every movement counts. The pixels travelled since the previous
+                 No button to hold: once captured and unlocked with M, every movement counts (locked: none does). The pixels travelled since the previous
                  step are added up and sent as ONE move (a swipe = one step, capped at --max-xy-mm).
     arrow keys   the same directions: Up / Down / Left / Right = towards the top / bottom / left / right of the wrist
                  image. --key-xy-mm per step, repeated while the key is down; they add up with the mouse.
@@ -88,7 +89,8 @@ Controls (Tab first: the mouse must be captured, otherwise nothing moves):
     Enter        after a SUCCESS: save the demo on the cluster and start the next seed
     Z            same seed again (discards the current episode: retry the same start state)
     R            next seed (discards the current episode)
-    Tab          capture / release the mouse      Esc  quit
+    M            mouse control on / off: LOCKED at start-up (moving the mouse does nothing), M unlocks it, M locks it again
+    Tab          capture / release the mouse (the window)      Esc  quit
 The caps per step (--max-xy-mm, --max-z-mm) are the same order as the scripted demos; the size of a move is
 --xy-gain-mm per mouse pixel and --z-rate-mm per step with W / S. If a direction is wrong for your window, use
 --flip-x / --flip-y / --rotate-deg (the directions are printed at every reset).
@@ -927,10 +929,11 @@ def main():
                 f"up -> ({up[0]:+.2f}, {up[1]:+.2f})")
     print(describe_axes())
     print(f"observation keys: {sorted(session.obs.keys())}")
-    print("episode", session.seed, "started.  Tab = capture the mouse, R = new episode, Esc = quit.")
+    print("episode", session.seed, "started.  Tab = capture the mouse, M = steer with the mouse (locked until then, M again locks it), R = new episode, Esc = quit.")
     print(f"long-demo warning: after {args.soft_limit_steps} of the {args.max_steps} steps ({SOFT_LIMIT_FRACTION:.0%} of the episode unless --soft-limit-steps is given)")
 
     grabbed = False
+    mouse_on = False                          # M toggles: the mouse is LOCKED at start-up (its movements are dropped, only the keys move the peg)
     auto = bool(args.continuous)              # C toggles: True = the simulation steps at every loop, also without input
     acc = np.zeros(2, dtype=np.int64)         # mouse motion since the previous step
     latched = set()                           # W / S / Space pressed since the previous step (short taps)
@@ -979,6 +982,11 @@ def main():
                     pygame.mouse.set_visible(not grabbed)
                     pygame.mouse.get_rel()                   # forget the jump caused by the capture
                     acc[:] = 0
+                elif event.key == pygame.K_m:
+                    mouse_on = not mouse_on
+                    pygame.mouse.get_rel()                   # forget the movement made while it was locked (no jump)
+                    acc[:] = 0
+                    print(f"step {session.step_count}: mouse control {'ON (M locks it again)' if mouse_on else 'LOCKED (M unlocks it)'}")
                 elif event.key == pygame.K_c:
                     auto = not auto
                     print(f"step {session.step_count}: {'AUTO mode (steps counted continuously)' if auto else 'slow motion (steps only on input)'}")
@@ -987,7 +995,10 @@ def main():
         keys = pygame.key.get_pressed()
         dx, dy = pygame.mouse.get_rel()
         if grabbed:
-            acc += (dx, dy)
+            if mouse_on:
+                acc += (dx, dy)
+            else:
+                acc[:] = 0                                   # mouse locked: its movements are read and dropped
         else:
             acc[:] = 0
             latched.clear()
@@ -1057,6 +1068,8 @@ def main():
             status, status_colour = "episode over -- Z = same seed again, R = next seed", WARN
         elif not grabbed and not args.hold:
             status, status_colour = "mouse FREE -- press Tab to take control", WARN
+        elif not mouse_on and not auto and not args.hold:
+            status, status_colour = "mouse LOCKED, keys only -- M = steer with the mouse", TEXT
         else:
             status, status_colour = ("AUTO: steps counted continuously (C = stop)" if auto or args.hold else "your move (C = auto steps)"), (WARN if auto else TEXT)
         over_soft = session.step_count > args.soft_limit_steps and not session.over
@@ -1096,7 +1109,7 @@ def main():
                                             ("Ctrl", pygame.K_LCTRL)) if keys[key]]
         y = draw_text(screen, font, 10, y,
                       f"inputs: mouse pending ({acc[0]:+4d},{acc[1]:+4d}) px   keys: {' '.join(down_keys) or '-'}   "
-                      f"mode: {mode}   mouse {'CAPTURED' if grabbed else 'free'}", DIM)
+                      f"mode: {mode}   mouse {'CAPTURED' if grabbed else 'free'}, {'ON' if mouse_on else 'LOCKED'}", DIM)
         y = draw_text(screen, font, 10, y,
                       f"{args.view} image: right -> env ({session.axes[0][0]:+.2f},{session.axes[0][1]:+.2f})  up -> "
                       f"({session.axes[1][0]:+.2f},{session.axes[1][1]:+.2f})   mouse {args.xy_gain_mm:g} mm/px   "
@@ -1105,7 +1118,7 @@ def main():
         y = draw_text(screen, font, 10, y,
                       "Tab capture  mouse/arrows = xy (wrist)  W/S up/down  Q/E turn hand  Shift fine  Ctrl fast  Space wait", DIM)
         draw_text(screen, font, 10, y,
-                  "C auto steps  Enter save (after SUCCESS)  Z same seed again  R next seed  Esc quit", DIM)
+                  "C auto steps  M mouse on/off  Enter save (after SUCCESS)  Z same seed again  R next seed  Esc quit", DIM)
         pygame.display.flip()
 
         # -- pace the loop --

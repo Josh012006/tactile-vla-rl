@@ -10,7 +10,7 @@
 # checkpoints are openpi's (src/algos/sft.py): with the same `seed`, the same rows, noise and initial LoRA matrices as expo-ft's SFT.
 
 # -- Data ---------------------------------------------------------------------------------------------------------------------------
-# Folders of ep_*.npz (docs/demos.md), relative to the repo root. `demos` is a link to expo-ft's demonstrations. One SFT per demonstration
+# Folders of ep_*.npz (docs/demos/demos.md), relative to the repo root. `demos` is a link to expo-ft's demonstrations. One SFT per demonstration
 # type, as in expo-ft: scripted (clean), noisy, teleop. Several folders are trained on together.
 demos:
   - demos/isaaclab/ForgePegInsert_Robotiq_scripted

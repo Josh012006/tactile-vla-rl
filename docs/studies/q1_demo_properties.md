@@ -2,7 +2,7 @@
 
 > How do task-specific properties of demonstrations influence the effectiveness of imitation learning?
 
-`docs/studies/` holds one document per study question: the question, the design, the measurements, the analysis plan and the status. Implementation notes stay in `docs/algos/`, `docs/eval/` and `docs/demos.md`; this folder records *why* an experiment is run and *how* its result is read.
+`docs/studies/` holds one document per study question: the question, the design, the measurements, the analysis plan and the status. Implementation notes stay in `docs/algos/`, `docs/eval/` and `docs/demos/demos.md`; this folder records *why* an experiment is run and *how* its result is read.
 
 ## 1. Scope
 
@@ -204,7 +204,7 @@ Fixed before the analysis: the failure classifier and its thresholds, the primar
 
 | Data | Content |
 |---|---|
-| Demonstrations | `ep_NNNN_seedS.npz`: images, `joint_position`, `gripper_position`, `ft_force`, `peg_socket_offset`, `actions`, `tactile`, `gripper_effort`, `prompt`, `seed` (`docs/demos.md`), plus the attempt and discard counts per set |
+| Demonstrations | `ep_NNNN_seedS.npz`: images, `joint_position`, `gripper_position`, `ft_force`, `peg_socket_offset`, `actions`, `tactile`, `gripper_effort`, `prompt`, `seed` (`docs/demos/demos.md`), plus the attempt and discard counts per set |
 | Evaluation results | `<run>/<eval-subdir>/results/<step>.jsonl` and `.json`: per-episode outcome, seed, steps, progress summary |
 | Step-by-step record | `<run>/<eval-subdir>/trajectories/<step>/ep_<i>.npz` with `--save-trajectories` (`scripts/eval_sft.py`): `joint_position` (T+1, 7), `gripper_position` (T+1, 1), `peg_socket_offset` (T+1, 3), `ft_force` (T+1, 3), `gripper_effort` and `tactile` when sent, `actions` (T, 8), `plan_index` (T), `episode`, `seed`, `batch`, `env`, `success`, `steps`; no image; row t is the reading before action t, with one final row; same names as the demonstration files |
 

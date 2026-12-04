@@ -1,6 +1,6 @@
 # SFT: supervised fine-tuning on the FORGE demonstrations
 
-`python -m scripts.sft --experiment <file> | --model <pi05 | pi0_fast>` fine-tunes a VLA on the demonstrations of `docs/demos.md` (the same as expo-ft's). The result is a
+`python -m scripts.sft --experiment <file> | --model <pi05 | pi0_fast>` fine-tunes a VLA on the demonstrations of `docs/demos/demos.md` (the same as expo-ft's). The result is a
 checkpoint the RL starts from. Settings: `configs/algo/sft.yaml`. Code: `src/algos/demos.py` (data), `src/algos/sft.py` (loop, checkpoints), `src/algos/tracking.py` (wandb),
 `scripts/sft.py` (command line). **Status: tested on a tiny model on the CPU; probed 30 steps on the cluster, complete for pi0.5 LoRA (both cards), pi0-FAST LoRA, pi0-FAST full and pi0.5 full, wandb online included (section 4)** (section 9).
 
@@ -44,12 +44,12 @@ GearMesh and NutThread: the training length, the number of demonstrations and th
 
 | experiment file | run folder under `runs/sft/<task>/` | model | demonstrations | normalisation statistics |
 |---|---|---|---|---|
-| `gear_mesh/pi05_lora_teleop.yaml` | `gear_mesh_pi05_lora_teleop_seed42` | pi0.5 | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi05_teleop`, to compute first (`docs/demos.md`) |
+| `gear_mesh/pi05_lora_teleop.yaml` | `gear_mesh_pi05_lora_teleop_seed42` | pi0.5 | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi05_teleop`, to compute first (`docs/demos/demos.md`) |
 | `gear_mesh/pi0_fast_lora_teleop.yaml` | `gear_mesh_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi0_fast_teleop`, to compute first |
 | `nut_thread/pi05_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi05_lora_<set>_seed42` | pi0.5 | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi05_<set>`, 16 steps, computed on the demonstrations of the set |
 | `nut_thread/pi0_fast_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi0_fast_lora_<set>_seed42` | pi0-FAST | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi0_fast_<set>`, 10 steps, computed on the demonstrations of the set |
 
-Every statistics file is computed on the demonstrations of the run, so the files of NutThread exist (one per model and demonstration type) and those of GearMesh exist only once its teleoperated demonstrations do (`docs/demos.md`). The runs of PegInsert before this rule
+Every statistics file is computed on the demonstrations of the run, so the files of NutThread exist (one per model and demonstration type) and those of GearMesh exist only once its teleoperated demonstrations do (`docs/demos/demos.md`). The runs of PegInsert before this rule
 (pi0.5 scripted and teleop with the noisy set's statistics, pi0-FAST with the checkpoint's own, DROID's) are in `runs/sft/peg_insert/archive/`, under their old names, and stay as references; they are not comparable one to one with the new ones.
 The pi0.5 noisy runs of seeds 42, 43 and 44 used the statistics of their own demonstrations (the same file): they follow the rule and stay in `runs/sft/peg_insert/`.
 
@@ -86,7 +86,7 @@ Which statistics the SFT normalises with is the `norm_stats` block of the model 
 - **The rule (Albert Zhan, 2026-11-27): a model trained on a set of demonstrations normalises with the statistics of that set.** One statistics file per demonstration set and per chunk length, computed by
   `scripts/demos/compute_demo_norm_stats.py` on the 50 episodes the run trains on: one file per task, model and demonstration set, `assets/norm_stats/<task>/<model>_<set>/norm_stats.json` (`pi05`: 16-step chunks, `pi0_fast`: 10-step chunks): PegInsert `{pi05,pi0_fast}_{scripted,noisy,teleop}`,
   GearMesh and NutThread `{pi05,pi0_fast}_teleop`. Every experiment file carries its own `model_set: norm_stats.*` block; the checkpoints carry the file (`checkpoints/<step>/assets/`) and an
-  evaluation or an RL run byte-checks it. Commands: `docs/demos.md`, row "normalisation statistics". The noisy pi0.5 file is the one expo-ft wrote (`forge_demos_robotiq_noisy` there), copied here as `assets/norm_stats/peg_insert/pi05_noisy`, identical in both repositories.
+  evaluation or an RL run byte-checks it. Commands: `docs/demos/demos.md`, row "normalisation statistics". The noisy pi0.5 file is the one expo-ft wrote (`forge_demos_robotiq_noisy` there), copied here as `assets/norm_stats/peg_insert/pi05_noisy`, identical in both repositories.
   What was done before (history, kept below): pi0.5 used the noisy set's file for the three demonstration types (as in expo-ft, so that the demonstrations were the only difference between the runs);
   pi0-FAST used the checkpoint's own.
 - **pi0-FAST, the earlier decision (2026-11-14), the checkpoint's own statistics (DROID), replaced by the rule above; the measurement stays as the reference of the first runs.** Its openpi pipeline normalises OFFSETS from the chunk-start state too (`RLDSDroidDataConfig`, JOINT_POSITION: `DeltaActions` before
