@@ -154,7 +154,7 @@ class ForgeSim:
     """episode_manager.SimAdapter for a ForgeEnvJointPosPi05."""
 
     def __init__(self, env, profile, gripper_obs: str, reset_passes: int, reset_parking_steps: int = 0, reset_rebuild: int = 0,
-                 camera_check: int = 0, reset_grasp_pin: int = 0):
+                 camera_check: int = 0, reset_grasp_pin: int = 0, reset_gear_clearance_mm: float = 0.0, reset_gear_clearance_max_mm: float = 8.0):
         if gripper_obs not in GRIPPER_OBS_MODES:
             raise ValueError(f"gripper_obs must be one of {GRIPPER_OBS_MODES}, got {gripper_obs!r}")
         if int(reset_passes) < 1:
@@ -172,6 +172,12 @@ class ForgeSim:
         if int(reset_grasp_pin) < 0:
             raise ValueError(f"reset_grasp_pin must be >= 0, got {reset_grasp_pin}")
         env.grasp_pin_steps = int(reset_grasp_pin)
+        # Setting `reset_gear_clearance_mm` (0 = off, GearMesh only): at the end of the reset, a gear held so high in the fingers that the hand could not reach the seated pose without touching the table (the base, the two
+        # free gears) by this margin is moved down in the fingers by what is missing, at most `reset_gear_clearance_max_mm`; the starts that already clear the table are not touched (ForgeEnvJointPosPi05.lower_gear_in_hand).
+        if float(reset_gear_clearance_mm) < 0 or float(reset_gear_clearance_max_mm) <= 0:
+            raise ValueError(f"reset_gear_clearance_mm must be >= 0 and reset_gear_clearance_max_mm > 0, got {reset_gear_clearance_mm}, {reset_gear_clearance_max_mm}")
+        env.gear_clearance_margin_mm = float(reset_gear_clearance_mm)
+        env.gear_clearance_max_lowering_mm = float(reset_gear_clearance_max_mm)
 
     # -- SimAdapter ------------------------------------------------------------------------------------------------------
     def reset(self, seed: int):
@@ -298,6 +304,19 @@ class ForgeSim:
         if kind == "grasp_pin":                   # sets `reset_grasp_pin` for the resets that follow (scripts/demos/grasp_tilt.py compares values in one server); returns it
             env.grasp_pin_steps = max(0, int(request["steps"]))
             return env.grasp_pin_steps
+        if kind == "gear_clearance":              # GearMesh, read only: how far above the table the hand would stay at the seated pose, now, and what the last reset did about it (scripts/demos/gear_clearance.py)
+            if env.cfg_task.name != "gear_mesh":
+                return {"error": f"gear_clearance is for GearMesh, this server runs {env.cfg_task.name}"}
+            rows = env.gear_clearance_now()
+            return {"clearance_mm": np.array([r["clearance_mm"] for r in rows]), "link": [r["link"] for r in rows], "z_disp_mm": np.array([r["z_disp_mm"] for r in rows]),
+                    "xy_shift_mm": np.array([r["xy_shift_mm"] for r in rows]), "grasp_offset_mm": np.array([r["grasp_offset_mm"] for r in rows]),
+                    "tilt_deg": np.array([r["tilt_deg"] for r in rows]), "last_reset": env.last_gear_lowering,
+                    "margin_mm": env.gear_clearance_margin_mm, "max_lowering_mm": env.gear_clearance_max_lowering_mm}
+        if kind == "gear_clearance_set":          # sets `reset_gear_clearance_mm` (and the cap) for the resets that follow (the probe compares values in one server); returns them
+            env.gear_clearance_margin_mm = max(0.0, float(request["margin_mm"]))
+            if request.get("max_mm") is not None:
+                env.gear_clearance_max_lowering_mm = float(request["max_mm"])
+            return {"margin_mm": env.gear_clearance_margin_mm, "max_lowering_mm": env.gear_clearance_max_lowering_mm}
         if kind == "reset_trace":                 # ... and this returns that record (see _traced)
             trace, self._trace = self._trace, None
             return trace if trace is not None else {"error": "no trace: call trace_next_reset, then reset"}
@@ -508,7 +527,7 @@ def build_backend(cfg: dict, device: str = "cuda:0"):
     env, profile = build_env(cfg, device)
     sim = ForgeSim(env, profile, cfg.get("gripper_obs", "normalized"), int(cfg.get("reset_passes", 1)),
                    int(cfg.get("reset_parking_steps", 0)), int(cfg.get("reset_rebuild", 0)), int(cfg.get("camera_check", 0)),
-                   int(cfg.get("reset_grasp_pin", 0)))
+                   int(cfg.get("reset_grasp_pin", 0)), float(cfg.get("reset_gear_clearance_mm", 0.0)), float(cfg.get("reset_gear_clearance_max_mm", 8.0)))
     manager = VectorEnvManager(
         sim, max_steps=int(cfg["max_steps_per_episode"]), success_hold_steps=int(cfg.get("success_hold_steps", 1)),
         auto_reset=bool(cfg.get("auto_reset", True)), seed=int(cfg.get("env_seed", 0)))
