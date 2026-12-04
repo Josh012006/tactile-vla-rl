@@ -46,7 +46,8 @@ root there, default demos/isaaclab/Forge<Task>_Robotiq_teleop with <Task> from t
                           tactile (T, 2, 7, 4) and gripper_effort (T,) when the server's robot has taxels
     index.jsonl           one line per saved demo: seed, steps, wall seconds, final offset, max force, ...
 
-then the next seed starts. Not saved: failed episodes, and successes you skip with R / Z (nothing is written
+then the next seed starts. While the demo is being compressed and sent, and while a seed is being (re)loaded, a loading bar with a percentage covers the window (see LOADING BARS below).
+Not saved: failed episodes, and successes you skip with R / Z (nothing is written
 until you press Enter). The numbering ep_NNNN continues after the files already in the folder, so you can quit and
 come back; use another --seed for the next session (the same seed gives the same start state).
 
@@ -91,6 +92,13 @@ Controls (Tab first: the mouse must be captured, otherwise nothing moves):
 The caps per step (--max-xy-mm, --max-z-mm) are the same order as the scripted demos; the size of a move is
 --xy-gain-mm per mouse pixel and --z-rate-mm per step with W / S. If a direction is wrong for your window, use
 --flip-x / --flip-y / --rotate-deg (the directions are printed at every reset).
+
+LOADING BARS (the window used to freeze without a word during these two waits; both run in a thread while the window draws the bar, nothing else changes):
+    Z / R / Enter  loading a seed: the percentage is an ESTIMATE, the time of the previous loads of this run (the server tells nothing about the progress of a reset); it never shows 100 %
+                   before the seed is loaded, so it waits at 99 % if this one is slower.
+    Enter          saving the demo: "compressing" (no percentage), then the REAL share of the message already sent to the server (the message goes in fragments of SEND_CHUNK bytes,
+                   the bar follows the fragments handed to the connection, which is a little ahead of what the tunnel has carried), then "the cluster is writing the file".
+The long-demo warning (orange step counter and "long demo, try to be quicker") starts after SOFT_LIMIT_FRACTION (60 %) of the episode length, printed at start-up; --soft-limit-steps overrides it.
 """
 import argparse
 import collections
@@ -98,6 +106,7 @@ import dataclasses
 import io
 import statistics
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -158,6 +167,18 @@ RECORDED_OPTIONAL = {"extra/tactile": "tactile", "extra/gripper_effort": "grippe
 
 
 # ---- Connection to the env server ----------------------------------------------------------------
+SEND_CHUNK = 256 * 1024     # bytes per websocket fragment of the demo upload: the loading bar moves at every one
+
+
+def _fragments(message, on_send, chunk=SEND_CHUNK):
+    """The bytes of `message` in fragments of one websocket message (the server reassembles them: nothing changes for it). `on_send(fraction)` is called when the
+    connection asks for the next fragment, i.e. when the previous one has been handed to it: the share sent so far."""
+    total = len(message)
+    for start in range(0, total, chunk):
+        yield message[start:start + chunk]
+        on_send(min(1.0, (start + chunk) / total))
+
+
 class RemoteEnv:
     """Client of src/envs/ws_server.py (ops spec / reset / step / debug), with ONE environment, plus a timer on every call."""
 
@@ -187,9 +208,11 @@ class RemoteEnv:
         self.close()
         self._connect()
 
-    def _call(self, name, op, **request):
+    def _call(self, name, op, on_send=None, **request):
+        """`on_send(fraction)`: the message goes in fragments of SEND_CHUNK bytes and `on_send` is told the share handed to the connection after each (the demo upload only)."""
         t0 = time.perf_counter()
-        self.conn.send(_pack({"op": op, **request}))
+        message = _pack({"op": op, **request})
+        self.conn.send(message if on_send is None else _fragments(message, on_send))
         response = _unpackb(self.conn.recv())
         self.timings[name].append((time.perf_counter() - t0) * 1000.0)
         if response.get("status") != "ok":
@@ -227,8 +250,8 @@ class RemoteEnv:
         """Round 0 of `seed`: the first observation of the episode ({key: array of the one environment})."""
         return {k: np.array(v[0]) for k, v in self._call("reset", "reset", seed=int(seed))["obs"].items()}
 
-    def debug(self, kind, timer=None, **kw):
-        result = self._row0(self._call(timer or f"debug:{kind}", "debug", kind=kind, **kw)["result"])
+    def debug(self, kind, timer=None, on_send=None, **kw):
+        result = self._row0(self._call(timer or f"debug:{kind}", "debug", on_send=on_send, kind=kind, **kw)["result"])
         if isinstance(result, dict) and "error" in result and len(result) == 1:
             hint = "  (is the env server an old version? pull and restart it)" if "unknown debug kind" in result["error"] else ""
             raise RuntimeError(result["error"] + hint)
@@ -250,9 +273,9 @@ class RemoteEnv:
             out["pose"] = (np.asarray(r["fingertip_pos"][0], dtype=np.float64), np.asarray(r["fingertip_quat"][0], dtype=np.float64))
         return out
 
-    def save_demo(self, out_dir, npz_bytes, seed, info, success):
-        """The server writes the .npz (already built, compressed) in out_dir (relative to the project root there)."""
-        return self.debug("save_teleop_demo", timer="save", out_dir=str(out_dir), npz=npz_bytes,
+    def save_demo(self, out_dir, npz_bytes, seed, info, success, on_send=None):
+        """The server writes the .npz (already built, compressed) in out_dir (relative to the project root there). `on_send(fraction)`: see `_call`."""
+        return self.debug("save_teleop_demo", timer="save", on_send=on_send, out_dir=str(out_dir), npz=npz_bytes,
                           seed=int(seed), info=info, success=bool(success))
 
     def measure_rtt(self, n=20):
@@ -548,23 +571,33 @@ class Session:
                 "yaw_deg": round(float(np.rad2deg(self.yaw)), 1),
                 "turned_deg": round(self.turned_deg(), 1), "forge_yaw_deg": round(self.forge_yaw_deg(), 1), "yaw_limited_steps": int(self.yaw_limited_steps)}
 
-    def save(self):
-        """Send the finished episode to the server, which writes it on the cluster. True when it worked."""
+    def save(self, on_progress=None):
+        """Send the finished episode to the server, which writes it on the cluster. True when it worked.
+        `on_progress(fraction, detail)`, if given, is told how it goes (the loading bar of the window): fraction None = no percentage yet (compressing), 0 to 1 = the share of the
+        message sent, and a few words. It is called from the thread that runs this method."""
         if self.saved or not self.success or not self.args.out_dir:
             return False
+        tell = on_progress or (lambda fraction, detail: None)
         # the .npz is built here (losslessly compressed: 3-5x smaller to send) and written as is by the server
         t0 = time.perf_counter()
+        tell(None, "compressing the demo ...")
         buf = io.BytesIO()
         np.savez_compressed(buf, **self.arrays(), prompt=np.array(self.prompt), seed=np.array(self.seed))
         data = buf.getvalue()
         print(f"sending the demo ({len(self.actions)} steps, {len(data) / 1e6:.1f} MB) to the cluster ...", flush=True)
+        megabytes = len(data) / 1e6
+
+        def sending(fraction):
+            tell(fraction, f"{fraction * megabytes:.1f} / {megabytes:.1f} MB sent" if fraction < 1.0 else "sent: the cluster is writing the file ...")
         r = None
         for attempt in (1, 2):
             try:
-                r = self.env.save_demo(self.args.out_dir, data, self.seed, self.info(), True)
+                tell(0.0, f"0.0 / {megabytes:.1f} MB sent")
+                r = self.env.save_demo(self.args.out_dir, data, self.seed, self.info(), True, **({"on_send": sending} if on_progress else {}))
                 break
             except websockets.exceptions.ConnectionClosed as e:     # lost the tunnel / server: reconnect, once
                 print(f"   connection lost ({type(e).__name__}), reconnecting ...", flush=True)
+                tell(None, "connection lost, reconnecting ...")
                 try:
                     self.env.reconnect()
                 except Exception as e2:     # noqa: BLE001
@@ -610,6 +643,76 @@ def to_surface(pygame, image, scale):
 def draw_text(screen, font, x, y, text, colour=TEXT):
     screen.blit(font.render(text, True, colour), (x, y))
     return y + font.get_linesize()
+
+
+# ---- Loading bar: shown while a seed is (re)loaded and while the demo is saved (the loop is busy: it runs in a thread, the window keeps drawing) ----
+def load_fraction(elapsed, expected):
+    """Estimated progress of a wait of unknown progress: elapsed / expected seconds, never 100 % (the work is not done yet) so it waits at 99 % if it takes longer."""
+    return 0.0 if expected <= 0 else min(elapsed / expected, 1.0) * 0.99
+
+
+class LoadingState:
+    """What the thread that works tells the window: fraction (None = no percentage, a moving block is drawn) and a few words."""
+
+    def __init__(self, detail=""):
+        self.fraction, self.detail = None, detail
+
+    def update(self, fraction, detail=""):
+        self.fraction, self.detail = fraction, detail
+
+
+def draw_loading_bar(pygame, screen, backdrop, font, big_font, title, fraction, detail, note=""):
+    """The last frame of the window, dimmed, with a bar and its percentage in the middle (fraction None: no percentage, a block going back and forth)."""
+    screen.blit(backdrop, (0, 0))
+    shade = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+    shade.fill((10, 10, 14, 190))
+    screen.blit(shade, (0, 0))
+    width, height = screen.get_size()
+    bar_w, bar_h = min(700, int(0.6 * width)), 30
+    left, top = (width - bar_w) // 2, height // 2 - bar_h // 2
+    for text, font_, colour, y in ((title, big_font, TEXT, top - 62), (detail, font, DIM, top + bar_h + 14), (note, font, DIM, top + bar_h + 14 + font.get_linesize())):
+        if text:
+            rendered = font_.render(text, True, colour)
+            screen.blit(rendered, ((width - rendered.get_width()) // 2, y))
+    pygame.draw.rect(screen, BACKGROUND, (left, top, bar_w, bar_h))
+    if fraction is None:                                      # no percentage: a block going back and forth
+        block = bar_w // 5
+        phase = (time.perf_counter() % 1.6) / 0.8
+        pygame.draw.rect(screen, GOOD, (left + int((phase if phase <= 1.0 else 2.0 - phase) * (bar_w - block)), top, block, bar_h))
+        label = "..."
+    else:
+        pygame.draw.rect(screen, GOOD, (left, top, int(bar_w * max(0.0, min(1.0, fraction))), bar_h))
+        label = f"{int(100 * max(0.0, min(1.0, fraction)))} %"
+    pygame.draw.rect(screen, DIM, (left, top, bar_w, bar_h), 2)
+    rendered = font.render(label, True, TEXT)
+    screen.blit(rendered, (left + (bar_w - rendered.get_width()) // 2, top + (bar_h - rendered.get_height()) // 2))
+    pygame.display.flip()
+
+
+def run_with_loading_bar(pygame, screen, font, big_font, work, title, state, expected_s=None, note=""):
+    """Run `work()` in a thread and, meanwhile, draw the loading bar in this one (pygame must be used from here only). The result of `work` is returned, and an exception of
+    `work` is raised here. The bar shows `state.fraction`, or, with `expected_s`, the estimate `load_fraction(elapsed, expected_s)`. Key presses are not read here: they wait in
+    pygame's queue and are handled afterwards, as they were when the window was simply frozen."""
+    outcome = {}
+
+    def target():
+        try:
+            outcome["value"] = work()
+        except BaseException as error:      # noqa: BLE001 -- handed to the main thread
+            outcome["error"] = error
+
+    worker = threading.Thread(target=target, daemon=True)
+    backdrop = screen.copy()
+    t0 = time.perf_counter()
+    worker.start()
+    while worker.is_alive():
+        pygame.event.pump()
+        fraction = state.fraction if expected_s is None else load_fraction(time.perf_counter() - t0, expected_s)
+        draw_loading_bar(pygame, screen, backdrop, font, big_font, title, fraction, state.detail, note)
+        worker.join(1.0 / 30)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value")
 
 
 # ---- Taxel panel: the one of the demo / replay videos (src/eval/video_panels.py), redrawn here with pygame ----
@@ -811,7 +914,9 @@ def main():
 
     session = Session(env, args)
     session.prompt = prompt
+    t_load = time.perf_counter()
     session.start(args.seed)
+    load_times = collections.deque([time.perf_counter() - t_load], maxlen=5)     # seconds a seed took to load: the estimate of the loading bar
     print(f"recording: demos are written on the cluster in <project>/{args.out_dir}" if args.out_dir
           else "recording OFF (--out-dir '')")
     saved_count = 0                                  # demos saved by this run
@@ -823,6 +928,7 @@ def main():
     print(describe_axes())
     print(f"observation keys: {sorted(session.obs.keys())}")
     print("episode", session.seed, "started.  Tab = capture the mouse, R = new episode, Esc = quit.")
+    print(f"long-demo warning: after {args.soft_limit_steps} of the {args.max_steps} steps ({SOFT_LIMIT_FRACTION:.0%} of the episode unless --soft-limit-steps is given)")
 
     grabbed = False
     auto = bool(args.continuous)              # C toggles: True = the simulation steps at every loop, also without input
@@ -845,15 +951,23 @@ def main():
                     if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                         if not session.success:
                             continue                                  # nothing to save yet
-                        if not session.saved and not session.save():
-                            continue                                  # the error is printed, Enter tries again
+                        if not session.saved:
+                            saving = LoadingState("compressing the demo ...")
+                            if not run_with_loading_bar(pygame, screen, font, big_font, lambda: session.save(on_progress=saving.update),
+                                                        f"Saving the demo of seed {session.seed} ...", saving):
+                                continue                                  # the error is printed, Enter tries again
                         saved_count += int(session.saved)
                         new_seed = session.seed + 1
                     else:
                         if session.success and not session.saved:
                             print(f"episode {session.seed}: successful but NOT saved (Enter saves it) -- discarded")
                         new_seed = session.seed if event.key == pygame.K_z else session.seed + 1
-                    session.start(new_seed)
+                    t_load = time.perf_counter()
+                    run_with_loading_bar(pygame, screen, font, big_font, lambda: session.start(new_seed),
+                                         f"Loading seed {new_seed}" + (" again" if event.key == pygame.K_z else "") + " ...", LoadingState(),
+                                         expected_s=statistics.fmean(load_times),
+                                         note="estimated from the previous loads (the server does not report the progress of a reset)")
+                    load_times.append(time.perf_counter() - t_load)
                     auto = bool(args.continuous)
                     acc[:] = 0
                     latched.clear()
