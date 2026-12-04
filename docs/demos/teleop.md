@@ -71,6 +71,13 @@ At start-up the client connects, checks the server, and prints the task, its pro
 
 ## 4. The window
 
+![The teleop window on GearMesh, seed 2051, step 64 of 300, before the window has captured the inputs](../assets/teleop/window_mouse_free.png)
+
+*The window on GearMesh (seed 2051, step 64 of 300). Left: the exterior camera. Middle: the wrist camera, where the blue gear is held between the two Robotiq fingers
+above its base. Right: the taxel panel (both fingers in contact, 2.50 N of hand force). Under the images, the offset of the gear to its goal: `xy` 0.08 mm (green: inside the success tolerance
+in the horizontal plane) and `z` 14.8 mm (the gear is still 14.8 mm above its seat, so this is not a success yet). The status line reads `mouse FREE -- press Tab to take control`: the window has not
+captured the inputs, and the `inputs` line says `mouse free, LOCKED`.*
+
 | Where | What |
 |---|---|
 | left image | the exterior camera |
@@ -137,9 +144,18 @@ hand's horizontal position and the fingertip's height while it turns (`--pos-lea
 1. The window shows the start state of the seed. Press **Tab**, then **M** if you want the mouse.
 2. Bring the object to its goal. Look at the `xy` and `z` offsets under the left image and at the taxel panel; go slowly at the end (Shift).
 3. When FORGE's success rule is met, the `success hold` counter counts to 5 (AUTO mode, or Space, to let the steps pass). Then the status shows `SUCCESS`.
+
+   ![The window at the SUCCESS state: the gear is seated, success hold 5/5](../assets/teleop/window_success.png)
+
+   *The same episode at step 81: the gear is seated (`xy` 0.96 mm, `z` -0.8 mm), `success hold` is at 5/5 and the status line is green: `SUCCESS -- Enter = SAVE + next seed, Z = redo, R = skip`.
+   The taxel panel shows the grip on the gear (both fingers, 29.83 N of hand force). The inputs line now reads `mouse CAPTURED, LOCKED`: the window holds the inputs and the mouse control is still off.*
 4. **Enter** saves. A **loading bar** covers the window while the demo is compressed and sent (the percentage is the real share of the message sent, then "the cluster is writing the file"), then another
    while the next seed loads (that percentage is an estimate from the previous loads: the server does not report the progress of a reset, so it waits at 99 % if this load is slower). The window
    does not react during these waits; the keys you press are handled afterwards.
+
+   ![The loading bar while the demo is sent to the cluster](../assets/teleop/window_saving.png)
+
+   *The window after Enter: the image is dimmed and a bar covers it, `Saving the demo of seed 2051 ...`, at 46 % (4.2 of 9.1 MB sent).*
 5. If you are not happy with an episode: **Z** (same start state) or **R** (next seed). Nothing is written until you press Enter: failed episodes and the ones you skip are not saved.
 
 The server writes `ep_NNNN_seedS.npz` and a line of `index.jsonl` per saved demo. The numbering continues after the files already in the folder, so you can quit and come back (with another `--seed`).
