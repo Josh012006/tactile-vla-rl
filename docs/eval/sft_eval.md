@@ -131,7 +131,7 @@ The same command again reads these files:
 - one evaluation at a time **per checkpoint** of an output folder (`locks/<step>.lock`, `flock`): two would append to the same `results/<step>.jsonl`. Jobs that evaluate **different** checkpoints of the same folder may run at the same time (`--steps 200` in one job, `--steps 400` in another); what they share (`eval_protocol.json` with its attempts, the curve) is written under short blocking locks (`locks/protocol.lock`, `locks/curve.lock`), and every evaluation holds `eval.lock` shared, so a process that takes the whole folder (`eval_rl.py`, the probes, an older version of the script) and these exclude each other.
 
 **What may not change between two runs on a folder** (`eval_protocol.json`): `--seed`, `--replan`, the episode length, the number of environments per server (K), the model YAML as the run saved it, the sha256 of its
-normalisation statistics, the task YAML with its `--env-set` overrides, and the recipe name (`batched-v1`). A change is refused with the list of what differs. The number of episodes, the checkpoints, `--workers`, the videos, the trajectories and the title may change.
+normalisation statistics, the task YAML with its `--env-set` overrides, and the recipe name (`batched-v1`). A change is refused with the list of what differs. Since 4 Dec. 2026 the task YAML has a `reset_grasp_pin` (the held object's tilt at the start, `docs/envs/isaaclab_env.md`; 99 for GearMesh, 0 for PegInsert and NutThread): an `eval_protocol.json` written before that has no such key in its `task`, so the current YAML (which has it, at 0) is refused as "another protocol" although the episodes would be the same. For PegInsert and NutThread the value 0 is what those folders were evaluated with: add `"reset_grasp_pin": 0` to the `task` of the folder's `eval_protocol.json` (keep a copy), nothing else changes. The number of episodes, the checkpoints, `--workers`, the videos, the trajectories and the title may change.
 
 ## 5. Parallel evaluation of several checkpoints
 
@@ -214,7 +214,7 @@ share a folder); the speeds above do not depend on it, they are the per-episode 
 **100 rows split by `--model-batch` (what the evaluation does):** pi0.5 (64 -> two calls of 50): **9.19 s per plan** (92 ms per row), 14.2 GiB peak. pi0-FAST (16 -> seven calls of 15): 41.2 s per plan, 13.3 GiB peak, **not representative** (below).
 - pi0.5's time is **linear in the rows** (about 90 ms per row: the card is saturated from B = 8), so grouping rows does not make the model faster and splitting costs nothing.
 - pi0-FAST: the logits of the prefill (rows x 948 tokens x 257,152 words in bf16) limit one call to **16 rows** (13.3 GiB; 20 fails): `--model-batch 16` (the default) gives 100 rows as 7 calls of 15. Its **time is not a function of the rows**: a call lasts as long as the longest
-  token string it generates (up to 256 steps), and the probe feeds random-noise images, whose strings are unpredictable (12 rows took longer than 16; the 7 calls of 15 took 5.9 s each against 1.0 s for 16). So the probe's 41 s per plan is NOT an estimate of an evaluation (the SFT models write about 11 tokens);
+  token string it generates (up to 256 steps; before 4 Dec. 2026 it ran all 256 whenever the rows of a call ended at different steps, section 6.6), and the probe feeds random-noise images, whose strings are unpredictable (12 rows took longer than 16; the 7 calls of 15 took 5.9 s each against 1.0 s for 16). So the probe's 41 s per plan is NOT an estimate of an evaluation (the SFT models write about 11 tokens);
   only a real batch says it.
 - Host memory of the model alone: 4.9 GB (pi0.5) and 6.6 GB (pi0-FAST), about one core (`sacct`).
 - **Several servers per checkpoint do not pay off on one card**: pi0.5's model is about 60 % of a batch and compute-bound; the simulator's fixed cost (about 80 s) is paid once per batch.
@@ -235,7 +235,7 @@ To measure the real thing (the simulator at K = 100, the strings of a real pi0-F
 | job (`sacct`) | 7 min 28, 1.5 cores, MaxRSS 29.1 GB of 40 | 26 min 43, 1.2 cores, MaxRSS 29.3 GB of 40 |
 | GPU memory (accounting) | policy 16.8 GiB + server 10.6 GiB | policy 16.8 GiB + server 10.8 GiB |
 
-**All 21 checkpoints of a run** (step 0 and a save every 200 of 4000 steps): pi0.5 about **2.4 h**, pi0-FAST about **9.1 h**, both inside the 14 h of the job. These are the figures of the final checkpoint, which ends 41-46 % of its episodes early: a weaker checkpoint runs more
+**All 21 checkpoints of a run** (step 0 and a save every 200 of 4000 steps): pi0.5 about **2.4 h**, pi0-FAST about **9.1 h** (before the decoding fix of section 6.6), both inside the 14 h of the job. These are the figures of the final checkpoint, which ends 41-46 % of its episodes early: a weaker checkpoint runs more
 episodes to the full 150 steps and takes longer (pi0.5 at most about 8 min). Two GPUs for pi0-FAST (two jobs on different checkpoints) need a lock per checkpoint instead of per folder, which is not written.
 - The 41 % of pi0.5 matches expo-ft's evaluation of the same kind of start (teleop SFT, step 1200: 40 %, 100 fixed episodes); nothing in the log points to a fault (every episode ended, the failures all ran the full 150 steps, the successes are spread from 34 to 144 steps).
 - pi0-FAST: about 4.5 % of the chunks could not be decoded in this run (the warnings the tokenizer printed, 109 distinct ones out of 2 427 chunks; the exact count is the `decode` of every episode, and the batch line now prints it). Those chunks are the model's zero action, executed for 5 steps.
@@ -277,6 +277,22 @@ Same openpi commit (f7cfe2d, fork `expo_ft`), same jax 0.5.3 / flax 0.10.2 pins.
 - **The demonstrations are the same ones.** On OUR 50 episodes the loss of expo-ft's weights is about 0.003, as ours; on unseen noisy demonstrations 0.036 for both. A model trained on other frames would not sit at 0.003 on these.
 
 What is left is not in the code: (1) the seed of ONE training run (the 9 % lower training loss and the 15-20 points of success are single draws; the run-to-run spread of an SFT on 50 demonstrations is not measured here), (2) what the two cluster runs actually used, which only their logs show: number of frames, number of trainable parameters, the loss and gradient-norm trajectories, `config.json`. `scripts/compare_eval_paired.py` adds the episode-by-episode comparison of two evaluations (same starting states): whether the failures are on the same states, and an exact test on the discordant episodes.
+
+### 6.6 The pi0-FAST decoding loop did not stop: found and fixed (3-4 Dec. 2026)
+
+**What was seen** (PegInsert, 500 episodes at K = 100, 150 steps, teleop seed 42 step 4000; 3 Dec. 2026): a pi0-FAST checkpoint took **131 minutes** (at most 145 over 189 checkpoints), against about 25 for pi0.5. A plan of 100 rows took a median **45.9 s** (38 to 54), i.e. 7 calls of
+15 rows of about 6.6 s each, which is about 256 decoding steps at about 25 ms, while the token strings are only 11 to 16 tokens long (section 6.1: the time of a call did not follow the length of the strings). 7.2 % of the chunks of that checkpoint could not be decoded (they execute the zero action).
+
+**Cause:** openpi's `Pi0FAST.sample_actions` stopped its loop only when every row had the end-of-sequence token AT THE SAME step (it tested the token of the current step). A batch of strings of different lengths, which is
+every real batch, therefore ran all `max_decoding_steps` (256). `scripts/probe_fast_decode.py` is the probe that tells this cause from the cost of the prefill.
+
+**Fix** (fork commit `1769173`, pointed to by the commit `a37a2a1` of this repository; `src/openpi/models/pi0_fast.py`): the loop carries a `done` flag per row, set once the row has emitted its end token, and stops when ALL rows are done (or at 256). Nothing else changed: no new option, no new key in the protocol.
+
+**Effect:** about **3.1 times faster**. After it, a checkpoint of NutThread (450 steps, 500 episodes, K = 100) takes **at most about 2.5 h** (it was about 6.5 h at the upper bound before). A batch still lasts as long as its LONGEST string, so a checkpoint that produces long strings (or a row that never ends) is slower.
+Every figure of pi0-FAST time in sections 6.1 and 6.2 and in the header of `jobs/job_eval_sft.sh` (26 min per checkpoint, 9.1 h for 21) is from BEFORE the fix; the pi0.5 figures are not affected.
+
+**Results:** the decoding is greedy, so the tokens up to each row's end token are the ones the old loop produced, and `extract_actions` reads the string only up to the first `|` after `Action: `; what is not generated any more is the tail after the end tokens. A comparison of the same checkpoint's
+episodes before and after the fix is not recorded here: if it is needed, `scripts/compare_eval_paired.py` compares two evaluations of the same starting states.
 
 ## 7. What is written
 

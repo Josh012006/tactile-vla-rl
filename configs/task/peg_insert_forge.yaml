@@ -89,7 +89,8 @@ enhanced_determinism: true
 reset_passes: 2
 reset_rebuild: 2
 # Grasp pin (0 = off = FORGE's reset): the held object keeps the orientation it was placed with (axis vertical) during the first N iterations of the 0.25 s closing of the fingers (about 30 in all; 99 = all).
-# Why: the pads touch the object one after the other with gravity off and turn it about a horizontal axis (GearMesh: up to 7.5 deg, tests: `sbatch jobs/job_demos.sh grasp_tilt`). It changes the start state, so it is the same for ALL the data of an experiment.
+# Why: the pads touch the object one after the other with gravity off and turn it about a horizontal axis. Measured with `sbatch jobs/job_demos.sh grasp_tilt` (4 Dec. 2026): GearMesh up to 25.6 deg (it uses 99, see gear_mesh_forge.yaml);
+# PegInsert at most 1.1 deg, so it stays at 0 = FORGE's reset (the demos and evaluations already made stay valid). It changes the start state, so it is the same for ALL the data of an experiment.
 reset_grasp_pin: 0
 # Camera check: after every reset the pose of each camera (exterior, wrist) is compared with where the physics puts it; a camera that is off (seen: the wrist camera
 # in about 1 reset in 10 with reset_rebuild, a whole episode of wrong wrist images) has its pose set again and is rendered again. 0 = no check.
