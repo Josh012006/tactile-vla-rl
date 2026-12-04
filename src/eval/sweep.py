@@ -254,8 +254,13 @@ class Sweep:
             if self.on_complete is not None:
                 self.on_complete(job, summary)
         attempts = "one attempt" if summary["single_attempt"] else f"{len(summary['attempts'])} attempts"
+        starts = ""
+        if summary["n_start_checked"]:        # GearMesh: starts where the gear is held too high are invalid; the rate above counts them, this is the one without them
+            valid_rate = summary["success_rate_valid_starts"]
+            starts = (f", {summary['n_invalid_starts']}/{summary['n_start_checked']} invalid starts"
+                      + (f" (success without them: {summary['n_success_valid_starts']}/{summary['n_start_checked'] - summary['n_invalid_starts']} = {100 * valid_rate:.1f} %)" if valid_rate is not None else ""))
         self.say(f"[{job.label}] done: {summary['n_success']}/{summary['n_episodes']} = {100 * summary['success_rate']:.1f} % "
-                 f"(+- {100 * summary['success_se']:.1f} SE), {attempts}, eval_sha {summary['eval_sha']}")
+                 f"(+- {100 * summary['success_se']:.1f} SE){starts}, {attempts}, eval_sha {summary['eval_sha']}")
 
     # -- one checkpoint ------------------------------------------------------------------------------------------------------------------------
     def _run_job(self, job: Job, policy) -> str:

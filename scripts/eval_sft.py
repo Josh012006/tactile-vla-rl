@@ -327,10 +327,11 @@ def print_table(results_dir: Path) -> None:
     entries = load_entries(results_dir)
     if not entries:
         return
-    print(f"\n{'step':>6} {'success':>9} {'SE':>6} {'Wilson 95 %':>16} {'episodes':>9}  attempts  eval_sha")
+    print(f"\n{'step':>6} {'success':>9} {'SE':>6} {'Wilson 95 %':>16} {'episodes':>9} {'invalid starts':>15}  attempts  eval_sha")
     for e in entries:
         lo, hi = e["wilson95"]
-        print(f"{e['step']:>6} {100 * e['success_rate']:>8.1f}% {100 * e['success_se']:>5.1f}% {f'[{100 * lo:.0f}, {100 * hi:.0f}]':>16} {e['n_episodes']:>9}  "
+        invalid = f"{e['n_invalid_starts']}/{e['n_start_checked']}" if e.get("n_start_checked") else "-"          # GearMesh: starts where the gear is held too high; "-": not checked
+        print(f"{e['step']:>6} {100 * e['success_rate']:>8.1f}% {100 * e['success_se']:>5.1f}% {f'[{100 * lo:.0f}, {100 * hi:.0f}]':>16} {e['n_episodes']:>9} {invalid:>15}  "
               f"{'1' if e['single_attempt'] else 'several':>8}  {e['eval_sha']}")
 
 

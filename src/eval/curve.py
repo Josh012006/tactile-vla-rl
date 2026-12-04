@@ -26,7 +26,7 @@ def load_entries(results_dir: Path) -> List[dict]:
         data = json.loads(path.read_text())
         entries.append({"label": data["label"], "step": data["step"], "success_rate": data["success_rate"], "success_se": data["success_se"],
                         "wilson95": data["wilson95"], "n_episodes": data["n_episodes"], "single_attempt": data["single_attempt"],
-                        "eval_sha": data["eval_sha"]})
+                        "eval_sha": data["eval_sha"], "n_invalid_starts": data.get("n_invalid_starts"), "n_start_checked": data.get("n_start_checked")})
     entries.sort(key=lambda e: e["step"])
     return entries
 

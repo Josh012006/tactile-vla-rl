@@ -183,3 +183,19 @@ def test_timings_debug_op(servers):
         t = env.timings(reset=True)[0]
         assert t["reset"]["calls"] == 1 and t["step_physics"]["calls"] == 1
         assert env.timings()[0] == {}
+
+
+def test_the_starts_of_a_round_reach_the_client_and_several_servers_are_stacked(servers):
+    from fakes import fake_grasp_mm
+    a, b = servers(num_envs=3, reports_starts=True), servers(num_envs=2, reports_starts=True)
+    with VectorEnvClient([a.endpoint, b.endpoint]) as env:
+        res = env.reset(seed=4, round=1)                                              # server 0 plays seed 5, server 1 seed 5 + SEED_STRIDE
+        tags = [tag_of(5, e) for e in range(3)] + [tag_of(5 + SEED_STRIDE, e) for e in range(2)]
+        assert set(res.start) == {"start_grasp_mm", "start_valid"} and res.start["start_valid"].shape == (5,)
+        assert res.start["start_grasp_mm"].tolist() == pytest.approx(fake_grasp_mm(tags).tolist())
+        assert res.start["start_valid"].tolist() == [bool(t % 30 >= 15) for t in tags]
+        assert env.step(np.zeros((5, 8), np.float32)).start is None                   # only the answer that opens a round carries them
+    with VectorEnvClient([servers(num_envs=2).endpoint]) as env:                      # a simulator that says nothing about its starts
+        assert env.reset(seed=1).start is None
+    with VectorEnvClient([a.endpoint, servers(num_envs=2).endpoint]) as env:          # one server that does and one that does not: nothing is invented
+        assert env.reset(seed=1).start is None
