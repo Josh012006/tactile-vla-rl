@@ -48,7 +48,7 @@ What changes with the task (--task, default peg_insert). The object in the gripp
                             (a single IK solve pushes a turning hand down by 0.1 mm per degree: scripts/demos/yaw_check.py) with a light press of
                             --turn-press-mm per step as long as z is above -turn-press-floor-mm (the pads of the hand touch the base of the bolt at about -7 mm).
                             FORGE's success needs the hand yaw below 0 as well (it starts near +93 degrees): the server's `inserted` flag says it, the
-                            episode ends 5 steps after it. The nut sinks 5 to 7 mm during the turn, as in teleoperation (docs/demos.md, "NutThread teleoperation").
+                            episode ends 5 steps after it. The nut sinks 5 to 7 mm during the turn, as in teleoperation (docs/demos/demos.md, "NutThread teleoperation").
 
 GearMesh, when the gear does not go down on the teeth (`YawRock`, with --pitch-deg 9). The hand turns the gear BACK AND FORTH about the yaw it had when it stalled (the anchor), in both directions, by an angle
 that is MEASURED on the gear (not by a nominal window): leg 1 goes to +1.5 deg, leg 2 to -1.5, leg 3 to +3, leg 4 to -3 ... up to --rock-max-deg (13.5 = 1.5 tooth pitches, so the neighbouring windows are
@@ -168,7 +168,7 @@ NOISE_STREAM = 0x4E015E   # second entry of the per-attempt noise seed [seed, NO
 NOISE_PHASES = ("lift", "align")   # the only phases with full noise (the others get --noise-insert-scale)
 SIGMA_DEFAULT = {"burst": 0.01, "white": 0.003}   # rad, see --action-noise-sigma
 
-# NutThread, phase `turn` (defaults of the --turn-* flags; measured by teleoperation on seed 100, docs/demos.md)
+# NutThread, phase `turn` (defaults of the --turn-* flags; measured by teleoperation on seed 100, docs/demos/demos.md)
 TURN_XY_MM = 0.5          # the nut is centred on the bolt to this (mm) and ...
 TURN_Z_MM = 1.5           # ... pressed down to this offset z (mm) before the hand starts to turn. FORGE's threshold is 0.75, but the first pilot (seeds 100 to 104) stalled the nut at 0.9 to 1.0 mm
                           # whatever the push (8 N): the nut goes down the last millimetres while it turns, as in teleoperation

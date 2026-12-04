@@ -40,7 +40,7 @@ SEVERAL PROCESSES (jobs) on the same output folder are fine when they evaluate D
 Trajectories. `--save-trajectories` writes, for every episode, the step-by-step readings and actions to <output-dir>/trajectories/<step>/ep_<episode>.npz, before the episode's line of
 results/<step>.jsonl (which names the file in `trajectory`): joint_position (T+1, 7), gripper_position (T+1, 1), peg_socket_offset (T+1, 3), ft_force (T+1, 3), and, when the server sends them,
 gripper_effort (T+1,) and tactile (T+1, 2, 7, 4); actions (T, 8), plan_index (T,) (the chunk each action came from); episode, seed, batch, env, success, steps. Row t of a reading is the one the
-policy saw BEFORE action t, the last row is the state after the last action: rows 0..T-1 line up with `actions` the way the demonstration files do (docs/demos.md), under the same names. No
+policy saw BEFORE action t, the last row is the state after the last action: rows 0..T-1 line up with `actions` the way the demonstration files do (docs/demos/demos.md), under the same names. No
 image. It changes no episode and no result (not part of the protocol): the same folder can be evaluated with and without it, but an episode played without it has no file.
 
 Output (--output-dir, default <run>/eval): eval_protocol.json (what the results were made with, and one entry per attempt), episode_seeds.json, results/<step>.jsonl and .json,

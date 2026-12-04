@@ -31,7 +31,7 @@ def with_previous_target(obs: dict, actions: np.ndarray, steps_done: Sequence[in
     return {**obs, P.PREVIOUS_TARGET: np.where(acted[:, None], np.asarray(actions, np.float32)[:, :7], q).astype(np.float32)}
 
 
-# The readings recorded at every step by `record_series`, under the names the demonstration files use (docs/demos.md): no image. A key the server does not send (taxels, finger effort) is left out.
+# The readings recorded at every step by `record_series`, under the names the demonstration files use (docs/demos/demos.md): no image. A key the server does not send (taxels, finger effort) is left out.
 SERIES_KEYS = {P.JOINT_POSITION: "joint_position", P.GRIPPER_POSITION: "gripper_position", P.PEG_SOCKET_OFFSET: "peg_socket_offset", P.FT_FORCE: "ft_force",
                P.GRIPPER_EFFORT: "gripper_effort", P.TACTILE: "tactile"}
 

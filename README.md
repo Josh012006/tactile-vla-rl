@@ -16,7 +16,7 @@ PA-RL follows *Policy Agnostic RL* (Mark et al., arXiv 2412.06685). Every value 
 ## Pipeline
 
 ```
-demonstrations (scripted / noisy / teleop, 50 episodes each)         docs/demos.md
+demonstrations (scripted / noisy / teleop, 50 episodes each)         docs/demos/demos.md
       |
   SFT of pi0.5 / pi0-FAST ---> checkpoints ---> SFT evaluation (success-rate curve)   docs/algos/sft.md, docs/eval/sft_eval.md
       |  start checkpoint (--start <SFT run> <step>)
@@ -78,7 +78,7 @@ Everything is configured by YAML (no Hydra): `configs/algo/*.yaml` holds the def
 
 ### 1. Demonstrations
 
-The three demonstration sets (`scripted`, `noisy`, `teleop`, 50 episodes each) are collected, replayed and converted with `jobs/job_demos.sh`; see `docs/demos.md`.
+The three demonstration sets (`scripted`, `noisy`, `teleop`, 50 episodes each) are collected, replayed and converted with `jobs/job_demos.sh`; see `docs/demos/demos.md`.
 
 ### 2. SFT and its evaluation
 
@@ -190,7 +190,8 @@ Some tests need the `vla` group (`tests/test_openpi_policy.py` runs the real tra
 
 | Document | Content |
 |---|---|
-| `docs/demos.md` | collecting, replaying, checking and converting the demonstrations |
+| `docs/demos/demos.md` | collecting, replaying, checking and converting the demonstrations |
+| `docs/demos/teleop.md` | collecting demonstrations with the teleop client: server, tunnel, window, controls, saving |
 | `docs/envs/isaaclab_env.md` | the Isaac Lab environment: robots, taxels, interface, cost, what is and is not reproducible |
 | `docs/models/pi05.md`, `docs/models/pi0_fast.md` | the two models: inputs, outputs, parameters, LoRA, settings |
 | `docs/algos/sft.md` | the SFT: data, normalisation statistics, loop, checkpoints, resume, measurements |
