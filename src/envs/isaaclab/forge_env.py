@@ -446,8 +446,8 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         """FORGE's own, called once per iteration of the 0.25 s closing loop of the reset. With `grasp_pin_steps` > 0 the held object's ORIENTATION is
         put back to the one it was placed with (identity relative to the hand: its axis is vertical) before each of the first `grasp_pin_steps` physics steps.
         Why: gravity is off during the whole reset, and the object is placed straight, but the pads touch it one after the other and the contact turns it
-        about a horizontal axis by up to 7.5 degrees (GearMesh, `grasp_tilt` probe, seeds 100 to 104) within a few physics steps; once the fingers are closed that
-        tilt is frozen, and a gear in the fingers tilted by 2 to 7 degrees does not go onto its shaft. Only the orientation is written (position and linear
+        about a horizontal axis (GearMesh, `grasp_tilt` probe: up to 25 degrees on 7 seeds, 3 of them above 7) within a few physics steps; once the fingers are closed that
+        tilt is frozen, and a gear in the fingers tilted by several degrees does not go onto its shaft. Only the orientation is written (position and linear
         velocity stay what the physics made them, the angular velocity is zeroed): the fingers still push the object where they push it. 0 = FORGE's reset as it was."""
         if self.grasp_pin_steps > 0 and self._closing_calls < self.grasp_pin_steps:
             held = self._held_asset
