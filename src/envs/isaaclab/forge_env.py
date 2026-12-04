@@ -442,7 +442,7 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         """FORGE's own, plus the bookkeeping of `close_gripper_in_place` (one reset pass = one call of this method)."""
         self._closing_calls, self._straight_quat = 0, None
         out = super().randomize_initial_state(env_ids)
-        if self.gear_clearance_margin_mm > 0.0 and self.cfg_task.name == "gear_mesh":
+        if self.gear_lower_stage == 0 and self._gear_lowering_on():
             self.lower_gear_in_hand()
         return out
 
@@ -465,111 +465,68 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         self._closing_calls += 1
         super().close_gripper_in_place()
 
-    # ------------------------------------------------------------------ GearMesh: is the gear low enough in the fingers for the hand to reach the seated pose?
+    # ------------------------------------------------------------------ GearMesh: a gear held too high in the fingers
 
-    gear_clearance_margin_mm = 0.0         # server setting `reset_gear_clearance_mm` (ForgeSim sets it): the hand must clear the table by this much at the seated pose, 0 = off (FORGE's reset as it was)
-    gear_clearance_max_lowering_mm = 8.0   # a start that needs more than this is left as it is (and reported): the pads would no longer hold the gear where they hold it now
-    _gear_clearance_model = None           # gear_clearance.HandClearance, built at the first use (needs the stage and one reset)
-    last_gear_lowering = None              # what the last reset did, per environment: see lower_gear_in_hand
+    gear_lower_below_mm = 0.0      # server setting `reset_gear_lower_below_mm` (ForgeSim sets it): a gear held less than this far below the fingertip is lowered; 0 = off (FORGE's reset as it was)
+    gear_lower_target_mm = 16.5    # `reset_gear_lower_target_mm`: where a lowered gear ends, below the fingertip (FORGE's own placement)
+    gear_lower_max_mm = 20.0       # `reset_gear_lower_max_mm`: a start that needs more is left as it is and reported
+    gear_lower_stage = 0           # `reset_gear_lower_stage`: 0 = at the end of the closing of the fingers (inside the reset pass), 1 = after the hold step that ends the whole reset
+    last_gear_lowering = None      # what the last reset did, per environment (see lower_gear_in_hand)
 
-    def _gear_clearance(self):
-        """The robot's collision points and the height map of the base and the two free gears (src/envs/isaaclab/gear_clearance.py), built once. The meshes are read from the USD stage of environment 0;
-        the free gears are taken where the simulation has them now, relative to the base (at their default angle, as the reset puts them)."""
-        if self._gear_clearance_model is not None:
-            return self._gear_clearance_model
-        from isaaclab.sim.utils.stage import get_current_stage
-        from . import gear_clearance as gc
-        stage = get_current_stage()
-        env0 = lambda cfg: cfg.prim_path.replace("env_.*", "env_0")
-        names = list(self._robot.body_names)
-        try:
-            paths = [str(p) for p in self._robot.root_physx_view.link_paths[0]]
-            if len(paths) != len(names):
-                raise ValueError(f"{len(paths)} link paths for {len(names)} bodies")
-        except Exception as e:            # noqa: BLE001 -- a view without link_paths: look the prims up by the name of the body
-            print(f"[forge_env] gear clearance: link paths from the physics view unavailable ({e!r}); looking the links up by name", flush=True)
-            paths = gc.link_paths_by_name(stage, env0(self._robot.cfg), names)
-        link_points = gc.robot_link_points(stage, paths)
-        fixed = self._fixed_asset.data
-        fq, fp = fixed.root_quat_w[0].cpu().numpy().astype(np.float64), fixed.root_pos_w[0].cpu().numpy().astype(np.float64)
-        points, tris, offset = [], [], 0
-        for asset in (self._fixed_asset, getattr(self, "_small_gear_asset", None), getattr(self, "_large_gear_asset", None)):
-            if asset is None:
-                continue
-            if asset is self._fixed_asset:
-                pose = None
-            else:
-                gq, gp = asset.data.root_quat_w[0].cpu().numpy().astype(np.float64), asset.data.root_pos_w[0].cpu().numpy().astype(np.float64)
-                pose = (gc.quat_apply_inverse(fq, gp - fp), gc.quat_mul(np.array([fq[0], -fq[1], -fq[2], -fq[3]]), gq))
-            pts, tr = gc.asset_mesh(stage, env0(asset.cfg), pose)
-            points.append(pts)
-            tris.append(tr + offset)
-            offset += len(pts)
-        heightmap = gc.top_heightmap(np.concatenate(points, axis=0), np.concatenate(tris, axis=0))
-        self._gear_clearance_model = gc.HandClearance(names, link_points, heightmap)
-        print(f"[forge_env] gear clearance: {len(names)} links, {sum(len(p) for p in link_points)} robot points, height map {heightmap.grid.shape[1]}x{heightmap.grid.shape[0]} cells of {heightmap.cell * 1e3:.2f} mm", flush=True)
-        return self._gear_clearance_model
+    def _gear_lowering_on(self):
+        return self.gear_lower_below_mm > 0.0 and self.cfg_task.name == "gear_mesh"
 
-    def gear_clearance_now(self):
-        """For every environment, how far above the table the hand would stay if it went down to seat the gear NOW (GearMesh): a list of dicts with `clearance_mm` (negative = it would go through
-        something), `link` (the link that is the closest), `z_disp_mm` (how far the gear is above its seated pose), `xy_shift_mm`, `grasp_offset_mm` (the gear's origin minus the fingertip, z) and
-        `tilt_deg`. Reads only. The hand's move is rigid: the gear's origin goes to FORGE's success pose (x y onto the shaft, z to the target), the hand's yaw is not used."""
-        from isaaclab_tasks.direct.factory import factory_utils
-        from . import gear_clearance as gc
-        model = self._gear_clearance()
-        org = self.scene.env_origins
-        held, fixed, robot = self._held_asset.data, self._fixed_asset.data, self._robot.data
-        held_pos, held_quat, fixed_pos, fixed_quat = held.root_pos_w - org, held.root_quat_w, fixed.root_pos_w - org, fixed.root_quat_w
-        base_pos, _ = factory_utils.get_held_base_pose(held_pos, held_quat, self.cfg_task.name, self.cfg_task.fixed_asset_cfg, self.num_envs, self.device)
-        target_pos, _ = factory_utils.get_target_held_base_pose(fixed_pos, fixed_quat, self.cfg_task.name, self.cfg_task.fixed_asset_cfg, self.num_envs, self.device)
-        shift = (target_pos - base_pos).detach().cpu().numpy().astype(np.float64)               # (N, 3): x y onto the shaft, z down to the target
-        link_pos = (robot.body_pos_w - org.unsqueeze(1)).detach().cpu().numpy().astype(np.float64)
-        link_quat = robot.body_quat_w.detach().cpu().numpy().astype(np.float64)
-        f_pos, f_quat = fixed_pos.detach().cpu().numpy().astype(np.float64), fixed_quat.detach().cpu().numpy().astype(np.float64)
-        h_pos, h_quat = held_pos.detach().cpu().numpy().astype(np.float64), held_quat.detach().cpu().numpy().astype(np.float64)
-        tip = self.fingertip_midpoint_pos.detach().cpu().numpy().astype(np.float64)
-        out = []
-        for e in range(self.num_envs):
-            c, link, _ = model.clearance(link_pos[e], link_quat[e], f_pos[e], f_quat[e], shift[e])
-            axis = gc.quat_apply(h_quat[e], np.array([0.0, 0.0, 1.0]))
-            out.append({"clearance_mm": float(c * 1e3), "link": link, "z_disp_mm": float(-shift[e, 2] * 1e3), "xy_shift_mm": [float(shift[e, 0] * 1e3), float(shift[e, 1] * 1e3)],
-                        "grasp_offset_mm": float((h_pos[e, 2] - tip[e, 2]) * 1e3), "tilt_deg": float(np.rad2deg(np.arccos(np.clip(axis[2], -1.0, 1.0))))})
-        return out
+    def grasp_offset_mm(self):
+        """(N,) numpy, mm: the held object's origin minus the fingertip, z (negative = the origin is below the fingertip), the `grasp` of the probes. Fresh after any `step_sim_no_action`."""
+        return ((self._held_asset.data.root_pos_w[:, 2] - self.scene.env_origins[:, 2] - self.fingertip_midpoint_pos[:, 2]) * 1e3).detach().cpu().numpy().astype(np.float64)
+
+    def gear_tilt_deg(self):
+        """(N,) numpy: angle between the held object's axis and the vertical."""
+        from isaaclab.utils.math import quat_apply
+        axis = torch.zeros(self.num_envs, 3, device=self.device)
+        axis[:, 2] = 1.0
+        up = quat_apply(self._held_asset.data.root_quat_w, axis)[:, 2].clamp(-1.0, 1.0)
+        return torch.rad2deg(torch.acos(up)).detach().cpu().numpy().astype(np.float64)
+
+    def _write_held_down(self, ids, down_mm):
+        """Moves the held object straight down by `down_mm` (one value per id), orientation kept, velocities zeroed. Nothing else is written."""
+        held = self._held_asset
+        down = torch.zeros(len(ids), 3, device=self.device)
+        down[:, 2] = torch.as_tensor(down_mm, device=self.device, dtype=torch.float32) * 1e-3
+        pose = torch.cat([held.data.root_pos_w[ids] - down, held.data.root_quat_w[ids]], dim=-1)
+        write_pose = getattr(held, "write_root_link_pose_to_sim", None) or held.write_root_pose_to_sim
+        write_velocity = getattr(held, "write_root_com_velocity_to_sim", None) or held.write_root_velocity_to_sim
+        write_pose(pose, env_ids=ids)
+        write_velocity(torch.zeros(len(ids), 6, device=self.device), env_ids=ids)
+        held.reset()
 
     def lower_gear_in_hand(self):
-        """Called at the end of the reset (GearMesh, `gear_clearance_margin_mm` > 0), once the fingers are closed: every environment whose hand would not clear the table by the margin at the seated pose
-        has its gear moved DOWN in the fingers, along the gear's axis, by what is missing (never more than `gear_clearance_max_lowering_mm`: such a start is left as it is and reported). Only the pose is
-        written (velocities zeroed), no physics step is added: an environment that clears the table by the margin is not touched at all, so the starts that were good stay what they were.
-        What it did is kept in `last_gear_lowering` (a list per environment: before / after the clearance, the lowering, whether it was done) and printed when there is something to say."""
-        from . import gear_clearance as gc
-        before = self.gear_clearance_now()
-        margin, cap = self.gear_clearance_margin_mm * 1e-3, self.gear_clearance_max_lowering_mm * 1e-3
-        plan = [gc.plan_lowering(b["clearance_mm"] * 1e-3, margin, cap) for b in before]
+        """GearMesh, `gear_lower_below_mm` > 0: every environment whose gear is held less than `gear_lower_below_mm` below the fingertip has the gear moved straight down in the closed fingers to
+        `gear_lower_target_mm` below it (more than `gear_lower_max_mm` needed: left as it is). Only the gear's pose is written (velocities zeroed), no physics step is added: an environment whose gear is
+        held low enough is not touched at all, so the starts that were good stay what they were. Returns whether a gear was moved. What it did is in `last_gear_lowering` (one dict per environment)
+        and is printed when there is something to say."""
+        from . import gear_lowering as gl
+        grasp = self.grasp_offset_mm()
+        plan = [gl.plan_lowering(g, self.gear_lower_below_mm, self.gear_lower_target_mm, self.gear_lower_max_mm) for g in grasp]
         move = [e for e, (d, ok) in enumerate(plan) if d > 0.0 and ok]
-        record = [{"clearance_before_mm": b["clearance_mm"], "link": b["link"], "lowering_mm": d * 1e3 if ok else 0.0, "needed_mm": d * 1e3, "done": bool(d > 0.0 and ok), "clearance_after_mm": b["clearance_mm"]}
-                  for b, (d, ok) in zip(before, plan)]
+        self.last_gear_lowering = [{"grasp_before_mm": float(g), "lowering_mm": d if ok else 0.0, "needed_mm": d, "done": bool(d > 0.0 and ok)} for g, (d, ok) in zip(grasp, plan)]
         if move:
-            held = self._held_asset
-            ids = torch.tensor(move, device=self.device, dtype=torch.long)
-            axis = torch.zeros(len(move), 3, device=self.device)
-            axis[:, 2] = 1.0
-            from isaaclab.utils.math import quat_apply
-            up = quat_apply(held.data.root_quat_w[ids], axis)
-            down = torch.tensor([plan[e][0] for e in move], device=self.device, dtype=torch.float32).unsqueeze(-1)
-            pose = torch.cat([held.data.root_pos_w[ids] - up * down, held.data.root_quat_w[ids]], dim=-1)
-            write_pose = getattr(held, "write_root_link_pose_to_sim", None) or held.write_root_pose_to_sim
-            write_velocity = getattr(held, "write_root_com_velocity_to_sim", None) or held.write_root_velocity_to_sim
-            write_pose(pose, env_ids=ids)
-            write_velocity(torch.zeros(len(move), 6, device=self.device), env_ids=ids)
-            held.reset()
-            for e in move:
-                record[e]["clearance_after_mm"] = record[e]["clearance_before_mm"] + record[e]["lowering_mm"]      # by construction: the hand has that much less to come down (not read back: the state is only written, no step yet)
-        self.last_gear_lowering = record
-        said = [f"env {e}: clearance {r['clearance_before_mm']:+.2f} mm ({r['link']}) -> " + (f"gear lowered by {r['lowering_mm']:.2f} mm, now {r['clearance_after_mm']:+.2f} mm" if r["done"]
-                else f"needs {r['needed_mm']:.2f} mm, more than the {self.gear_clearance_max_lowering_mm:g} mm allowed: left as it is")
-                for e, r in enumerate(record) if r["needed_mm"] > 0.0]
+            self._write_held_down(torch.tensor(move, device=self.device, dtype=torch.long), [plan[e][0] for e in move])
+        said = [f"env {e}: grasp {r['grasp_before_mm']:+.2f} mm -> " + (f"gear lowered by {r['lowering_mm']:.2f} mm" if r["done"] else f"needs {r['needed_mm']:.2f} mm, more than the {self.gear_lower_max_mm:g} mm allowed: left as it is")
+                for e, r in enumerate(self.last_gear_lowering) if r["needed_mm"] > 0.0]
         if said:
-            print("[forge_env] gear clearance (margin " + f"{self.gear_clearance_margin_mm:g} mm): " + "; ".join(said), flush=True)
+            print(f"[forge_env] gear held too high (below {self.gear_lower_below_mm:g} mm, stage {self.gear_lower_stage}): " + "; ".join(said), flush=True)
+        return bool(move)
+
+    def lowering_trial(self, lowering_mm: float, steps: int):
+        """Diagnostic, writes: lowers the gear of every environment by `lowering_mm` NOW, then takes `steps` physics steps with the targets as they are, and returns the grasp offset (mm) before and after
+        each step: array (steps + 1, N). Says whether a lowering written into the closed fingers stays, is pushed back by the contacts, or was never applied. The state is left changed: reset after it."""
+        series = [self.grasp_offset_mm()]
+        self._write_held_down(torch.arange(self.num_envs, device=self.device), [float(lowering_mm)] * self.num_envs)
+        for _ in range(int(steps)):
+            self.step_sim_no_action()
+            series.append(self.grasp_offset_mm())
+        return np.stack(series)
 
     def park_assets(self, steps: int):
         """Trial, no effect (server setting `reset_parking_steps`, default 0 = off): break every contact the held and the fixed
@@ -666,6 +623,9 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         self._reset_buffers(torch.arange(self.num_envs, device=self.device))
         self.step(self.hold_action())
         self.assert_no_native_reset()
+        if self.gear_lower_stage == 1 and self._gear_lowering_on() and self.lower_gear_in_hand():
+            self.step(self.hold_action())              # only when a gear was moved: the cameras show it, and the other starts (num_envs > 1) get one control step more
+            self.assert_no_native_reset()
 
     def assert_no_native_reset(self):
         """Isaac Lab must never have reset an environment by itself: that would silently desynchronise the lockstep (and
