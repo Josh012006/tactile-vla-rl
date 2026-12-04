@@ -216,6 +216,14 @@ DITHER_DEG, DITHER_STEP_DEG, DITHER_RATE_DEG = 4.5, 1.0, 0.4            # stalle
 # stops turning (it moved less than BLOCK_DEG in the last BLOCK_STEPS steps, after BLOCK_GRACE_STEPS of the leg): the hand goes the other way at once. No retreat in aligned mode: in 103 three
 # retreats (75 steps) did nothing, and the first leg of the wiggle took the gear from the tip down to 20 mm in 9 steps.
 BLOCK_STEPS, BLOCK_DEG, BLOCK_GRACE_STEPS = 3, 0.1, 4
+# Pilot 15 (seeds 100 to 104, the free gears' rotation followed by the window): 4 of 5. Seed 103 was aligned all the way down (xy 0.10 mm, yaw 5.25, tilt 0.06 deg) but at the first touch of the shaft's tip
+# (z = 23.3 mm) the gear was kicked 1.0 mm off the axis in 2 steps and stayed on the tip for 40 steps; the wiggle then took it down to 19.5 mm, where it stayed for 220 steps, the wiggle chasing free gears
+# it dragged along (yaw error +/- 8 deg). Seed 100 touched the tip with xy 0.05 mm and went straight down to the ledge. So: (1) before the tip the hand waits (at most TIP_SETTLE_STEPS) for xy < TIP_XY_MM,
+# the yaw within TIP_YAW_DEG of the window and the gear level, with an integral term on xy (the arm stops short of a 0.1 mm correction), then goes down at TIP_PUSH_MM per step through the zone of the tip;
+# (2) a gear that does not go down while it is NOT near the bottom (the last GEAR_END_ZONE_MM are the end of the insertion, not a jam) and is off the axis (JAM_XY_MM) or whose whole wiggle failed is lifted
+# back above the tip (at most JAM_RETREATS times), where nothing touches the free gears: their angles are read again, the window with them, and the gear is realigned before it goes down again.
+TIP_ZONE_MM, TIP_XY_MM, TIP_YAW_DEG, TIP_TILT_DEG, TIP_PUSH_MM, TIP_SETTLE_STEPS, TIP_KI, TIP_INT_MAX_MM = 2.0, 0.07, 0.1, 0.2, 0.8, 30, 0.2, 0.3
+JAM_XY_MM, JAM_RETREATS, GEAR_END_ZONE_MM = 0.3, 2, 1.5
 TASK_DIRS = {"peg_insert": "ForgePegInsert", "gear_mesh": "ForgeGearMesh", "nut_thread": "ForgeNutThread"}
 
 
@@ -492,7 +500,9 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
     z_insert, centred_run, searching, search_dir, search_steps, search_range = [], 0, False, 1.0, 0, [0.0, 0.0]   # GearMesh search: z of the last steps, steps centred in a row, state, direction, steps, yaw range reached (deg)
     hopping, hop_phase, hop_z, hop_top, hop_yaw_goal, hops, hop_steps, hops_lifted = False, "lift", 0.0, 0.0, 0.0, 0, 0, 0                   # GearMesh hop: state, phase (lift / turn), height where it started (m), yaw to reach (rad), hops done
     sweeping, sweep_legs, sweep_yaw0, sweep_z0, sweep_leg_steps, sweep_steps, sweeps = False, [], 0.0, 0.0, 0, 0, 0                                          # GearMesh sweep: state, yaw targets left, yaw at the stall, steps on this leg, steps in all, sweeps started
-    followed, shift_deg = None, 0.0                                         # free gear whose turn the window follows during the wiggle (None = none), shift of the window it caused (deg)
+    tip_steps, xy_int = 0, np.zeros(2)                                      # steps spent in the zone of the shaft's tip (the wait for the alignment is bounded), integral of the xy error there (m)
+    retreat_budget = min(args.search_retries, JAM_RETREATS) if aligning else args.search_retries   # lifts of a jammed gear
+    followed, shift_deg = None, 0.0                                    # free gear whose turn the window follows during the wiggle (None = none), shift of the window it caused (deg)
     win_ref, yaw_hist, sweep_blocks = None, [], 0                        # aligned wiggle: the window it started at (deg, relative to the base; None = nearest window), gear yaw of the last steps of the wiggle (deg), legs ended because the gear stopped turning
     z_search, retreating, retries, gave_up = [], False, 0, False      # GearMesh search: z at each step of turning, lifting the wedged gear back above the tip, retreats done, search ended without success
 
@@ -556,8 +566,21 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         # GearMesh, stalled `insert` (on the shaft, or centred on its tip): the teeth of the gear are not in line with the other gears (the offset says nothing about the yaw). The hand turns ONE way,
         # at a constant speed, while it keeps pressing at full force (the `insert` goal), until the gear goes down: the operator's way of letting the teeth slide into each other. Nothing here depends on
         # the x y error: a gear caught on the teeth cannot be centred, and a turn that waits for it never happens.
+        if aligning and w.name == "insert" and not retreating and not hopping and not sweeping:
+            in_zone = rim - GEAR_ON_SHAFT_MM * 1e-3 < offset[2] < rim + TIP_ZONE_MM * 1e-3         # about to touch the shaft's tip: x y, yaw and level have to be right BEFORE the touch
+            if in_zone:
+                tip_steps += 1
+                xy_int = np.clip(xy_int - TIP_KI * offset[:2], -TIP_INT_MAX_MM * 1e-3, TIP_INT_MAX_MM * 1e-3)
+                peg_delta[:2] += xy_int
+                ready = float(np.hypot(offset[0], offset[1])) <= TIP_XY_MM * 1e-3 and abs(yaw_err) <= TIP_YAW_DEG and tilt_deg <= TIP_TILT_DEG
+                if not ready and tip_steps <= TIP_SETTLE_STEPS:
+                    peg_delta[2] = 0.0                                                          # keeps its height
+                else:
+                    peg_delta[2] = max(float(peg_delta[2]), -TIP_PUSH_MM * 1e-3)                # slowly through the tip's zone
+            else:
+                xy_int = np.zeros(2)
         if searches and w.name == "insert":
-            pushing = peg_delta[2] < -0.5e-3                                # the goal is below the gear: it is pressed (above the tip, the gate holds the height until it is centred: that is not a stall)
+            pushing = peg_delta[2] < -0.5e-3                               # the goal is below the gear: it is pressed (above the tip, the gate holds the height until it is centred: that is not a stall)
             z_insert.append(float(offset[2]))
             xy_err = float(np.hypot(offset[0], offset[1]))
             on_shaft = offset[2] < rim - GEAR_ON_SHAFT_MM * 1e-3
@@ -571,6 +594,10 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                 peg_delta = np.clip(goal_up - offset, -np.array([caps.insert_xy, caps.insert_xy, caps.insert_z]), np.array([caps.insert_xy, caps.insert_xy, caps.insert_z]))
                 if offset[2] >= goal_up[2] - 0.2e-3:
                     retreating, searching, z_insert, z_search, centred_run = False, False, [], [], 0
+                    if aligning:                                                                # lifted: nothing touches the free gears. Their angles now, the window with them, the settle starts again
+                        shifts = free_gear_shifts(debug, base_yaw)
+                        followed = pick_followed(shifts, args.window_deg, yaw_rel, args.pitch_deg)
+                        shift_deg, dither_deg, win_ref, tip_steps, xy_int = shifts.get(followed, 0.0), 0.0, None, 0, np.zeros(2)
             elif hopping:
                 # Held at a height (a hard stop, or the teeth): lift the gear by a few mm only, x y back to the axis, turn in the air, then `insert` presses again.
                 # Pilot 7 (seeds 101 and 104): the lift aimed at hop_z + 3 mm with a cap of 3 mm per step, which shrinks to nothing as the gear nears it: 5 mrad on joint 2 did not move a gear
@@ -593,12 +620,12 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                         hopping, searching, z_insert, z_search, centred_run = False, False, [], [], 0
             else:
                 centred_run = centred_run + 1 if (pushing and (on_shaft or xy_err < args.stall_xy_mm * 1e-3)) else 0
-                stalled = not searching and not sweeping and not gave_up and centred_run >= args.stall_steps and len(z_insert) > args.stall_steps and z_insert[-1 - args.stall_steps] - z_insert[-1] < args.stall_mm * 1e-3
+                stalled = not searching and not sweeping and not gave_up and centred_run >= args.stall_steps and len(z_insert) > args.stall_steps and z_insert[-1 - args.stall_steps] - z_insert[-1] < args.stall_mm * 1e-3 and offset[2] > GEAR_END_ZONE_MM * 1e-3     # the last millimetres are the end of the insertion, not a jam
                 if stalled and sw_amp > 0:
                     # THE METHOD: the gear is pressed and does not go down, so the teeth are not in line. The hand turns by a small amount, in both directions, with a growing amplitude (a tooth is
                     # only a few degrees wide: +3, -3, +6, -6 ...), without lifting, with a limited push; the gear drops by itself when its teeth meet the gaps.
-                    if offset[2] > rim - args.retreat_zone_mm * 1e-3 and retries < (0 if aligning else args.search_retries):
-                        retreating, retries, z_insert, centred_run = True, retries + 1, [], 0      # on the entry of the shaft only the x y error wedges the gear (pilots 5, 6: 60 degrees of turning did not move z): lift it above the tip, centre it, press again (not in aligned mode: the wiggle starts at once)
+                    if offset[2] > rim - args.retreat_zone_mm * 1e-3 and retries < retreat_budget and (not aligning or xy_err > JAM_XY_MM * 1e-3):
+                        retreating, retries, z_insert, centred_run = True, retries + 1, [], 0      # on the entry of the shaft only the x y error wedges the gear (pilots 5, 6: 60 degrees of turning did not move z): lift it above the tip, centre it, press again (aligned mode: only when the gear is off the axis, turning cannot help it; a gear on the axis is wiggled)
                     else:
                         sweeping, sweep_yaw0, sweep_z0, sweep_legs, sweep_leg_steps, sweeps = True, yaw_cmd, float(offset[2]), sweep_schedule(sw_amp, sw_grow), 0, sweeps + 1
                         if aligning:
@@ -642,7 +669,10 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                     if caught_up or blocked or sweep_leg_steps > leg_limit:     # the leg is done (or the gear is blocked, or the hand cannot follow it: next)
                         sweep_legs.pop(0)
                         sweep_leg_steps = 0
-                        if not sweep_legs and aligning:                         # the whole wiggle was made and the gear did not go down: again, still pressing (no lift)
+                        if not sweep_legs and aligning and retries < retreat_budget:    # the whole wiggle was made and the gear did not go down (pilot 15, seed 103: 220 steps at 19.5 mm): lift it, read the free gears again, realign, press again
+                            retreating, retries = True, retries + 1
+                            sweeping, dither_deg, win_ref, z_insert, centred_run = False, 0.0, None, [], 0
+                        elif not sweep_legs and aligning:                       # no lift left: the wiggle again, still pressing
                             sweep_legs, sweeps = sweep_schedule(sw_amp, sw_grow), sweeps + 1
                         elif not sweep_legs:                                    # the whole sweep was made and the gear did not go down: lift it (hop) or stop
                             sweeping, z_insert, centred_run, dither_deg = False, [], 0, 0.0   # back to the window's centre
@@ -671,7 +701,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         if aligning and w.name in ("align", "descend", "insert") and not retreating and not hopping:
             yaw_err = yaw_error(args.window_deg + shift_deg, dither_deg, yaw_rel, args.pitch_deg, win_ref)
             if abs(yaw_err) > args.yaw_tol_deg:
-                rate = args.yaw_rate_deg if w.name == "align" else (args.dither_rate_deg if sweeping else min(args.yaw_rate_deg, YAW_FINE_RATE_DEG))
+                rate = args.yaw_rate_deg if (w.name == "align" or offset[2] > rim + 0.3e-3) else (args.dither_rate_deg if sweeping else min(args.yaw_rate_deg, YAW_FINE_RATE_DEG))   # above the tip (after a lift too) the gear turns freely
                 yaw_cmd += float(np.deg2rad(np.clip(YAW_GAIN * yaw_err, -rate, rate)))
         tilt_step = np.zeros(2)                  # what the tilt loop adds this step (pilot 13, seed 103: at the first touch of the shaft's tip the gear jumped from 0.13 to 1.07 mm off the axis: from the tip down the shaft levels the gear, the loop stays out of it)
         if leveling and w.name in ("align", "descend", "insert") and not retreating and not hopping and offset[2] > rim - 0.5e-3 and np.linalg.norm(tilt_err) > np.deg2rad(TILT_TOL_DEG):
