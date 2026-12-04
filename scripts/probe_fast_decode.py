@@ -48,12 +48,14 @@ def slopes(measured: List[dict]) -> List[dict]:
     return [{"from": a["limit"], "to": b["limit"], "ms_per_step": (b["median_ms"] - a["median_ms"]) / (b["limit"] - a["limit"])} for a, b in zip(ok, ok[1:])]
 
 
-def measure_limit(base, seed: int, checkpoint, limit: int, obs: dict, prompt: str, rows: int, repeats: int) -> dict:
-    """One `plan` of `rows` rows (exactly one model call) for the decoding limit `limit`: the first call (compilation included) then `repeats` timed ones."""
+def measure_limit(base, seed: int, checkpoint, limit: int, obs: dict, prompt: str, rows: int, repeats: int, max_rows=None) -> dict:
+    """One `plan` of `rows` rows for the decoding limit `limit` (one model call, or several of at most `max_rows` rows): the first call (compilation included) then `repeats` timed ones.
+    Two times per plan: the model's (`infer_ms`, the calls only) and the whole `plan` (`wall_ms`: copies, input transforms, stacking, output transforms, as the evaluation sees it)."""
     from src.algos import sft as sft_mod
     from src.models.openpi_policy import OpenPIPolicy
     base.policy._sample_kwargs["max_decoding_steps"] = int(limit)          # noqa: SLF001  read when the sampler is built: each limit needs its own policy object
     policy = OpenPIPolicy(base.policy, base.train_cfg, base.cfg, seed)
+    policy.max_rows = max_rows
     if checkpoint is not None:
         sft_mod.load_checkpoint(policy, checkpoint)
     try:
@@ -61,14 +63,18 @@ def measure_limit(base, seed: int, checkpoint, limit: int, obs: dict, prompt: st
         policy.plan(obs, prompt, pad_to=rows)
         first_s = time.monotonic() - t0
         policy.decode_stats.reset()
-        times = [policy.plan(obs, prompt, pad_to=rows).infer_ms for _ in range(repeats)]
+        times, walls = [], []
+        for _ in range(repeats):
+            t1 = time.monotonic()
+            times.append(policy.plan(obs, prompt, pad_to=rows).infer_ms)
+            walls.append(1e3 * (time.monotonic() - t1))
     except Exception as e:  # noqa: BLE001  a limit the model refuses is a result, not a crash
         return {"limit": limit, "error": repr(e)}
     finally:
         stats = policy.decode_stats.summary()
         del policy
         gc.collect()
-    return {"limit": limit, "first_s": round(first_s, 1), "median_ms": statistics.median(times), "min_ms": min(times), "max_ms": max(times), "calls_ms": times,
+    return {"limit": limit, "first_s": round(first_s, 1), "median_ms": statistics.median(times), "min_ms": min(times), "max_ms": max(times), "calls_ms": times, "wall_median_ms": statistics.median(walls), "walls_ms": walls,
             "tokens_mean": stats["tokens_mean"], "tokens_max": stats["tokens_max"], "cut": stats["no_eos"], "failed": stats["failed"], "chunks": stats["chunks"]}
 
 
@@ -79,7 +85,8 @@ def main(argv=None) -> int:
     ap.add_argument("--step", type=int, help="checkpoint of --run (0 = the run's initial state)")
     ap.add_argument("--obs-file", help="an observation saved by scripts/probe_vla.py (reports/obs_<tag>.npz); without it a synthetic one (--synthetic)")
     ap.add_argument("--synthetic", action="store_true", help="a fake observation (random images)")
-    ap.add_argument("--rows", type=int, default=15, help="rows of the call (default 15: a real call of the evaluation)")
+    ap.add_argument("--rows", type=int, default=15, help="rows of the plan (default 15: a real call of the evaluation; 100 = a whole plan of the evaluation, with --max-rows 16)")
+    ap.add_argument("--max-rows", type=int, help="most rows of one model call: a larger plan is split in equal calls (the evaluation's --model-batch, 16 for pi0-FAST); default: no split")
     ap.add_argument("--limits", type=int, nargs="+", default=[1, 16, 32, 64, 128, 256], help="values of max_decoding_steps to time (default 1 16 32 64 128 256)")
     ap.add_argument("--repeats", type=int, default=3, help="timed calls per limit after the first, which compiles (default 3)")
     args = ap.parse_args(argv)
@@ -120,14 +127,14 @@ def main(argv=None) -> int:
           f"checkpoint {checkpoint if checkpoint else 'none (initial state)'}", flush=True)
 
     measured = []
-    print(f"{'limit':>6} {'first (s)':>10} {'median ms':>10} {'min':>8} {'max':>8} {'tokens mean/max':>16} {'cut':>5} {'undecodable':>12}", flush=True)
+    print(f"{'limit':>6} {'first (s)':>10} {'median ms':>10} {'min':>8} {'max':>8} {'tokens mean/max':>16} {'cut':>5} {'undecodable':>12} {'whole plan ms':>14}", flush=True)
     for limit in sorted(set(args.limits)):
-        r = measure_limit(base, seed, checkpoint, limit, obs, prompt, args.rows, args.repeats)
+        r = measure_limit(base, seed, checkpoint, limit, obs, prompt, args.rows, args.repeats, args.max_rows)
         measured.append(r)
         if "error" in r:
             print(f"{limit:>6}  FAILED: {r['error']}", flush=True)
             continue
-        print(f"{limit:>6} {r['first_s']:>10} {r['median_ms']:>10.0f} {r['min_ms']:>8.0f} {r['max_ms']:>8.0f} {r['tokens_mean']:>10.1f}/{r['tokens_max']:<5} {r['cut']:>5} {r['failed']:>6}/{r['chunks']:<5}", flush=True)
+        print(f"{limit:>6} {r['first_s']:>10} {r['median_ms']:>10.0f} {r['min_ms']:>8.0f} {r['max_ms']:>8.0f} {r['tokens_mean']:>10.1f}/{r['tokens_max']:<5} {r['cut']:>5} {r['failed']:>6}/{r['chunks']:<5} {r['wall_median_ms']:>14.0f}", flush=True)
     per_step = slopes(measured)
     print("\nms per extra decoding step between consecutive limits: " + ", ".join(f"{s['from']}->{s['to']}: {s['ms_per_step']:.1f}" for s in per_step), flush=True)
 
@@ -135,7 +142,7 @@ def main(argv=None) -> int:
     path = ROOT / "reports" / f"probe_fast_decode_{tag}.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"model": cfg.get("name"), "gpu": gpu_name(), "xla_flags": os.environ.get("XLA_FLAGS", ""), "run": args.run, "step": args.step, "checkpoint": str(checkpoint) if checkpoint else None,
-                                "observation": args.obs_file or "synthetic", "rows": args.rows, "repeats": args.repeats, "measured": measured, "ms_per_step": per_step}, indent=1))
+                                "observation": args.obs_file or "synthetic", "rows": args.rows, "max_rows": args.max_rows, "repeats": args.repeats, "measured": measured, "ms_per_step": per_step}, indent=1))
     print(f"report: {path}", flush=True)
     return 0
 
