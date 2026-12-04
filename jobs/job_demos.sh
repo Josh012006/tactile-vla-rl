@@ -8,7 +8,7 @@
 #   sbatch jobs/job_demos.sh robot_check --out reports/robot_check_tsf
 #   sbatch jobs/job_demos.sh yaw_check   --out logs/yaw_check_nut_thread        # turns the hand as the teleop client's Q / E do and measures it (scripts/demos/yaw_check.py)
 #   sbatch jobs/job_demos.sh gear_probe  --task gear_mesh --seeds 100,101,102,103,104   # GearMesh: yaw of the gears at reset, and an episode that turns the gear into the window of its teeth (scripts/demos/gear_geometry.py --probe)
-#   sbatch jobs/job_demos.sh grasp_tilt  --task gear_mesh --seeds 100,101,102,103,104   # GearMesh: the tilt of the gear in the fingers at each physics step of the reset (scripts/demos/grasp_tilt.py)
+#   sbatch jobs/job_demos.sh grasp_tilt  --task gear_mesh --seeds 2011,2012,100,101,102,103,104 --pins 0,12,24,99   # the tilt of the held object in the fingers at the start, without (0) and with the grasp pin; any of the three tasks (scripts/demos/grasp_tilt.py)
 # The first word is the tool (scripts/demos/<tool>.py: collect = collect_waypoint_demos); everything after it goes to the tool as is, see its --help.
 # The server is started with what the tool needs (single_env.py checks it): num_envs=1 for all of them, and
 #   collect, replay : success_hold_steps=5, gripper_can_open=false   (the peg stays in the closed gripper; an episode ends 5 'inserted' steps in a row)
