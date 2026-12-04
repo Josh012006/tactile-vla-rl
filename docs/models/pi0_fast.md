@@ -19,7 +19,7 @@ weights loaded, no GPU needed). What is a consequence drawn from those facts rat
 | Parameters | 2.92 G without LoRA, 2.95 G with LoRA (section 6) |
 | Input | 2 camera images (224×224) + a black third image, joint state (7) + gripper (1) written as text tokens, a language prompt |
 | Output | a chunk of **10** steps × 8 values (7 joint targets + gripper), **absolute** targets, decoded from tokens |
-| Decoding | token by token, greedy by default (temperature 0), at most 256 steps, stops at the end-of-sequence token |
+| Decoding | token by token, greedy by default (temperature 0), at most 256 steps. A row ends at its end-of-sequence token; the loop of a batch stops once EVERY row has ended (each at its own step: openpi commit `1769173`, 4 Dec. 2026; before it the loop stopped only when all the rows ended at the same step, so a batch of strings of different lengths always ran the 256 steps: `docs/eval/sft_eval.md` section 6.6) |
 | Measured on our demonstrations | at most **62** tokens per chunk (limit 180) and at most **16** generated tokens (limit 256): the limits are not a constraint. FAST is lossy: **0.011 rad** mean error on the joints, and **3 chunks out of 8 913** fail to decode (section 5) |
 | Training loss | next-token cross entropy, on the action tokens only |
 | Default LoRA | rank **16** on the VLM (`gemma_2b_lora`); there is no second component |

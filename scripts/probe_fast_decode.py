@@ -5,8 +5,9 @@
 
 The real evaluations (150 and 450 steps, K = 100, 7 calls of 15 rows per plan) cost a constant 0.58 s per planned chunk, whatever the share of undecodable chunks (0 % to 5 %), and the SFT
 evaluation's `infer_ms` of a 16-row call is the same (5.19 s) when the strings have 11 or 22 tokens on average: the time of a call does not follow the length of the strings. Two
-causes are left: (a) the decoding loop does not stop at the end tokens and runs all its `max_decoding_steps` (256), (b) the prefill (948 positions per row, logits over the whole
-vocabulary) is most of the call. This probe tells them apart: ONE call of `--rows` identical rows (default 15, the size of a real call: 100 rows in calls of at most 16) is timed for
+causes were left: (a) the decoding loop does not stop at the end tokens and runs all its `max_decoding_steps` (256), (b) the prefill (948 positions per row, logits over the whole
+vocabulary) is most of the call. (a) was the cause: openpi's loop stopped only when every row ended at the SAME step. It is fixed since the openpi fork commit 1769173 (4 Dec. 2026: a per-row `done`,
+the loop stops when all rows are done; docs/eval/sft_eval.md section 6.6), so with that commit the first reading below is the expected one. This probe tells the causes apart: ONE call of `--rows` identical rows (default 15, the size of a real call: 100 rows in calls of at most 16) is timed for
 several decoding limits (`max_decoding_steps`, default 1 16 32 64 128 256), after a first call that compiles (every limit is its own compilation). Per limit it prints the median / min / max of the
 call in ms and the strings the model wrote (mean and max length, how many were cut by the limit, how many could not be decoded). Then, between consecutive limits, the ms per extra decoding step.
 How to read it, with strings that end at about 12 to 35 tokens:
