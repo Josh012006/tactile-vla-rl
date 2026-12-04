@@ -9,7 +9,7 @@
 #   sbatch jobs/job_demos.sh yaw_check   --out logs/yaw_check_nut_thread        # turns the hand as the teleop client's Q / E do and measures it (scripts/demos/yaw_check.py)
 #   sbatch jobs/job_demos.sh gear_probe  --task gear_mesh --seeds 100,101,102,103,104   # GearMesh: yaw of the gears at reset, and an episode that turns the gear into the window of its teeth (scripts/demos/gear_geometry.py --probe)
 #   sbatch jobs/job_demos.sh grasp_tilt  --task gear_mesh --seeds 2011,2012,100,101,102,103,104 --pins 0,12,24,99   # the tilt of the held object in the fingers at the start, without (0) and with the grasp pin; any of the three tasks (scripts/demos/grasp_tilt.py)
-#   sbatch jobs/job_demos.sh gear_clearance --task gear_mesh --first-seed 1000 --count 100 [--margin 1.0]   # GearMesh: can the hand reach the seated pose, or does it meet the base / a free gear because the gear is too high in the fingers (scripts/demos/gear_clearance.py)
+#   sbatch jobs/job_demos.sh gear_lowering --task gear_mesh --first-seed 1000 --count 100 [--below 15 | --trial]   # GearMesh: where the gear sits in the fingers (grasp), the lowering of a gear held too high, and whether a lowering stays (scripts/demos/gear_lowering.py)
 # The first word is the tool (scripts/demos/<tool>.py: collect = collect_waypoint_demos); everything after it goes to the tool as is, see its --help.
 # The server is started with what the tool needs (single_env.py checks it): num_envs=1 for all of them, and
 #   collect, replay : success_hold_steps=5, gripper_can_open=false   (the peg stays in the closed gripper; an episode ends 5 'inserted' steps in a row)
@@ -39,7 +39,7 @@
 set -u
 cd "${SLURM_SUBMIT_DIR:-$HOME/projects/tactile-vla-rl}" || exit 1
 mkdir -p logs/slurm reports
-[ $# -ge 1 ] || { echo "usage: sbatch jobs/job_demos.sh <collect|replay|robot_check|yaw_check|gear_probe|grasp_tilt|gear_clearance> [tool arguments]" >&2; exit 1; }
+[ $# -ge 1 ] || { echo "usage: sbatch jobs/job_demos.sh <collect|replay|robot_check|yaw_check|gear_probe|grasp_tilt|gear_lowering> [tool arguments]" >&2; exit 1; }
 TOOL="$1"; shift
 TASK=""; ARGS=(); EXTRA=()
 while [ $# -gt 0 ]; do                       # --task is the job's (it picks the server's task YAML); only `collect` gets it too
@@ -61,8 +61,8 @@ case "$TOOL" in
     yaw_check)   MODULE=yaw_check;              SETS=(--set num_envs=1 --set gripper_can_open=false) ;;
     gear_probe)  MODULE=gear_geometry; EXTRA=(--probe); SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
     grasp_tilt)  MODULE=grasp_tilt;    SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
-    gear_clearance) MODULE=gear_clearance; SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
-    *) echo "unknown tool '$TOOL' (collect | replay | robot_check | yaw_check | gear_probe | grasp_tilt | gear_clearance)" >&2; exit 1 ;;
+    gear_lowering) MODULE=gear_lowering; SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
+    *) echo "unknown tool '$TOOL' (collect | replay | robot_check | yaw_check | gear_probe | grasp_tilt | gear_lowering)" >&2; exit 1 ;;
 esac
 PORT="${DEMO_PORT:-0}"      # 0 (the default): the OS picks a free port when the server opens its socket, so that another job on the same node (its own server, an evaluation, an RL run) can never be in the way; the port is read below from the `ready` line (as the evaluations do). DEMO_PORT=<n> forces one.
 nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader
