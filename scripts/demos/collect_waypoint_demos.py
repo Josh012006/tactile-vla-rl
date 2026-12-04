@@ -211,6 +211,11 @@ YAW_TOL_DEG, YAW_RATE_DEG, YAW_FINE_RATE_DEG, YAW_GAIN, YAW_TIMEOUT_STEPS = 0.05
 # gear's bottom 0.23 to 0.35 mm sideways relative to its top: as much as the play (0.25 mm). So the hand also levels the gear: it turns about a horizontal axis until the gear's axis is the base's.
 TILT_GAIN, TILT_TOL_DEG, TILT_RATE_DEG, TILT_FINE_RATE_DEG, TILT_MAX_DEG = 0.5, 0.1, 0.5, 0.1, 12.0   # loop gain, error that counts as level, hand turn per step above the hole / below, largest total tilt of the hand
 DITHER_DEG, DITHER_STEP_DEG, DITHER_RATE_DEG = 4.5, 1.0, 0.4            # stalled and aligned: the hand turns left and right around the window, pressing all the time: +1, -1, +2, -2 ... up to +/- 4.5 deg (half a pitch), at 0.4 deg per step, and again until the gear drops
+# Pilot 14 (seeds 100 and 103): the legs +1, -1, +2, -2 were right, but the error to a leg's target was wrapped to one pitch (+/- 4.5 deg), so from the +3 leg (5 deg from where the -2 leg ended) the short way
+# was the other one: the hand went on turning the same way, leg after leg. The error of a wiggle is now NOT wrapped (the window of the wiggle is fixed when it starts). A leg also ends as soon as the gear
+# stops turning (it moved less than BLOCK_DEG in the last BLOCK_STEPS steps, after BLOCK_GRACE_STEPS of the leg): the hand goes the other way at once. No retreat in aligned mode: in 103 three
+# retreats (75 steps) did nothing, and the first leg of the wiggle took the gear from the tip down to 20 mm in 9 steps.
+BLOCK_STEPS, BLOCK_DEG, BLOCK_GRACE_STEPS = 3, 0.1, 4
 TASK_DIRS = {"peg_insert": "ForgePegInsert", "gear_mesh": "ForgeGearMesh", "nut_thread": "ForgeNutThread"}
 
 
@@ -314,6 +319,34 @@ def clip_norm(v, limit):
     """v, shortened to the length `limit` when it is longer."""
     n = float(np.linalg.norm(v))
     return np.asarray(v, dtype=np.float64) if n <= limit or n < 1e-15 else np.asarray(v, dtype=np.float64) * (limit / n)
+
+
+def yaw_error(window_deg, dither_deg, yaw_rel, pitch_deg, win_ref=None):
+    """Degrees the gear still has to turn to reach the window (+ the dither offset). Without `win_ref` the nearest window of the pitch (the error is wrapped: the way down). With `win_ref` (the
+    window the wiggle started at, an absolute yaw relative to the base) the error is NOT wrapped: a leg of +3 after a leg of -2 is a turn of +5, not of -4."""
+    if win_ref is None:
+        return wrap_deg(window_deg + dither_deg - yaw_rel, pitch_deg)
+    return win_ref + dither_deg - yaw_rel
+
+
+FREE_GEAR_TEETH, MEDIUM_TEETH = {"small": 20, "large": 60}, 40       # the free gears (pitch 18 and 6 deg) and the held one (pitch 9 deg)
+
+
+def free_gear_shifts(debug, base_yaw):
+    """How far each free gear's rotation moved the window of the held gear (deg, relative to the base). The pair (held yaw + d, free yaw - d * N_held / N_free) meshes whenever (held yaw, free yaw) does, so a
+    free gear turned by `a` (deg, relative to the base) moves the window by -a * N_free / N_held: -0.5 a for the small gear, -1.5 a for the large one. At the reset they all sit at 0 (SURVEY, seeds 100-110).
+    {} when the server cannot say."""
+    try:
+        flank = debug("flank_gears")
+        return {n: -FREE_GEAR_TEETH[n] / MEDIUM_TEETH * wrap_deg(yaw_deg(flank[n]["quat"]) - base_yaw) for n in FREE_GEAR_TEETH if n in flank}
+    except Exception:  # noqa: BLE001 -- a server without the op: the window stays where it was
+        return {}
+
+
+def pick_followed(shifts, window_deg, yaw_rel, pitch_deg):
+    """The free gear whose window is the nearest to the held gear (the least turning), None when there is no reading. The two free gears can disagree once one of them was turned: the held gear cannot
+    mesh with both, it meshes with one and pushes the other into place on its way down."""
+    return min(shifts, key=lambda n: abs(wrap_deg(window_deg + shifts[n] - yaw_rel, pitch_deg))) if shifts else None
 
 
 def sweep_schedule(max_deg, grow_deg):
@@ -459,6 +492,8 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
     z_insert, centred_run, searching, search_dir, search_steps, search_range = [], 0, False, 1.0, 0, [0.0, 0.0]   # GearMesh search: z of the last steps, steps centred in a row, state, direction, steps, yaw range reached (deg)
     hopping, hop_phase, hop_z, hop_top, hop_yaw_goal, hops, hop_steps, hops_lifted = False, "lift", 0.0, 0.0, 0.0, 0, 0, 0                   # GearMesh hop: state, phase (lift / turn), height where it started (m), yaw to reach (rad), hops done
     sweeping, sweep_legs, sweep_yaw0, sweep_z0, sweep_leg_steps, sweep_steps, sweeps = False, [], 0.0, 0.0, 0, 0, 0                                          # GearMesh sweep: state, yaw targets left, yaw at the stall, steps on this leg, steps in all, sweeps started
+    followed, shift_deg = None, 0.0                                         # free gear whose turn the window follows during the wiggle (None = none), shift of the window it caused (deg)
+    win_ref, yaw_hist, sweep_blocks = None, [], 0                        # aligned wiggle: the window it started at (deg, relative to the base; None = nearest window), gear yaw of the last steps of the wiggle (deg), legs ended because the gear stopped turning
     z_search, retreating, retries, gave_up = [], False, 0, False      # GearMesh search: z at each step of turning, lifting the wedged gear back above the tip, retreats done, search ended without success
 
     recorded = {**RECORDED, **{k: v for k, v in RECORDED_OPTIONAL.items() if k in obs}}
@@ -479,7 +514,11 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
             tilt_err = np.cross(a_held, a_fixed)[:2]          # the horizontal rotation that turns the gear's axis onto the base's
             tilt_deg = float(np.rad2deg(np.arccos(np.clip(float(a_held @ a_fixed), -1.0, 1.0))))
             tilt_start_deg = tilt_deg if tilt_start_deg is None else tilt_start_deg
-            yaw_err = wrap_deg(args.window_deg + dither_deg - yaw_rel, args.pitch_deg)
+            if sweeping and followed is not None:                              # the wiggle turns the free gears too: the window goes where they put it (the leg's reference with it)
+                new_shift = free_gear_shifts(debug, base_yaw).get(followed, shift_deg)
+                win_ref = None if win_ref is None else win_ref + new_shift - shift_deg
+                shift_deg = new_shift
+            yaw_err = yaw_error(args.window_deg + shift_deg, dither_deg, yaw_rel, args.pitch_deg, win_ref)
             if yaw_aligned_at is None and wp >= 1 and abs(yaw_err) <= args.yaw_tol_deg:
                 yaw_aligned_at = t
 
@@ -558,10 +597,15 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                 if stalled and sw_amp > 0:
                     # THE METHOD: the gear is pressed and does not go down, so the teeth are not in line. The hand turns by a small amount, in both directions, with a growing amplitude (a tooth is
                     # only a few degrees wide: +3, -3, +6, -6 ...), without lifting, with a limited push; the gear drops by itself when its teeth meet the gaps.
-                    if offset[2] > rim - args.retreat_zone_mm * 1e-3 and retries < args.search_retries:
-                        retreating, retries, z_insert, centred_run = True, retries + 1, [], 0      # on the entry of the shaft only the x y error wedges the gear (pilots 5, 6: 60 degrees of turning did not move z): lift it above the tip, centre it, press again
+                    if offset[2] > rim - args.retreat_zone_mm * 1e-3 and retries < (0 if aligning else args.search_retries):
+                        retreating, retries, z_insert, centred_run = True, retries + 1, [], 0      # on the entry of the shaft only the x y error wedges the gear (pilots 5, 6: 60 degrees of turning did not move z): lift it above the tip, centre it, press again (not in aligned mode: the wiggle starts at once)
                     else:
                         sweeping, sweep_yaw0, sweep_z0, sweep_legs, sweep_leg_steps, sweeps = True, yaw_cmd, float(offset[2]), sweep_schedule(sw_amp, sw_grow), 0, sweeps + 1
+                        if aligning:
+                            shifts = free_gear_shifts(debug, base_yaw)
+                            followed = pick_followed(shifts, args.window_deg, yaw_rel, args.pitch_deg)
+                            shift_deg = shifts.get(followed, 0.0)
+                            win_ref, yaw_hist = yaw_rel - wrap_deg(yaw_rel - (args.window_deg + shift_deg), args.pitch_deg), []   # the window nearest to the gear: the legs are turns about THIS one, not wrapped
                 elif stalled:
                     if hops < args.search_hops and np.rad2deg(yaw_cmd) < args.search_max_deg:
                         # --sweep-amplitude-deg 0: the hop (lift just enough, turn in the air, press again).
@@ -573,21 +617,29 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                         searching, z_search = True, []                          # --search-hops 0: the old search, turning while pressing
                 elif sweeping and sweep_z0 - offset[2] > SWEEP_DROP_MM * 1e-3:
                     sweeping, sweep_legs, z_insert, centred_run = False, [], [], 0   # going down: stop turning, keep this yaw
+                    if aligning:
+                        dither_deg, win_ref = wrap_deg(yaw_rel - (args.window_deg + shift_deg), args.pitch_deg), None    # the yaw loop holds the yaw the gear has now, not the target of the leg it was on (the window stays where the free gears left it: once meshing, they turn with the gear)
                 elif searching and len(z_insert) > 3 and z_insert[-4] - z_insert[-1] > 1.5e-3:
                     searching, z_search = False, []                             # going down again: stop turning, keep this yaw
                 if sweeping:
                     sweep_steps += 1
                     sweep_leg_steps += 1
+                    blocked = False
                     if aligning:                                        # the yaw loop below turns the gear to the window + this offset (deg)
                         dither_deg = float(np.rad2deg(sweep_legs[0]))
-                        caught_up = abs(wrap_deg(args.window_deg + dither_deg - yaw_rel, args.pitch_deg)) <= max(args.yaw_tol_deg, 0.1)
+                        caught_up = abs(yaw_error(args.window_deg + shift_deg, dither_deg, yaw_rel, args.pitch_deg, win_ref)) <= max(args.yaw_tol_deg, 0.1)
                         leg_limit = int(np.ceil(2 * sw_amp / args.dither_rate_deg)) + 10
+                        yaw_hist.append(yaw_rel)
+                        # the gear does not turn any more (teeth against teeth): the other way at once. The hand's command is brought back to where the hand is, so it does not have to unwind.
+                        blocked = not caught_up and sweep_leg_steps > BLOCK_GRACE_STEPS and abs(yaw_rel - yaw_hist[-1 - BLOCK_STEPS]) < BLOCK_DEG
+                        if blocked:
+                            yaw_cmd, sweep_blocks = float(np.deg2rad(turned_deg)), sweep_blocks + 1
                     else:
                         target = sweep_yaw0 + sweep_legs[0]
                         yaw_cmd += float(np.clip(target - yaw_cmd, -np.deg2rad(sw_rate), np.deg2rad(sw_rate)))
                         caught_up = abs(np.rad2deg(target) - turned_deg) < 1.0 and abs(target - yaw_cmd) < 1e-9
                         leg_limit = 3 * int(np.ceil(2 * sw_amp / sw_rate)) + 10
-                    if caught_up or sweep_leg_steps > leg_limit:     # the leg is done (or the hand cannot follow it: next)
+                    if caught_up or blocked or sweep_leg_steps > leg_limit:     # the leg is done (or the gear is blocked, or the hand cannot follow it: next)
                         sweep_legs.pop(0)
                         sweep_leg_steps = 0
                         if not sweep_legs and aligning:                         # the whole wiggle was made and the gear did not go down: again, still pressing (no lift)
@@ -617,7 +669,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         # GearMesh yaw loop (--pitch-deg): from above the hole to the shaft the hand turns the gear towards the window (the gear turns as the hand does: +1), slowly once it is moving down. Not while the gear
         # is lifted (retreat, hop): the yaw stays where it is.
         if aligning and w.name in ("align", "descend", "insert") and not retreating and not hopping:
-            yaw_err = wrap_deg(args.window_deg + dither_deg - yaw_rel, args.pitch_deg)
+            yaw_err = yaw_error(args.window_deg + shift_deg, dither_deg, yaw_rel, args.pitch_deg, win_ref)
             if abs(yaw_err) > args.yaw_tol_deg:
                 rate = args.yaw_rate_deg if w.name == "align" else (args.dither_rate_deg if sweeping else min(args.yaw_rate_deg, YAW_FINE_RATE_DEG))
                 yaw_cmd += float(np.deg2rad(np.clip(YAW_GAIN * yaw_err, -rate, rate)))
@@ -730,7 +782,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
         "task": args.task,
     }
     if searches:
-        info.update({"search_steps": search_steps + sweep_steps, "sweeps": sweeps, "search_range_deg": [round(search_range[0], 1), round(search_range[1], 1)], "search_retreats": retries, "search_hops": hops, "search_hops_lifted": hops_lifted, "search_gave_up": gave_up, **grasp})
+        info.update({"search_steps": search_steps + sweep_steps, "sweeps": sweeps, "sweep_blocks": sweep_blocks, "window_followed": followed, "window_shift_deg": round(shift_deg, 2),"search_range_deg": [round(search_range[0], 1), round(search_range[1], 1)], "search_retreats": retries, "search_hops": hops, "search_hops_lifted": hops_lifted, "search_gave_up": gave_up, **grasp})
         if aligning:
             info.update({"yaw_aligned_at": yaw_aligned_at, "gear_yaw_mod_deg": round(yaw_rel % args.pitch_deg, 2), "yaw_target_deg": args.window_deg,
                          "gear_tilt_start_deg": round(tilt_start_deg or 0.0, 2), "gear_tilt_deg": round(tilt_deg, 2)})
@@ -999,7 +1051,7 @@ def main(argv=None):
             tag = "OK  " if info["success"] else "FAIL"
             extra = f"  [noisy: {info['noise_steps']} noise steps]" if noisy else ""
             if "search_steps" in info and (info["search_steps"] or info["search_hops"] or info["search_retreats"] or info["sweeps"]):
-                extra += f"  searched {info['search_steps']} steps, yaw {info['search_range_deg'][0]:+.0f} to {info['search_range_deg'][1]:+.0f} deg, {info['search_retreats']} retreat(s), {info['sweeps']} sweep(s), {info['search_hops']} hop(s) ({info['search_hops_lifted']} lifted)" + (", gave up" if info["search_gave_up"] else "") + f"  grasp {info['grasp_offset_mm']} mm, tilt {info['held_tilt_deg']} deg"
+                extra += f"  searched {info['search_steps']} steps, yaw {info['search_range_deg'][0]:+.0f} to {info['search_range_deg'][1]:+.0f} deg, {info['search_retreats']} retreat(s), {info['sweeps']} sweep(s) ({info.get('sweep_blocks', 0)} legs cut short, window moved {info.get('window_shift_deg', 0.0):+.1f} deg by the {info.get('window_followed')} gear),{info['search_hops']} hop(s) ({info['search_hops_lifted']} lifted)" + (", gave up" if info["search_gave_up"] else "") + f"  grasp {info['grasp_offset_mm']} mm, tilt {info['held_tilt_deg']} deg"
             if "turned_deg" in info:
                 extra += f"  hand turned {info['turned_deg']:+.0f} deg in {info['turn_steps']} steps"
             print(f"[{tag}] seed {seed:4d}  {info['steps']:3d} steps  final offset (mm) {info['final_offset_mm']}"
