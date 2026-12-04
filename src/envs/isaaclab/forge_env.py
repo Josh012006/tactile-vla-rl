@@ -433,6 +433,34 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         cmd = (1.0 - self.gripper_width(fresh=True) / GRIPPER_OPEN_WIDTH).clamp(0.0, 1.0)
         return torch.cat([q, cmd.unsqueeze(-1)], dim=-1).clone()
 
+    # ------------------------------------------------------------------ grasp at reset (the held object's tilt in the fingers)
+
+    grasp_pin_steps = 0     # server setting `reset_grasp_pin` (ForgeSim sets it): how many iterations of the closing loop keep the held object's orientation, 0 = off
+
+    def randomize_initial_state(self, env_ids):
+        """FORGE's own, plus the bookkeeping of `close_gripper_in_place` (one reset pass = one call of this method)."""
+        self._closing_calls, self._straight_quat = 0, None
+        return super().randomize_initial_state(env_ids)
+
+    def close_gripper_in_place(self):
+        """FORGE's own, called once per iteration of the 0.25 s closing loop of the reset. With `grasp_pin_steps` > 0 the held object's ORIENTATION is
+        put back to the one it was placed with (identity relative to the hand: its axis is vertical) before each of the first `grasp_pin_steps` physics steps.
+        Why: gravity is off during the whole reset, and the object is placed straight, but the pads touch it one after the other and the contact turns it
+        about a horizontal axis by up to 7.5 degrees (GearMesh, `grasp_tilt` probe, seeds 100 to 104) within a few physics steps; once the fingers are closed that
+        tilt is frozen, and a gear in the fingers tilted by 2 to 7 degrees does not go onto its shaft. Only the orientation is written (position and linear
+        velocity stay what the physics made them, the angular velocity is zeroed): the fingers still push the object where they push it. 0 = FORGE's reset as it was."""
+        if self.grasp_pin_steps > 0 and self._closing_calls < self.grasp_pin_steps:
+            held = self._held_asset
+            if self._straight_quat is None:
+                self._straight_quat = held.data.root_quat_w.clone()
+            write_pose = getattr(held, "write_root_link_pose_to_sim", None) or held.write_root_pose_to_sim
+            write_velocity = getattr(held, "write_root_com_velocity_to_sim", None) or held.write_root_velocity_to_sim
+            velocity = torch.cat([held.data.root_lin_vel_w, torch.zeros_like(held.data.root_ang_vel_w)], dim=-1)
+            write_pose(torch.cat([held.data.root_pos_w, self._straight_quat], dim=-1))
+            write_velocity(velocity)
+        self._closing_calls += 1
+        super().close_gripper_in_place()
+
     def park_assets(self, steps: int):
         """Trial, no effect (server setting `reset_parking_steps`, default 0 = off): break every contact the held and the fixed
         asset have with each other and with the robot, so that nothing of the previous episode's contacts is left for the

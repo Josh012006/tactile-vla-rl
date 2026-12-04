@@ -154,7 +154,7 @@ class ForgeSim:
     """episode_manager.SimAdapter for a ForgeEnvJointPosPi05."""
 
     def __init__(self, env, profile, gripper_obs: str, reset_passes: int, reset_parking_steps: int = 0, reset_rebuild: int = 0,
-                 camera_check: int = 0):
+                 camera_check: int = 0, reset_grasp_pin: int = 0):
         if gripper_obs not in GRIPPER_OBS_MODES:
             raise ValueError(f"gripper_obs must be one of {GRIPPER_OBS_MODES}, got {gripper_obs!r}")
         if int(reset_passes) < 1:
@@ -168,6 +168,10 @@ class ForgeSim:
         self._trace_armed, self._trace = False, None     # debug ops trace_next_reset / reset_trace
         # Setting `camera_check` (0 = off): after every reset each camera's pose is compared with where the physics puts it and set again if it is off (see _check_cameras).
         self.camera_check = bool(int(camera_check))
+        # Setting `reset_grasp_pin` (0 = off): the held object keeps its orientation during the first N iterations of the closing of the fingers at reset (ForgeEnvJointPosPi05.close_gripper_in_place).
+        if int(reset_grasp_pin) < 0:
+            raise ValueError(f"reset_grasp_pin must be >= 0, got {reset_grasp_pin}")
+        env.grasp_pin_steps = int(reset_grasp_pin)
 
     # -- SimAdapter ------------------------------------------------------------------------------------------------------
     def reset(self, seed: int):
@@ -291,6 +295,9 @@ class ForgeSim:
         if kind == "trace_next_reset":            # the NEXT reset records the physical state after every physics step it takes
             self._trace_armed, self._trace = True, None
             return True
+        if kind == "grasp_pin":                   # sets `reset_grasp_pin` for the resets that follow (scripts/demos/grasp_tilt.py compares values in one server); returns it
+            env.grasp_pin_steps = max(0, int(request["steps"]))
+            return env.grasp_pin_steps
         if kind == "reset_trace":                 # ... and this returns that record (see _traced)
             trace, self._trace = self._trace, None
             return trace if trace is not None else {"error": "no trace: call trace_next_reset, then reset"}
@@ -500,7 +507,8 @@ def build_backend(cfg: dict, device: str = "cuda:0"):
     """(ManagerBackend, env): the environment, the manager and the protocol layer."""
     env, profile = build_env(cfg, device)
     sim = ForgeSim(env, profile, cfg.get("gripper_obs", "normalized"), int(cfg.get("reset_passes", 1)),
-                   int(cfg.get("reset_parking_steps", 0)), int(cfg.get("reset_rebuild", 0)), int(cfg.get("camera_check", 0)))
+                   int(cfg.get("reset_parking_steps", 0)), int(cfg.get("reset_rebuild", 0)), int(cfg.get("camera_check", 0)),
+                   int(cfg.get("reset_grasp_pin", 0)))
     manager = VectorEnvManager(
         sim, max_steps=int(cfg["max_steps_per_episode"]), success_hold_steps=int(cfg.get("success_hold_steps", 1)),
         auto_reset=bool(cfg.get("auto_reset", True)), seed=int(cfg.get("env_seed", 0)))
