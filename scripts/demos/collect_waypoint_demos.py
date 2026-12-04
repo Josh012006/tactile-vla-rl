@@ -216,7 +216,7 @@ DITHER_DEG, DITHER_STEP_DEG, DITHER_RATE_DEG = 4.5, 1.0, 0.4            # stalle
 # stops turning (it moved less than BLOCK_DEG in the last BLOCK_STEPS steps, after BLOCK_GRACE_STEPS of the leg): the hand goes the other way at once. No retreat in aligned mode: in 103 three
 # retreats (75 steps) did nothing, and the first leg of the wiggle took the gear from the tip down to 20 mm in 9 steps.
 BLOCK_STEPS, BLOCK_DEG, BLOCK_GRACE_STEPS = 3, 0.1, 4
-RETURN_PITCHES = 2.0     # a return leg turns this many tooth pitches from where the gear was blocked (see Pilot 17)
+RETURN_PITCHES = 1.5     # largest swing (tooth pitches) of a return leg to the other side of the wiggle's start (see Pilot 18)
 # Pilot 15 (seeds 100 to 104, the free gears' rotation followed by the window): 4 of 5. Seed 103 was aligned all the way down (xy 0.10 mm, yaw 5.25, tilt 0.06 deg) but at the first touch of the shaft's tip
 # (z = 23.3 mm) the gear was kicked 1.0 mm off the axis in 2 steps and stayed on the tip for 40 steps; the wiggle then took it down to 19.5 mm, where it stayed for 220 steps, the wiggle chasing free gears
 # it dragged along (yaw error +/- 8 deg). Seed 100 touched the tip with xy 0.05 mm and went straight down to the ledge. So: (1) before the tip the hand waits (at most TIP_SETTLE_STEPS) for xy < TIP_XY_MM,
@@ -231,6 +231,8 @@ JAM_XY_MM, JAM_RETREATS, GEAR_END_ZONE_MM = 0.3, 2, 1.5
 # wiggle started at, MINUS half a pitch on the other side (absolute yaw: the moving window cannot shorten it), or until it is blocked too. The runs then swing about the start, not away from it.
 # Pilot 17 (seed 103 again): the clockwise runs went 11 deg past the window, the return legs stopped half a pitch (4.5 deg) beyond it: 6 deg short of the other side's reach, and the gear never dropped. The RETURN
 # is now a turn RELATIVE to where the gear was blocked: RETURN_PITCHES (2) tooth pitches the other way (18 deg: every position of the window is crossed twice), or until the gear is blocked on that side.
+# Pilot 18 (seed 103): that return left from +17.7 deg and stopped at -0.4, 5.6 deg past the start, after a run that had gone 12.5 deg the other way (then -3.3 after +6.6): the two sides were not explored by the same delta.
+# The return is now the MIRROR of the run it follows about the yaw the wiggle started at: it goes as far past the start as the run went (at least a pitch, at most RETURN_PITCHES pitches), or until it is blocked.
 TASK_DIRS = {"peg_insert": "ForgePegInsert", "gear_mesh": "ForgeGearMesh", "nut_thread": "ForgeNutThread"}
 
 
@@ -511,7 +513,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
     retreat_budget = min(args.search_retries, JAM_RETREATS) if aligning else args.search_retries   # lifts of a jammed gear
     followed, shift_deg = None, 0.0                                    # free gear whose turn the window follows during the wiggle (None = none), shift of the window it caused (deg)
     win_ref, yaw_hist, sweep_blocks = None, [], 0                        # aligned wiggle: the window it started at (deg, relative to the base; None = nearest window), gear yaw of the last steps of the wiggle (deg), legs ended because the gear stopped turning
-    leg_from, back_sign, returning, return_goal, sweep_returns = 0.0, 0.0, False, 0.0, 0   # aligned wiggle: the gear's yaw at the start of the leg, side the next leg returns to (0 = none), that leg is a return, its goal (deg), return legs made
+    sweep_anchor, leg_from, back_sign, returning, return_goal, sweep_returns = 0.0, 0.0, 0.0, False, 0.0, 0   # aligned wiggle: the gear's yaw at the start of the leg, side the next leg returns to (0 = none), that leg is a return, its goal (deg), return legs made
     z_search, retreating, retries, gave_up = [], False, 0, False      # GearMesh search: z at each step of turning, lifting the wedged gear back above the tip, retreats done, search ended without success
 
     recorded = {**RECORDED, **{k: v for k, v in RECORDED_OPTIONAL.items() if k in obs}}
@@ -641,7 +643,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                             followed = pick_followed(shifts, args.window_deg, yaw_rel, args.pitch_deg)
                             shift_deg = shifts.get(followed, 0.0)
                             win_ref, yaw_hist = yaw_rel - wrap_deg(yaw_rel - (args.window_deg + shift_deg), args.pitch_deg), []   # the window nearest to the gear: the legs are turns about THIS one, not wrapped
-                            back_sign, returning = 0.0, False
+                            sweep_anchor, back_sign, returning = float(win_ref), 0.0, False
                 elif stalled:
                     if hops < args.search_hops and np.rad2deg(yaw_cmd) < args.search_max_deg:
                         # --sweep-amplitude-deg 0: the hop (lift just enough, turn in the air, press again).
@@ -665,7 +667,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                         if sweep_leg_steps == 1:                        # a leg starts: after a leg that did not catch up, this one is a RETURN (it replaces the scheduled leg)
                             leg_from, returning = yaw_rel, back_sign != 0.0
                             if returning:
-                                return_goal, back_sign, sweep_returns = yaw_rel + back_sign * RETURN_PITCHES * args.pitch_deg, 0.0, sweep_returns + 1
+                                return_goal, back_sign, sweep_returns = sweep_anchor + back_sign * float(np.clip(abs(yaw_rel - sweep_anchor), args.pitch_deg, args.return_pitches * args.pitch_deg)), 0.0, sweep_returns + 1      # the mirror of the run just ended about where the wiggle started
                         if returning:                                   # a yaw fixed when the leg starts: the window that moves with the free gears cannot shorten the turn
                             dither_deg = return_goal - win_ref
                             caught_up = abs(return_goal - yaw_rel) <= max(args.yaw_tol_deg, 0.2)
@@ -685,7 +687,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                         caught_up = abs(np.rad2deg(target) - turned_deg) < 1.0 and abs(target - yaw_cmd) < 1e-9
                         leg_limit = 3 * int(np.ceil(2 * sw_amp / sw_rate)) + 10
                     if caught_up or blocked or sweep_leg_steps > leg_limit:     # the leg is done (or the gear is blocked, or the hand cannot follow it: next)
-                        if aligning and not caught_up and not returning:        # a run that did not stop at its target (blocked, or too long): the next leg goes back the other way, RETURN_PITCHES pitches from here
+                        if aligning and not caught_up and not returning:        # a run that did not stop at its target (blocked, or too long): the next leg is a RETURN to the other side of the start, as far as this run went
                             moved = yaw_rel - leg_from
                             back_sign = -float(np.sign(moved) if abs(moved) >= 0.3 else (np.sign(dither_deg) or 1.0))
                         returning = False
@@ -1002,6 +1004,7 @@ def main(argv=None):
     p.add_argument("--yaw-rate-deg", type=float, default=YAW_RATE_DEG, help="GearMesh with --pitch-deg: largest hand turn per step above the hole (deg); 0.2 at most below.")
     p.add_argument("--dither-deg", type=float, default=DITHER_DEG, help="GearMesh with --pitch-deg: at a stall the hand turns left and right around the window, +step, -step, +2 step ... up to +/- this (deg), while it keeps pressing, and starts again until the gear goes down. 0: no wiggle (the hop only).")
     p.add_argument("--dither-step-deg", type=float, default=DITHER_STEP_DEG, help="GearMesh with --pitch-deg: growth of the dither's amplitude between two legs (deg).")
+    p.add_argument("--return-pitches", type=float, default=RETURN_PITCHES, help="GearMesh with --pitch-deg: a wiggle leg that is blocked, or that does not stop at its target, is followed by a leg to the other side of where the wiggle started, as far as that run went past it (at least one pitch, at most this many pitches; it ends earlier when the gear is blocked on that side). 1.5 pitches = 13.5 deg.")
     p.add_argument("--dither-rate-deg", type=float, default=DITHER_RATE_DEG, help="GearMesh with --pitch-deg: speed of the dither's turn (deg per step).")
     p.add_argument("--tilt-gain", type=float, default=TILT_GAIN, help="GearMesh with --pitch-deg: the hand also turns about a horizontal axis until the gear's axis is the base's (loop gain; 0 = off, the hand keeps its start tilt). "
                    "`align` waits for the tilt as for the yaw.")
