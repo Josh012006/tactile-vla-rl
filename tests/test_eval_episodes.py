@@ -195,6 +195,30 @@ def test_the_same_batch_from_a_fresh_server_is_bit_identical_and_the_environment
     assert all(shas(later)[e][0] != shas(a)[e][0] for e in range(6))                              # another round: another start for every environment
 
 
+def test_a_batch_records_where_the_gear_was_held_and_whether_the_start_is_valid_and_summarize_counts_them(servers):  # noqa: F811
+    from fakes import fake_grasp_mm
+    recs, _ = play(servers(num_envs=6, max_steps=20, reports_starts=True), master=5, batch=2)
+    for r in recs:
+        tag = tag_of(5 + 2, r["env"])
+        assert r["start_grasp_mm"] == pytest.approx(float(fake_grasp_mm(tag))) and r["start_valid"] is bool(tag % 30 >= 15)
+    plain, _ = play(servers(num_envs=6, max_steps=20), master=5, batch=2)               # a task that says nothing: not known, never "valid"
+    assert all(r["start_grasp_mm"] is None and r["start_valid"] is None for r in plain)
+    # the summary: the headline rate is untouched, the rate without the invalid starts and the counts are beside it
+    by_env = sorted(recs, key=lambda r: r["env"])
+    seeds = [r["seed"] for r in by_env]
+    log = {i: {**r, "episode": i, "gpu": "gpu", "attempt": 1} for i, r in enumerate(by_env)}
+    s = E.summarize("500", 500, log, seeds)
+    valid = [r for r in by_env if r["start_valid"]]
+    assert s["n_start_checked"] == 6 and s["n_invalid_starts"] == 6 - len(valid)
+    assert s["n_success_valid_starts"] == sum(r["success"] for r in valid)
+    assert s["success_rate_valid_starts"] == (pytest.approx(sum(r["success"] for r in valid) / len(valid)) if valid else None)
+    assert s["n_success"] == sum(r["success"] for r in by_env) and s["success_rate"] == pytest.approx(s["n_success"] / 6)
+    assert [e["start_valid"] for e in s["episodes"]] == [r["start_valid"] for r in by_env]
+    unchecked = E.summarize("500", 500, {i: record(i) for i in range(4)}, [100 + i for i in range(4)])    # an evaluation made before the check, or another task
+    assert (unchecked["n_start_checked"], unchecked["n_invalid_starts"], unchecked["success_rate_valid_starts"]) == (0, 0, None)
+    assert unchecked["eval_sha"] == E.summarize("500", 500, {i: record(i, start_valid=False, start_grasp_mm=-3.0) for i in range(4)}, [100 + i for i in range(4)])["eval_sha"]   # the fingerprint ignores it
+
+
 def test_the_model_is_called_with_k_rows_and_the_noise_seed_of_each_row_comes_from_its_episode_and_chunk_alone(servers):  # noqa: F811
     policy = FakePolicy()
     play(servers(num_envs=4, max_steps=20), policy, episodes={1: (0, 11), 3: (1, 13)})

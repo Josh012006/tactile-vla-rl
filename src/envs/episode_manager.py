@@ -43,6 +43,9 @@ class SimAdapter(Protocol):
     def hold_actions(self) -> np.ndarray:
         """(N, 8) actions that keep every robot where it is now."""
 
+    # OPTIONAL: `start_report() -> Optional[Dict[str, np.ndarray]]`, called once after every real reset, READ ONLY (no step, nothing written). Arrays with the environment index first; the manager
+    # sends them to the client with the answer that opens the round (`StepResult.start`). GearMesh: where the gear sits in the fingers and whether that start is valid. A simulator without it says nothing.
+
 
 class VectorEnvManager:
     def __init__(self, sim: SimAdapter, max_steps: int, success_hold_steps: int = 1, auto_reset: bool = True, seed: int = 0):
@@ -55,6 +58,8 @@ class VectorEnvManager:
         self._last_action: Optional[np.ndarray] = None
         self._started = False
         self._timings: Dict[str, list] = {}
+        self._start_info: Optional[Dict[str, np.ndarray]] = None      # what the simulator says about the starts of the current round (optional `start_report()`), None when it says nothing
+        self._send_start = False                                       # True from the start of a round until the first answer that carries it has gone out
 
     # -- helpers -----------------------------------------------------------------------------------------------------
     @staticmethod
@@ -92,14 +97,21 @@ class VectorEnvManager:
         else:
             body = dict(reward=flags.reward, terminated=flags.terminated, truncated=flags.truncated, acting=flags.acting,
                         inserted=flags.inserted, success=flags.success, t=flags.t, all_done=self.tracker.all_done)
-        return {"obs": obs, "round_id": np.full(n, self.round, dtype=np.int64), "final_obs": final_obs,
-                "final_ids": np.asarray(final_ids, dtype=np.int64), **body}
+        out = {"obs": obs, "round_id": np.full(n, self.round, dtype=np.int64), "final_obs": final_obs,
+               "final_ids": np.asarray(final_ids, dtype=np.int64), **body}
+        if self._send_start and self._start_info is not None:     # the answer that opens a round (a reset, or the step that ended the last episode and started the next round) says how its starts are
+            out["start"] = self._start_info
+        self._send_start = False
+        return out
 
     def _start_round(self, round_id: int) -> Obs:
         """The real reset of every environment for round `round_id`; returns the first observation of the round."""
         if not 0 <= round_id < MAX_ROUND:
             raise ValueError(f"round must be in [0, {MAX_ROUND}), got {round_id}")
         self._timed("reset", self.sim.reset, self.seed + round_id)
+        report = getattr(self.sim, "start_report", None)          # optional, read only: see SimAdapter
+        self._start_info = report() if report is not None else None
+        self._send_start = True
         self.tracker.reset_envs()
         self._last_action = self.sim.hold_actions().copy()
         self.round = round_id

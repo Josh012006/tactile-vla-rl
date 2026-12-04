@@ -38,10 +38,17 @@ def expected_length(tag: int, max_steps: int, hold: int = 1):
     return (length, True) if length <= max_steps else (max_steps, False)
 
 
+def fake_grasp_mm(tag):
+    """Where the fake gear sits in the fingers for a start state: -(tag % 30) mm, so valid (>= 15 mm below the fingertip) for half of the tags."""
+    return -(np.asarray(tag) % 30).astype(np.float64)
+
+
 class FakeSim:
-    def __init__(self, num_envs: int, with_tactile: bool = False):
+    def __init__(self, num_envs: int, with_tactile: bool = False, reports_starts: bool = False):
         self.num_envs = num_envs
         self.with_tactile = with_tactile
+        if reports_starts:                   # the optional SimAdapter.start_report (GearMesh on the real simulator); without it the sim says nothing about its starts
+            self.start_report = self._start_report
         self.q0 = np.zeros(num_envs, np.float32)
         self.clock = np.zeros(num_envs, np.int64)
         self.tag = np.full(num_envs, -1, np.int64)
@@ -69,6 +76,10 @@ class FakeSim:
         return P.build_obs_spec(CAMERA, gripper_effort=False, tactile=self.with_tactile)
 
     # -- SimAdapter --------------------------------------------------------------------------------------------------------
+    def _start_report(self):
+        from src.envs.isaaclab.gear_lowering import start_report
+        return start_report(fake_grasp_mm(self.tag))
+
     def reset(self, seed):
         self.reset_calls.append(int(seed))
         self.tag = np.array([tag_of(seed, e) for e in range(self.num_envs)], np.int64)
@@ -107,12 +118,12 @@ class ScriptedPolicy:
         return a
 
 
-def make_manager(num_envs=4, max_steps=10, hold=1, auto_reset=True, seed=0, with_tactile=False):
-    sim = FakeSim(num_envs, with_tactile)
+def make_manager(num_envs=4, max_steps=10, hold=1, auto_reset=True, seed=0, with_tactile=False, reports_starts=False):
+    sim = FakeSim(num_envs, with_tactile, reports_starts)
     mgr = VectorEnvManager(sim, max_steps=max_steps, success_hold_steps=hold, auto_reset=auto_reset, seed=seed)
     return mgr, sim
 
 
-def make_backend(num_envs=4, max_steps=10, hold=1, auto_reset=True, seed=0):
-    mgr, sim = make_manager(num_envs, max_steps, hold, auto_reset, seed)
+def make_backend(num_envs=4, max_steps=10, hold=1, auto_reset=True, seed=0, reports_starts=False):
+    mgr, sim = make_manager(num_envs, max_steps, hold, auto_reset, seed, reports_starts=reports_starts)
     return ManagerBackend(mgr, sim.obs_spec(), prompt="insert the peg", control_hz=15.0, robot={"name": "fake"}), sim

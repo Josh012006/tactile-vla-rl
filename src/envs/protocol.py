@@ -39,7 +39,7 @@ Wire format: one msgpack message per request / response (see wire.py), a dict wi
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -137,6 +137,9 @@ class StepResult:
     final_obs: Dict[str, np.ndarray]    # (n_final, ...) last observation of the episodes that ended on this step
     final_ids: np.ndarray               # (n_final,) int64  which environments those rows are
     all_done: bool                      # no environment is running (only possible with auto_reset=False)
+    # What the simulator says about the starts of the round this answer OPENS (a reset, or the step that started the next round); None in every other answer and for a task that says nothing.
+    # GearMesh: {"start_grasp_mm": (N,) float32, "start_valid": (N,) bool} (src/envs/isaaclab/gear_lowering.py). An optional key of the answer: a client that does not know it ignores it.
+    start: Optional[Dict[str, np.ndarray]] = None
 
     @property
     def done(self) -> np.ndarray:
@@ -161,7 +164,8 @@ class StepResult:
             truncated=np.asarray(d["truncated"]), acting=np.asarray(d["acting"]), inserted=np.asarray(d["inserted"]),
             success=np.asarray(d["success"]), t=np.asarray(d["t"]), round_id=np.asarray(d["round_id"]),
             final_obs=dict(d["final_obs"]), final_ids=np.asarray(d["final_ids"], dtype=np.int64),
-            all_done=bool(d["all_done"]))
+            all_done=bool(d["all_done"]),
+            start=None if d.get("start") is None else {k: np.asarray(v) for k, v in d["start"].items()})
 
 
 def concat_results(parts: Sequence[StepResult], sizes: Sequence[int]) -> StepResult:
@@ -176,4 +180,6 @@ def concat_results(parts: Sequence[StepResult], sizes: Sequence[int]) -> StepRes
         inserted=cat("inserted"), success=cat("success"), t=cat("t"), round_id=cat("round_id"),
         final_obs={k: np.concatenate([p.final_obs[k] for p in parts], axis=0) for k in parts[0].final_obs},
         final_ids=np.concatenate([p.final_ids + off for p, off in zip(parts, offsets)]).astype(np.int64),
-        all_done=all(p.all_done for p in parts))
+        all_done=all(p.all_done for p in parts),
+        start=({k: np.concatenate([p.start[k] for p in parts], axis=0) for k in parts[0].start}
+               if all(p.start is not None for p in parts) else None))

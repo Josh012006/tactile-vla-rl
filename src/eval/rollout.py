@@ -75,6 +75,7 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
     if play.shape != (n,):
         raise ValueError(f"active must have one entry per environment ({n}), got shape {play.shape}")
     res = env.reset(seed=seed, round=round_id)
+    start = res.start                                          # what the server says about the starts of this round (GearMesh: where the gear is held, whether the start is valid), None if it says nothing
     actions = np.zeros((n, P.ACTION_DIM), np.float32)         # rows of environments that ended are ignored by the server (not acting)
     chunk: List[Optional[np.ndarray]] = [None] * n
     used = [0] * n
@@ -99,6 +100,9 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
                "progress": progress_summary(progress[e], bool(res.success[e])), "progress_series": progress[e], "plan_wall_ms": list(plan_ms[e])}
         if decoded[e][0]:
             out["decode"] = {"chunks": decoded[e][0], "failed": decoded[e][1], "failed_rate": decoded[e][1] / decoded[e][0]}
+        if start is not None:
+            out["start_grasp_mm"] = float(start["start_grasp_mm"][e])
+            out["start_valid"] = bool(start["start_valid"][e])
         if record_series:
             out["series"] = series_arrays(rec_rows[e], rec_actions[e], rec_plans[e])
         return out

@@ -176,7 +176,8 @@ def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_se
                   "truncated": bool(summ["truncated"]), "steps": int(summ["steps"]), "start_sha": hashers[e].start, "traj_sha": hashers[e].hexdigest(), "plans": len(walls),
                   "plan_ms_median": float(np.median(walls)) if walls else None, "tracking_err_max_rad": summ["tracking_err_max_rad"],
                   "progress": {key: v for key, v in summ["progress"].items() if key != "success"}, "wall_s": round(time.monotonic() - t0, 2),
-                  "decode": summ.get("decode"), "video": None, "trajectory": None}
+                  "decode": summ.get("decode"), "video": None, "trajectory": None,
+                  "start_grasp_mm": summ.get("start_grasp_mm"), "start_valid": summ.get("start_valid")}      # GearMesh: where the gear was held at the start, and whether that start is valid (None: not known)
         if trajectory_dir is not None:
             name = trajectory_name(episode)
             write_trajectory(Path(trajectory_dir) / name, summ["series"],
@@ -295,14 +296,20 @@ def summarize(label: str, step: int, records: Mapping[int, dict], seeds: Sequenc
     decode = [r["decode"] for r in recs if r.get("decode")]
     won = [r["steps"] for r in recs if r["success"]]
     shas = hashlib.sha256("".join(str(r.get("traj_sha")) for r in recs).encode()).hexdigest()[:16]
-    return {"label": label, "step": int(step), "n_episodes": n, "n_success": k, "success_rate": p, "success_se": math.sqrt(p * (1 - p) / n),
+    # GearMesh: the starts where the gear is held too high are INVALID (src/envs/isaaclab/gear_lowering.py). They are kept in the headline rate (the protocol does not change, the numbers of the curve stay comparable
+    # with every earlier one); here is what the rate would be without them. A record without `start_valid` (another task, or an evaluation made before the check existed) is not counted either way.
+    checked = [r for r in recs if r.get("start_valid") is not None]
+    valid = [r for r in checked if r["start_valid"]]
+    starts = {"n_start_checked": len(checked), "n_invalid_starts": len(checked) - len(valid), "n_success_valid_starts": sum(bool(r["success"]) for r in valid),
+              "success_rate_valid_starts": (sum(bool(r["success"]) for r in valid) / len(valid)) if valid else None}
+    return {"label": label, "step": int(step), "n_episodes": n, "n_success": k, "success_rate": p, "success_se": math.sqrt(p * (1 - p) / n), **starts,
             "wilson95": list(wilson95(k, n)), "successes": successes, "seeds": [int(s) for s in seeds],
             "steps_mean": float(np.mean([r["steps"] for r in recs])), "steps_mean_success": float(np.mean(won)) if won else None,
             "attempts": attempts, "single_attempt": len(attempts) == 1, "gpus": sorted({str(r.get("gpu", "unknown")) for r in recs}),
             "wall_s_total": round(wall_total(recs), 1), "eval_sha": shas,
             "decode_chunks": sum(d["chunks"] for d in decode) if decode else None, "decode_failed": sum(d["failed"] for d in decode) if decode else None,
             "episodes": [{"episode": r["episode"], "seed": r["seed"], "success": r["success"], "steps": r["steps"], "start_sha": r["start_sha"],
-                          "traj_sha": r["traj_sha"], "attempt": r.get("attempt", 1)} for r in recs]}
+                          "traj_sha": r["traj_sha"], "attempt": r.get("attempt", 1), "start_valid": r.get("start_valid"), "start_grasp_mm": r.get("start_grasp_mm")} for r in recs]}
 
 
 # -- the protocol: what may not change between two runs on the same output folder ---------------------------------------------------------
