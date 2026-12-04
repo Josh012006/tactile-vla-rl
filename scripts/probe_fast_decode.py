@@ -33,13 +33,21 @@ from scripts.probe_determinism import PROMPT, synthetic_obs
 from scripts.probe_eval_parallel import probe_tag
 from scripts.probe_vla import env_obs_of, load_obs
 from scripts.sft import enable_compilation_cache
+from src.envs import protocol as P
 from src.eval.sweep import gpu_name
 from src.models.interface import ROOT, load_model_cfg
 
 
-def rows_obs(single: Dict[str, np.ndarray], rows: int) -> Dict[str, np.ndarray]:
-    """`rows` copies of an observation of one environment (the env's format)."""
-    return {k: np.repeat(v, rows, axis=0) for k, v in single.items()}
+def rows_obs(single: Dict[str, np.ndarray], rows: int, jitter: float = 0.0) -> Dict[str, np.ndarray]:
+    """`rows` copies of an observation of one environment (the env's format). With `jitter` (rad) every row gets its own joint position (the first one is kept as it is): the state is written
+    in the prompt of pi0-FAST, so the rows then differ and so do the strings the model writes, as in a real batch of 100 different environments."""
+    out = {k: np.repeat(v, rows, axis=0) for k, v in single.items()}
+    if jitter > 0:
+        q = out[P.JOINT_POSITION]
+        noise = np.random.default_rng(0).normal(0.0, jitter, q.shape).astype(q.dtype)
+        noise[0] = 0.0
+        out[P.JOINT_POSITION] = q + noise
+    return out
 
 
 def slopes(measured: List[dict]) -> List[dict]:
@@ -86,6 +94,7 @@ def main(argv=None) -> int:
     ap.add_argument("--obs-file", help="an observation saved by scripts/probe_vla.py (reports/obs_<tag>.npz); without it a synthetic one (--synthetic)")
     ap.add_argument("--synthetic", action="store_true", help="a fake observation (random images)")
     ap.add_argument("--rows", type=int, default=15, help="rows of the plan (default 15: a real call of the evaluation; 100 = a whole plan of the evaluation, with --max-rows 16)")
+    ap.add_argument("--jitter", type=float, default=0.0, help="rad: noise (std) added to the joint position of each row, so that the rows differ like the environments of a real batch (default 0: identical rows)")
     ap.add_argument("--max-rows", type=int, help="most rows of one model call: a larger plan is split in equal calls (the evaluation's --model-batch, 16 for pi0-FAST); default: no split")
     ap.add_argument("--limits", type=int, nargs="+", default=[1, 16, 32, 64, 128, 256], help="values of max_decoding_steps to time (default 1 16 32 64 128 256)")
     ap.add_argument("--repeats", type=int, default=3, help="timed calls per limit after the first, which compiles (default 3)")
@@ -115,7 +124,7 @@ def main(argv=None) -> int:
         single, prompt = env_obs_of(row), str(row["prompt"])
     else:
         single, prompt = synthetic_obs(0), PROMPT
-    obs = rows_obs(single, args.rows)
+    obs = rows_obs(single, args.rows, args.jitter)
 
     os.environ["XLA_FLAGS"] = with_deterministic_xla(os.environ.get("XLA_FLAGS", ""))             # as the evaluation
     enable_compilation_cache()
@@ -123,7 +132,7 @@ def main(argv=None) -> int:
     base = load_model(cfg, seed=seed)
     if getattr(base, "_fast", None) is None:
         raise SystemExit(f"{cfg.get('name')} is not a pi0-FAST model: this probe is about its token decoding")
-    print(f"decoding probe of {cfg.get('name')} on {gpu_name()}: {args.rows} identical rows in ONE call, prompt {prompt!r}, "
+    print(f"decoding probe of {cfg.get('name')} on {gpu_name()}: {args.rows} rows ({'identical' if args.jitter <= 0 else f'joint jitter {args.jitter} rad'}) in a plan of calls of at most {args.max_rows or args.rows} rows, prompt {prompt!r}, "
           f"checkpoint {checkpoint if checkpoint else 'none (initial state)'}", flush=True)
 
     measured = []
@@ -142,7 +151,7 @@ def main(argv=None) -> int:
     path = ROOT / "reports" / f"probe_fast_decode_{tag}.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"model": cfg.get("name"), "gpu": gpu_name(), "xla_flags": os.environ.get("XLA_FLAGS", ""), "run": args.run, "step": args.step, "checkpoint": str(checkpoint) if checkpoint else None,
-                                "observation": args.obs_file or "synthetic", "rows": args.rows, "max_rows": args.max_rows, "repeats": args.repeats, "measured": measured, "ms_per_step": per_step}, indent=1))
+                                "observation": args.obs_file or "synthetic", "rows": args.rows, "max_rows": args.max_rows, "jitter": args.jitter, "repeats": args.repeats, "measured": measured, "ms_per_step": per_step}, indent=1))
     print(f"report: {path}", flush=True)
     return 0
 
