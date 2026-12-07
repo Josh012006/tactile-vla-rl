@@ -156,6 +156,8 @@ def main(argv=None) -> int:
         summ = summarize(grasp, fing, label=f"hold {hold}")
         summaries[hold] = summ
         store.update({f"grasp_mm_hold{hold}": grasp, f"fingers_mm_hold{hold}": fing, f"tilt_deg_hold{hold}": tilt})
+        if reported:
+            store[f"start_grasp_mm_hold{hold}"] = np.concatenate(reported)           # the reset's own report: the grasp after the hold step that ends the reset
         pe = per_env(grasp)
         print(f"  starts ending invalid (final grasp above -{MIN_HELD_MM:g} mm): {summ['n_invalid_final']} of {summ['n']}   |   ever above it during the closing: {summ['n_ever_above_limit']}   |   {summ['steps']} records per start")
         print(f"  outside FORGE's placement ({PLACED_MM[0]:g} ... {PLACED_MM[1]:g} mm, +-0.5) after the FIRST physics step: {summ['n_outside_placement_at_first_step']} (of them invalid at the end: {summ['n_outside_placement_at_first_step_among_invalid']})")
@@ -167,10 +169,13 @@ def main(argv=None) -> int:
         if reported:
             rep = np.concatenate(reported)
             print(f"  the trace's final grasp against the reset's own report (`start`): largest difference {np.abs(rep - grasp[-1]).max():.3f} mm; invalid by the report: {int((rep > -MIN_HELD_MM).sum())}")
-        if hold == 0 and expect is not None:
-            m = min(len(expect), len(ep))
-            diff = np.abs(expect[ep[:m]] - grasp[-1][:m])
-            print(f"  against eval_starts.py: largest difference {diff.max():.4f} mm over {m} starts" + ("  -> the same starts" if diff.max() < 1e-2 else "  -> NOT the same starts (other K, seed, GPU or settings?)"))
+        if hold == 0 and expect is not None:                                       # eval_starts.py reads the grasp AFTER the reset (`start`), not at the end of the closing: compare with the report
+            if not reported:
+                print("  --expect: this server does not report its starts (`start`), nothing to compare")
+            else:
+                m = min(len(expect), len(ep))
+                diff = np.abs(expect[ep[:m]] - rep[:m])
+                print(f"  against eval_starts.py (the reset's own report): largest difference {diff.max():.4f} mm over {m} starts" + ("  -> the same starts" if diff.max() < 1e-2 else "  -> NOT the same starts (other K, seed, GPU or settings?)"))
         bad = ep[pe["invalid_final"]]
         for e in bad[:args.show]:
             col = int(np.flatnonzero(ep == e)[0])
