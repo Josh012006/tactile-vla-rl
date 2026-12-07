@@ -51,11 +51,13 @@ What changes with the task (--task, default peg_insert). The object in the gripp
                             episode ends 5 steps after it. The nut sinks 5 to 7 mm during the turn, as in teleoperation (docs/demos/demos.md, "NutThread teleoperation").
 
 GearMesh, when the gear does not go down on the teeth (`YawRock`, with --pitch-deg 9). The hand turns the gear BACK AND FORTH about the yaw it had when it stalled (the anchor), in both directions, by an angle
-that is MEASURED on the gear (not by a nominal window): leg 1 goes to +1.5 deg, leg 2 to -1.5, leg 3 to +3, leg 4 to -3 ... up to --rock-max-deg (13.5 = 1.5 tooth pitches, so the neighbouring windows are
-visited too), while the hand keeps pressing. A leg ends when it reaches its target, or when the gear stops turning (teeth against teeth: blocked), and then the hand turns the OTHER way at once, to a target at least as
+that is MEASURED on the gear (not by a nominal window): leg 1 goes to +1.5 deg (counter-clockwise, the left), leg 2 to -1.5, then +9, -9, +18, -18, +27, -27
+(--rock-amplitudes-deg: the neighbouring windows are 9 deg apart; +/-27 = --rock-max-ccw-deg / --rock-max-cw-deg, the same on both sides, both also limited by what the wrist has left, --rock-wrist-deg; --rock-legacy = the old +1.5, -1.5, +3, -3 ... up to --rock-max-deg), so the
+three neighbouring windows on each side are visited in about 195 deg of travel (the old one: 256 deg for +/-13.5), while the hand keeps pressing. A gear that stalls ABOVE the shaft (on its tip) is not rocked: it is lifted, aligned and lowered again
+(--rock-on-tip: rocked all the same). A leg ends when it reaches its target, or when the gear stops turning (teeth against teeth: blocked), and then the hand turns the OTHER way at once, to a target at least as
 far on the other side (the amplitude only ever grows, a blocked leg does not shorten the next one: the excursion reached on each side is logged). The commanded yaw is brought back to the hand's real yaw at every
 blocked leg, so the hand does not have to unwind before it reverses. It goes slowly over a window (the gear needs time to drop) and fast between two windows. Once the whole schedule was done without success the gear is
-lifted above the tip and aligned again (as before), then another round. The index records `rock_legs`, `rock_blocked_legs`, `rock_reach_cw_deg`, `rock_reach_ccw_deg`, `rock_rounds` and `rock_log` (every leg: from -> to, target, why it ended).
+lifted above the tip and aligned again (as before), then another round. The index records `stall_log` (where each stall was), `rock_caps_cw_ccw_deg`, `rock_legs`, `rock_blocked_legs`, `rock_reach_cw_deg`, `rock_reach_ccw_deg`, `rock_rounds` and `rock_log` (every leg: from -> to, target, why it ended).
 
 Speed of the phases. Each waypoint caps the peg move per control step. The arm only follows a fraction of
 each commanded change (~36% with the 400 / 60 PD gains of the YAML), so the real speed is about cap x 0.36 and,
@@ -231,11 +233,18 @@ BLOCK_STEPS, BLOCK_DEG, BLOCK_GRACE_STEPS = 4, 0.1, 6   # a leg is blocked when 
 # back above the tip (at most JAM_RETREATS times), where nothing touches the free gears: their angles are read again, the window with them, and the gear is realigned before it goes down again.
 TIP_ZONE_MM, TIP_XY_MM, TIP_YAW_DEG, TIP_TILT_DEG, TIP_PUSH_MM, TIP_SETTLE_STEPS, TIP_KI, TIP_INT_MAX_MM = 2.0, 0.07, 0.1, 0.2, 0.8, 30, 0.2, 0.3
 JAM_XY_MM, JAM_RETREATS, GEAR_END_ZONE_MM = 0.3, 2, 1.5
+TIP_LIFT_MM = 3.0         # a gear that stalls ABOVE the shaft (on its tip) is lifted this far above where it stalled (at least to the tip's height + --retreat-above-tip-mm) before it is aligned and lowered again
 # Pilots 16 to 19 (seed 103: aligned and straight down to 9 mm, then 180+ steps of wiggle without dropping): the wiggle turned clockwise until it was blocked, came back counter-clockwise by a few degrees only, pressed clockwise again,
 # round after round, because its legs were targets about the NOMINAL window, capped at half a pitch, and the return legs were relative to moving references. The wiggle is now `YawRock`: legs about the yaw the gear had at the stall
 # (the anchor), alternating + and -, of a growing amplitude up to ROCK_MAX_DEG, each ended by what is MEASURED on the gear (reached / blocked / timeout), and the next one goes the other way to a target never nearer than the last one on
 # that side. Rate: slow (--dither-rate-deg) within ROCK_SLOW_ZONE_DEG of a window (the gear needs time to drop), fast (--rock-fast-rate-deg) between two.
-ROCK_MAX_DEG, ROCK_FAST_RATE_DEG, ROCK_SLOW_ZONE_DEG, ROCK_TOL_DEG = 13.5, 1.0, 1.5, 0.1
+ROCK_MAX_DEG, ROCK_FAST_RATE_DEG, ROCK_SLOW_ZONE_DEG, ROCK_TOL_DEG = 13.5, 1.5, 1.5, 0.1
+# Pilot 20 (seeds 100 and 103, the videos FAIL_seed100 / FAIL_seed103): the rock grew by 1.5 deg per pass, so its path was 1.5 * (1 + 2 + ... + 18) = 256 deg for +/-13.5: in 103 the stall came late and the episode ended at
+# +/-10.5 deg (t = 288), with ~13 deg of span in all. A tooth pitch is 9 deg and the gear may have to go to the 2nd window on either side, so the rock now goes straight to the neighbouring windows (+/-9, +/-18,
+# +/-27: the same span on both sides, the first leg counter-clockwise = the left) after a first small pass, within the same 300 steps of the episode; the hand's wrist stops at about 53 deg (measured on NutThread), so
+# both sides are also capped by what the wrist has left (ROCK_WRIST_DEG from the start yaw of the hand).
+ROCK_AMPLITUDES_DEG = (1.5, 9.0, 18.0, 27.0)     # amplitude of pass 1, 2, 3 ... (deg from the yaw of the stall); the last one is repeated
+ROCK_MAX_CCW_DEG, ROCK_MAX_CW_DEG, ROCK_WRIST_DEG, ROCK_MIN_CAP_DEG = 27.0, 27.0, 45.0, 3.0   # largest excursion counter-clockwise / clockwise (deg), largest turn of the hand from its start yaw either way, smallest cap left by the wrist
 ROCK_LOCK_DEG, ROCK_UNLOAD_STEPS = 0.3, 10   # two blocked legs in a row that each moved the gear by less than this (deg): it is wedged, the push is released for this many steps (the teeth are unloaded), the rock goes on
 TASK_DIRS = {"peg_insert": "ForgePegInsert", "gear_mesh": "ForgeGearMesh", "nut_thread": "ForgeNutThread"}
 
@@ -395,8 +404,9 @@ def search_progress(z_search, window, min_gain, in_entry_zone, retries_left, hop
 class YawRock:
     """Back and forth of the gear's yaw about the yaw it had when the insertion stalled (the ANCHOR), by an angle MEASURED on the gear, in both directions (aligned GearMesh).
 
-    All angles are degrees of the gear's yaw relative to the base, unwrapped (+ = counter-clockwise, - = clockwise). Leg k goes to anchor + dir * amplitude, dir alternating (+ first), amplitude = grow * (k // 2 + 1)
-    capped at max_deg: +1.5, -1.5, +3, -3 ... A leg ends when
+    All angles are degrees of the gear's yaw relative to the base, unwrapped (+ = counter-clockwise, - = clockwise). Leg k goes to anchor + dir * amplitude, dir alternating (`first_dir` first). The amplitude of
+    pass p (a pass = one leg each way) is amplitudes[p] (the last one repeated), or grow * (p + 1) when `amplitudes` is None, capped at max_ccw_deg / max_cw_deg on each side (both default to max_deg):
+    +1.5, -1.5, +3, -3 ... A leg ends when
       reached  the gear is at its target (within tol_deg, or past it)
       blocked  the gear moved by less than block_deg over block_steps steps, after grace_steps steps of the leg: teeth against teeth
       timeout  the leg lasted much longer than the slow rate needs
@@ -405,13 +415,15 @@ class YawRock:
     Pure logic (no simulator)."""
 
     def __init__(self, anchor_deg, grow_deg=DITHER_STEP_DEG, max_deg=ROCK_MAX_DEG, tol_deg=ROCK_TOL_DEG, slow_rate_deg=DITHER_RATE_DEG, first_dir=1.0,
-                 block_steps=BLOCK_STEPS, block_deg=BLOCK_DEG, grace_steps=BLOCK_GRACE_STEPS, lock_deg=ROCK_LOCK_DEG):
+                 block_steps=BLOCK_STEPS, block_deg=BLOCK_DEG, grace_steps=BLOCK_GRACE_STEPS, lock_deg=ROCK_LOCK_DEG, amplitudes=None, max_ccw_deg=None, max_cw_deg=None):
         self.anchor, self.grow = float(anchor_deg), float(grow_deg)
-        self.max = max(float(max_deg), self.grow)
+        self.amps = None if amplitudes is None else [float(a) for a in amplitudes]
+        self.max = max(float(max_deg), self.grow) if self.amps is None else max(self.amps)
+        self.cap = {1.0: self.max if max_ccw_deg is None else float(max_ccw_deg), -1.0: self.max if max_cw_deg is None else float(max_cw_deg)}
         self.tol, self.slow, self.first_dir = float(tol_deg), float(slow_rate_deg), (1.0 if first_dir >= 0 else -1.0)
         self.block_steps, self.block_deg, self.lock_deg = int(block_steps), float(block_deg), float(lock_deg)
         self.grace = max(int(grace_steps), self.block_steps)
-        self.legs_per_round = 2 * int(np.ceil(self.max / self.grow - 1e-9))
+        self.legs_per_round = 2 * (len(self.amps) if self.amps is not None else int(np.ceil(self.max / self.grow - 1e-9)))
         self.reach = {1.0: 0.0, -1.0: 0.0}
         self.log, self.rounds, self.hist = [], 0, []
         self._begin_round(self.anchor)
@@ -420,8 +432,12 @@ class YawRock:
         self.dir, self.leg, self.leg_steps, self.start, self.locked_run, self.round_done = self.first_dir, 0, 0, float(yaw), 0, False
         self.limit = self._leg_limit(yaw)
 
-    def amplitude(self):
-        return min(self.max, self.grow * (self.leg // 2 + 1))
+    def amplitude(self, direction=None):
+        """Amplitude (deg) of the current leg, or of the leg of this direction (+1 / -1) in the current pass."""
+        d = self.dir if direction is None else direction
+        p = self.leg // 2
+        base = self.grow * (p + 1) if self.amps is None else self.amps[min(p, len(self.amps) - 1)]
+        return min(self.cap[1.0 if d >= 0 else -1.0], base)
 
     @property
     def target(self):
@@ -598,6 +614,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
     retreat_budget = min(args.search_retries, JAM_RETREATS) if aligning else args.search_retries   # lifts of a jammed gear
     followed, shift_deg = None, 0.0                                    # free gear whose turn the window follows during the wiggle (None = none), shift of the window it caused (deg)
     sweep_blocks = 0                                                      # aligned wiggle: legs ended because the gear stopped turning
+    retreat_lift_z, stall_log, rock_caps = None, [], [0.0, 0.0]            # height (m) a retreat from a stall ABOVE the shaft lifts to (None: the tip's height + --retreat-above-tip-mm), one line per stall (where it was), the caps (cw, ccw; deg) of the last rock
     rock, rock_stats, rock_log = None, {"legs": 0, "blocked": 0, "reach_cw": 0.0, "reach_ccw": 0.0, "rounds": 0}, []   # the running YawRock (None = none), the totals of the episode and the log of every leg
     yaw_unw, prev_yaw_rel, unload_steps = 0.0, None, 0   # gear yaw unwrapped (deg), its previous wrapped value, steps of released push left, steps in a row ready at the tip, steps in a row centred in `align`
     z_search, retreating, retries, gave_up = [], False, 0, False      # GearMesh search: z at each step of turning, lifting the wedged gear back above the tip, retreats done, search ended without success
@@ -609,6 +626,10 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
     in_a_row = 0                                 # consecutive steps for which FORGE says "inserted"
     clipped_steps = 0                            # steps where a joint target hit MAX_JOINT_STEP
     done = False
+    def rock_limits(hand_deg):                   # (cw, ccw) largest excursions of the rock (deg): the options, and what the wrist has left from where the hand is now (hand_deg, counter-clockwise +)
+        if args.rock_legacy:
+            return args.rock_max_deg, args.rock_max_deg
+        return (max(ROCK_MIN_CAP_DEG, min(args.rock_max_cw_deg, args.rock_wrist_deg + hand_deg)), max(ROCK_MIN_CAP_DEG, min(args.rock_max_ccw_deg, args.rock_wrist_deg - hand_deg)))
     def aligned_yaw_err():                       # degrees the gear still has to turn: to the target of the rock's leg, else to the nearest window (+ the dither offset that holds the yaw once the gear drops)
         if rock is not None:
             return rock.target - yaw_unw
@@ -689,10 +710,10 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
             if retreating:
                 # Wedged on the entry of the shaft: lift the gear back above the tip, x y back to the axis, no turn and no press. Then `insert` does what it does above the shaft: it keeps the height,
                 # centres the gear, and presses once the gear is within the gate.
-                goal_up = np.array([0.0, 0.0, rim + args.retreat_above_tip_mm * 1e-3])
+                goal_up = np.array([0.0, 0.0, rim + args.retreat_above_tip_mm * 1e-3 if retreat_lift_z is None else retreat_lift_z])
                 peg_delta = np.clip(goal_up - offset, -np.array([caps.insert_xy, caps.insert_xy, caps.insert_z]), np.array([caps.insert_xy, caps.insert_xy, caps.insert_z]))
                 if offset[2] >= goal_up[2] - 0.2e-3:
-                    retreating, searching, z_insert, z_search, centred_run = False, False, [], [], 0
+                    retreating, searching, z_insert, z_search, centred_run, retreat_lift_z = False, False, [], [], 0, None
                     if aligning:                                                                # lifted: nothing touches the free gears. Their angles now, the window with them, the settle starts again
                         shifts = free_gear_shifts(debug, base_yaw)
                         followed = pick_followed(shifts, args.window_deg, yaw_rel, args.pitch_deg)
@@ -723,7 +744,10 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                 if stalled and sw_amp > 0:
                     # THE METHOD: the gear is pressed and does not go down, so the teeth are not in line. The hand turns by a small amount, in both directions, with a growing amplitude (a tooth is
                     # only a few degrees wide: +3, -3, +6, -6 ...), without lifting, with a limited push; the gear drops by itself when its teeth meet the gaps.
-                    if offset[2] > rim - args.retreat_zone_mm * 1e-3 and retries < retreat_budget and (not aligning or xy_err > JAM_XY_MM * 1e-3):
+                    stall_log.append(f"t={t} z={offset[2] * 1e3:.1f} xy={xy_err * 1e3:.2f} {'shaft' if on_shaft else 'TIP'} hand={turned_deg:+.1f}")
+                    if offset[2] > rim - args.retreat_zone_mm * 1e-3 and retries < retreat_budget and (not aligning or xy_err > JAM_XY_MM * 1e-3 or (not on_shaft and not args.rock_on_tip)):
+                        if aligning and not on_shaft:
+                            retreat_lift_z = max(rim + args.retreat_above_tip_mm * 1e-3, float(offset[2]) + TIP_LIFT_MM * 1e-3)   # stalled ABOVE the shaft (seed 100: z = 25.4 mm for 110 steps, then the wiggle took it 3.4 mm off the axis): lift it clear of what holds it, read the free gears, align, settle, go down again, instead of turning a gear that balances on the tip
                         retreating, retries, z_insert, centred_run = True, retries + 1, [], 0      # on the entry of the shaft only the x y error wedges the gear (pilots 5, 6: 60 degrees of turning did not move z): lift it above the tip, centre it, press again (aligned mode: only when the gear is off the axis, turning cannot help it; a gear on the axis is wiggled)
                     else:
                         sweeping, sweep_yaw0, sweep_z0, sweep_legs, sweep_leg_steps, sweeps = True, yaw_cmd, float(offset[2]), sweep_schedule(sw_amp, sw_grow), 0, sweeps + 1
@@ -731,7 +755,9 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
                             shifts = free_gear_shifts(debug, base_yaw)
                             followed = pick_followed(shifts, args.window_deg, yaw_rel, args.pitch_deg)
                             shift_deg = shifts.get(followed, 0.0)
-                            rock, unload_steps = YawRock(yaw_unw, grow_deg=args.dither_step_deg, max_deg=max(args.rock_max_deg, args.dither_step_deg), slow_rate_deg=args.dither_rate_deg), 0   # back and forth about THIS yaw, measured on the gear
+                            rock_caps = rock_limits(turned_deg)
+                            rock, unload_steps = YawRock(yaw_unw, grow_deg=args.dither_step_deg, max_deg=max(args.rock_max_deg, args.dither_step_deg), slow_rate_deg=args.dither_rate_deg, first_dir=args.rock_first_dir,
+                                                         amplitudes=None if args.rock_legacy else (args.rock_amplitudes_deg or ROCK_AMPLITUDES_DEG), max_cw_deg=rock_caps[0], max_ccw_deg=rock_caps[1]), 0   # back and forth about THIS yaw, measured on the gear
                 elif stalled:
                     if hops < args.search_hops and np.rad2deg(yaw_cmd) < args.search_max_deg:
                         # --sweep-amplitude-deg 0: the hop (lift just enough, turn in the air, press again).
@@ -934,7 +960,7 @@ def run_episode(env, seed, geom, args, rng, noisy=False):
             info.update({"yaw_aligned_at": yaw_aligned_at, "gear_yaw_mod_deg": round(yaw_rel % args.pitch_deg, 2), "yaw_target_deg": args.window_deg,
                          "gear_tilt_start_deg": round(tilt_start_deg or 0.0, 2), "gear_tilt_deg": round(tilt_deg, 2),
                          "rock_legs": rock_stats["legs"], "rock_blocked_legs": rock_stats["blocked"], "rock_reach_cw_deg": round(-rock_stats["reach_cw"], 1), "rock_reach_ccw_deg": round(rock_stats["reach_ccw"], 1),
-                         "rock_rounds": rock_stats["rounds"], "rock_log": rock_log[-60:]})
+                         "rock_rounds": rock_stats["rounds"], "rock_caps_cw_ccw_deg": [round(rock_caps[0], 1), round(rock_caps[1], 1)], "stall_log": stall_log[-20:], "rock_log": rock_log[-60:]})
             if not info["success"]:
                 info["ground_truth"] = ground_truth_line(debug, offset=final, base_yaw=base_yaw, tilt_deg=tilt_deg, hand_tilt_deg=float(np.rad2deg(np.linalg.norm(tilt_cmd))))
     if turns:                                    # turned_deg: the hand yaw reached before the LAST step (clockwise = negative), the one FORGE tests is the server's `inserted`
@@ -1102,8 +1128,16 @@ def main(argv=None):
     p.add_argument("--dither-rate-deg", type=float, default=DITHER_RATE_DEG, help="GearMesh with --pitch-deg: speed of the dither's turn (deg per step).")
     p.add_argument("--tilt-gain", type=float, default=TILT_GAIN, help="GearMesh with --pitch-deg: the hand also turns about a horizontal axis until the gear's axis is the base's (loop gain; 0 = off, the hand keeps its start tilt). "
                    "`align` waits for the tilt as for the yaw.")
-    p.add_argument("--rock-max-deg", type=float, default=ROCK_MAX_DEG, help="GearMesh with --pitch-deg: the back and forth at a stall (YawRock) grows by --dither-step-deg per pass, on both sides, up to this angle (deg) from the yaw of the stall (13.5 = 1.5 tooth pitches). "
+    p.add_argument("--rock-max-deg", type=float, default=ROCK_MAX_DEG, help="GearMesh with --pitch-deg and --rock-legacy: the back and forth at a stall (YawRock) grows by --dither-step-deg per pass, on both sides, up to this angle (deg) from the yaw of the stall (13.5 = 1.5 tooth pitches). "
                    "--dither-deg 0 turns the wiggle off.")
+    p.add_argument("--rock-amplitudes-deg", type=float, nargs="+", default=None, help="GearMesh with --pitch-deg: amplitude (deg from the yaw of the stall) of pass 1, 2, 3 ... of the rock, one pass = one leg each way, the last one repeated "
+                   "(default: %s). Each side is also capped by --rock-max-ccw-deg / --rock-max-cw-deg and by what the wrist has left." % " ".join("%g" % a for a in ROCK_AMPLITUDES_DEG))
+    p.add_argument("--rock-max-ccw-deg", type=float, default=ROCK_MAX_CCW_DEG, help="GearMesh with --pitch-deg: largest excursion of the rock counter-clockwise (+, the left; deg from the yaw of the stall).")
+    p.add_argument("--rock-max-cw-deg", type=float, default=ROCK_MAX_CW_DEG, help="GearMesh with --pitch-deg: largest excursion of the rock clockwise (deg, positive number).")
+    p.add_argument("--rock-first-dir", type=float, default=1.0, help="GearMesh with --pitch-deg: direction of the first leg of the rock: +1 counter-clockwise (left, default), -1 clockwise.")
+    p.add_argument("--rock-wrist-deg", type=float, default=ROCK_WRIST_DEG, help="GearMesh with --pitch-deg: the rock never asks the hand to be more than this (deg) from its start yaw, either way (the wrist saturates at ~53).")
+    p.add_argument("--rock-legacy", action="store_true", help="GearMesh with --pitch-deg: the old rock (amplitude 1.5 * pass, up to --rock-max-deg both ways) instead of --rock-amplitudes-deg.")
+    p.add_argument("--rock-on-tip", action="store_true", help="GearMesh with --pitch-deg: also rock a gear that stalls ABOVE the shaft (on its tip); by default it is lifted, aligned and lowered again.")
     p.add_argument("--rock-fast-rate-deg", type=float, default=ROCK_FAST_RATE_DEG, help="GearMesh with --pitch-deg: speed (deg per step) of the rock between two windows (it turns at --dither-rate-deg within %g deg of a window)." % ROCK_SLOW_ZONE_DEG)
     p.add_argument("--rock-push-mm", type=float, default=c.insert_z * 1e3, help="GearMesh with --pitch-deg: largest downward move (mm per step) of the press while the rock turns (default = --insert-max-z-mm: full push; a lower value rubs the teeth less).")
     p.add_argument("--hop-turn-deg", type=float, default=HOP_TURN_DEG, help="GearMesh only: turn (degrees, the same way as the search) made in the air at each hop.")
