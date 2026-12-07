@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from scripts.demos.closing_trace import FINGERTIP, LEFT, RIGHT, analyze, axis_z, last_pass, per_env, summarize
+from scripts.demos.closing_trace import FINGERTIP, LEFT, RIGHT, analyze, axis_z, escapes, last_pass, per_env, summarize, to_frame
 
 NAMES = ["panda_hand", FINGERTIP, LEFT, RIGHT]
 
@@ -95,3 +95,51 @@ def test_a_missing_body_is_refused():
     tr["body_names"] = ["panda_hand", FINGERTIP, LEFT, "other"]
     with pytest.raises(ValueError, match="no body"):
         analyze(tr)
+
+
+# -- the lateral displacement and the escapes ------------------------------------------------------------------------------------------------------
+
+def test_a_vector_is_written_in_the_frame_of_a_turned_body():
+    s = np.sin(np.deg2rad(90) / 2)
+    q = [0, 0, s, np.cos(np.deg2rad(90) / 2)]                                     # the body is turned by 90 deg about z: its x is the world's y
+    assert to_frame(q, [0, 1, 0]) == pytest.approx([1, 0, 0], abs=1e-12)          # the world's y is the body's x
+    assert to_frame(q, [1, 0, 0]) == pytest.approx([0, -1, 0], abs=1e-12)
+    assert to_frame([0, 0, 0, 1], [1, 2, 3]) == pytest.approx([1, 2, 3])
+
+
+def test_the_gear_and_the_fingers_are_read_in_the_fingertips_frame():
+    tr = make_trace(k=2)
+    tr["held_pose"][5:, 1, 0] = 0.004                                            # env 1: the gear sits 4 mm to the side (world x) of the fingertip
+    a = analyze(tr)
+    assert a["rel_mm"].shape == (8, 2, 3) and a["finger_y_mm"].shape == (8, 2, 2)
+    assert a["rel_mm"][:, 1, 0] == pytest.approx(np.full(8, 4.0)) and a["rel_mm"][:, 0, 0] == pytest.approx(np.zeros(8))
+    assert a["rel_mm"][0, 0, 2] == pytest.approx(-17.0)
+    assert a["finger_y_mm"][0, 0] == pytest.approx([-20.0, 20.0]) and a["finger_y_mm"][-1, 0] == pytest.approx([-12.5, 12.5])      # 40 -> 25 mm apart, each side moves half
+    tr["link_pose"][:, :, 1, 3:7] = [0, 0, np.sin(np.pi / 4), np.cos(np.pi / 4)]                                              # the fingertip turned by 90 deg about z
+    b = analyze(tr)
+    assert b["rel_mm"][0, 1, :2] == pytest.approx([0.0, -4.0], abs=1e-9)         # the world's x is now the fingertip's -y
+
+
+def test_the_escaped_starts_are_the_low_ones_and_the_ones_closed_on_nothing():
+    s, e = 6, 5
+    grasp = np.full((s, e), -17.0)
+    fing = np.full((s, e), 65.0)
+    rel = np.zeros((s, e, 3))
+    fy = np.zeros((s, e, 2))
+    grasp[3:, 1] = -45.0                                                          # env 1: slipped down from record 3 on
+    fing[-1, 2] = 20.4                                                            # env 2: the fingers met without the gear (grasp fine)
+    rel[:, 1, 0] = np.linspace(0, 6, s)                                           # env 1: pushed out sideways by 6 mm
+    rel[:, 0, 1] = 1.0                                                            # env 0: off-centre by 1 mm all along, but held
+    out = escapes(grasp, fing, rel, fy)
+    assert out["n_escaped"] == 2 and [r["col"] for r in out["rows"]] == [1, 2]
+    r1, r2 = out["rows"]
+    assert r1["below_at"] == 3 and r1["lat_first"] == 0.0 and r1["lat_max"] == pytest.approx(6.0) and r1["lat_at_below"] == pytest.approx(3.6)
+    assert r2["below_at"] == -1 and np.isnan(r2["lat_at_below"])
+    assert out["escaped"]["n"] == 2 and out["others"]["n"] == 3 and out["others"]["lat_max_max"] == pytest.approx(1.0)
+    assert out["n_fingers_final_below_60"] == 1
+
+
+def test_no_escape_at_all_is_a_result_not_an_error():
+    s, e = 4, 3
+    out = escapes(np.full((s, e), -17.0), np.full((s, e), 65.0), np.zeros((s, e, 3)), np.zeros((s, e, 2)))
+    assert out["n_escaped"] == 0 and out["escaped"] == {"n": 0} and out["rows"] == []

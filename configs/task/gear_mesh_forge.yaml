@@ -99,6 +99,14 @@ reset_rebuild: 2
 # seeds 2011 / 2012 / 101 / 100 / 104 / 103 / 102: 16.7 / 25.6 / 7.5 / 1.8 / 1.4 / 1.2 / 0.2 deg without the pin; with 99: 0.4 / 0.1 / 0.1 / 0.5 / 0.2 / 0.1 / 0.2 deg (mean 0.22, max 0.49 over the 7 seeds).
 # N = 12 is NOT enough (seed 2011 reached 24 deg after step 12), 24 was enough on these 7 seeds, 99 is the safe value. It changes the start state, so it is the same for ALL the data of an experiment (PegInsert, NutThread: 0).
 reset_grasp_pin: 99
+# Grasp hold (0 = off = FORGE's reset): during the first N physics steps of the closing (99 = all) a gear whose origin is more than reset_grasp_hold_mm BELOW the fingertip is not left there:
+# the gear is moved straight down to that height before the step (x, y and orientation as the physics made them, upward velocity cancelled). A gear that never goes above it is not written (bit-identical).
+# Why: FORGE writes the gear at -16.5 mm (+ 0..-3 mm of noise) and gives no guarantee after the closing: with hold 0, 74 of the 500 starts of the fixed evaluation (seed 42, K=100, L40S) ended above -15 mm (invalid, MIN_HELD_MM).
+# Measured (sbatch jobs/job_demos.sh closing_trace, 500 starts): hold 99 / 16.5: 0 invalid; 51 % of the starts are touched (median change -0.69 mm for the valid ones), 243 end identical, 15 end higher; the largest tilt during the closing
+# of a touched start goes from 6.1 to 11.2 deg, the tilt at its end is the same (median 0.22, max 1.31 deg). NOT fixed: 7-9 starts per 500 where the gear escapes (below -30 mm, or the fingers closed on nothing); 1 (ep 497) is new with the hold.
+# It changes the start state, so it is the same for ALL the data of an experiment (PegInsert, NutThread: not set = 0).
+reset_grasp_hold: 99
+reset_grasp_hold_mm: 16.5
 # Camera check: after every reset the pose of each camera (exterior, wrist) is compared with where the physics puts it; a camera that is off (seen: the wrist camera
 # in about 1 reset in 10 with reset_rebuild, a whole episode of wrong wrist images) has its pose set again and is rendered again. 0 = no check.
 camera_check: 1
