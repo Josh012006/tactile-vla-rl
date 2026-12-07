@@ -8,7 +8,7 @@ its server with that many environments, from the task's YAML as the evaluation r
 --envs-per-server as the evaluation (a different K gives other starts), and use the same GPU model (L40S: the starts are bit-identical on one kind of GPU only, N4). An evaluation made with `--env-set` options needs the
 same options on this server: DEMO_SERVER_SETS="--set key=value" sbatch --export=ALL jobs/job_demos.sh eval_starts ...
 
-A start is invalid when the gear is held less than 15 mm below the fingertip (src/envs/isaaclab/gear_lowering.py MIN_HELD_MM; docs/demos/demos.md). Nothing is corrected: the evaluation keeps these episodes and records for each of them `start_grasp_mm` and
+A start is invalid when the gear is not in the hand: less than 15 mm or more than 30 mm below the fingertip, or the finger bodies less than 60 mm apart (src/envs/isaaclab/gear_lowering.py held_ok; since 7 Dec. 2026, before: height only; docs/demos/demos.md). Nothing is corrected: the evaluation keeps these episodes and records for each of them `start_grasp_mm` and
 `start_valid`. Printed: per round, the invalid episodes (episode index, environment, grasp in mm), the total, and where the gears of the valid starts sit. `--out` writes every episode's grasp and validity as JSON.
 About 6 minutes with 5 rounds of 100 environments (server start-up about 3 minutes, a reset of 100 environments about 30 s).
 """
@@ -40,7 +40,7 @@ def main(argv=None) -> int:
     if k != args.envs_per_server:
         raise SystemExit(f"the server runs {k} environments, --envs-per-server is {args.envs_per_server}: the starts of the evaluation are those of a server with {args.envs_per_server} (docs/envs/isaaclab_env.md N2)")
     rounds = math.ceil(args.n_episodes / k)
-    grasp, valid = np.full(args.n_episodes, np.nan), np.zeros(args.n_episodes, bool)
+    grasp, valid, fingers = np.full(args.n_episodes, np.nan), np.zeros(args.n_episodes, bool), np.full(args.n_episodes, np.nan)
     print(f"evaluation of {args.n_episodes} episodes, master seed {args.seed}, {k} environments per server: {rounds} round(s), episode i = environment i % {k} of round i // {k}", flush=True)
     for batch in range(rounds):
         res = env.reset(seed=args.seed, round=batch)
@@ -48,8 +48,10 @@ def main(argv=None) -> int:
             raise SystemExit("this server does not report its starts (GearMesh only; or an old version of the server: restart it from the current code)")
         ids = np.arange(batch * k, min((batch + 1) * k, args.n_episodes))
         grasp[ids], valid[ids] = res.start["start_grasp_mm"][:len(ids)], res.start["start_valid"][:len(ids)]
+        if "start_fingers_mm" in res.start:                       # servers since 7 Dec. 2026: the finger distance the validity was judged on
+            fingers[ids] = res.start["start_fingers_mm"][:len(ids)]
         bad = ids[~valid[ids]]
-        print(f"round {batch}: {len(bad)} invalid of {len(ids)}" + ("".join(f"\n    episode {i:>4} (environment {i % k:>3}): grasp {grasp[i]:>7.2f} mm" for i in bad)), flush=True)
+        print(f"round {batch}: {len(bad)} invalid of {len(ids)}" + ("".join(f"\n    episode {i:>4} (environment {i % k:>3}): grasp {grasp[i]:>7.2f} mm, fingers {fingers[i]:>5.1f} mm" for i in bad)), flush=True)
     n_bad = int((~valid).sum())
     good = grasp[valid]
     print(f"\ninvalid starts: {n_bad} of {args.n_episodes} ({100 * n_bad / args.n_episodes:.1f} %); the evaluation's episodes {[int(i) for i in np.flatnonzero(~valid)]}")
@@ -60,7 +62,7 @@ def main(argv=None) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"master_seed": args.seed, "n_episodes": args.n_episodes, "envs_per_server": k, "n_invalid": n_bad,
                                     "invalid_episodes": [int(i) for i in np.flatnonzero(~valid)], "start_grasp_mm": [float(g) for g in grasp],
-                                    "start_valid": [bool(v) for v in valid]}, indent=1))
+                                    "start_valid": [bool(v) for v in valid], "start_fingers_mm": [None if np.isnan(f) else float(f) for f in fingers]}, indent=1))
         print(f"written: {path}")
     env.close()
     return 0

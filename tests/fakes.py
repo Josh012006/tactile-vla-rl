@@ -78,7 +78,7 @@ class FakeSim:
     # -- SimAdapter --------------------------------------------------------------------------------------------------------
     def _start_report(self):
         from src.envs.isaaclab.gear_lowering import start_report
-        return start_report(fake_grasp_mm(self.tag))
+        return start_report(fake_grasp_mm(self.tag), np.full(self.num_envs, 66.0))              # fingers around the gear: the height alone decides
 
     def reset(self, seed):
         self.reset_calls.append(int(seed))

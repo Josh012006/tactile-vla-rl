@@ -171,7 +171,7 @@ def test_a_simulator_that_reports_its_starts_has_them_sent_with_the_answer_that_
     mgr, sim = make_manager(num_envs=4, max_steps=3, seed=7, reports_starts=True)
     res = mgr.reset()
     tags = np.array([tag_of(7, e) for e in range(4)])
-    assert set(res["start"]) == {"start_grasp_mm", "start_valid"}
+    assert set(res["start"]) == {"start_grasp_mm", "start_valid", "start_fingers_mm"}
     assert res["start"]["start_grasp_mm"].tolist() == pytest.approx((-(tags % 30)).tolist()) and res["start"]["start_valid"].tolist() == (tags % 30 >= 15).tolist()
     assert sim.physics_steps == 0                                                          # reading the starts is not a step
     res = mgr.step(np.zeros((4, 8), np.float32))

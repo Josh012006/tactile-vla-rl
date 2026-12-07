@@ -193,12 +193,12 @@ class ForgeSim:
 
     # -- SimAdapter ------------------------------------------------------------------------------------------------------
     def start_report(self):
-        """GearMesh: where the gear sits in the fingers at the start of the round, per environment, and whether that start is valid (src/envs/isaaclab/gear_lowering.py, MIN_HELD_MM). READ ONLY:
+        """GearMesh: where the gear sits in the fingers at the start of the round, per environment, and whether that start is valid (src/envs/isaaclab/gear_lowering.py, held_ok: height AND finger distance). READ ONLY:
         no physics step, nothing written, so the start is exactly what the reset produced. Sent to the client with the reset's answer (`StepResult.start`). None for the other tasks."""
         if self.env.cfg_task.name != "gear_mesh":
             return None
         from .gear_lowering import start_report
-        return start_report(self.env.grasp_offset_mm())
+        return start_report(self.env.grasp_offset_mm(), self.env.finger_gap_mm())
 
     def reset(self, seed: int):
         run = lambda: self.env.reset_lockstep(seed=int(seed), passes=self.reset_passes, parking_steps=self.reset_parking_steps,
