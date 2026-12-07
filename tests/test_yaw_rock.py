@@ -85,3 +85,18 @@ def test_close_adds_the_totals_of_the_rock():
     rock.close(stats, log)
     assert stats["legs"] == 4 and stats["blocked"] == 0 and stats["rounds"] == 1
     assert stats["reach_ccw"] >= 4.0 - 0.2 and stats["reach_cw"] >= 4.0 - 0.2 and len(log) == 4
+
+
+def test_free_gears_line_reads_height_yaw_and_place_in_the_base_frame():
+    def quat(deg):
+        a = np.deg2rad(deg) / 2
+        return np.array([np.cos(a), 0.0, 0.0, np.sin(a)])
+    flank = {"small": {"pos": np.array([0.6, 0.0, 0.0664]), "quat": quat(32.63)}, "large": {"pos": np.array([0.5, 0.05, 0.0656]), "quat": quat(30.0)}}
+    grasp = {"held_pos": np.array([0.5, 0.0, 0.2])}
+    line = collect.free_gears_line(lambda kind: flank, 30.0, grasp)           # base yaw 30 deg
+    assert "small z 66.40 yaw +2.63" in line and "large z 65.60 yaw +0.00" in line
+    assert "small z 66.40 yaw +2.63 at (+86.6, -50.0)" in line                # (100, 0) mm in the world = (86.6, -50.0) in a base turned by 30 deg
+    assert "free gears" in collect.free_gears_line(lambda kind: {}, 0.0)
+    def broken(kind):
+        raise RuntimeError("no op")
+    assert "unreadable" in collect.free_gears_line(broken, 0.0)
