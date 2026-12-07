@@ -437,10 +437,13 @@ class ForgeEnvJointPosPi05(ForgeEnv):
     # ------------------------------------------------------------------ grasp at reset (the held object's tilt in the fingers)
 
     grasp_pin_steps = 0     # server setting `reset_grasp_pin` (ForgeSim sets it): how many iterations of the closing loop keep the held object's orientation, 0 = off
+    grasp_hold_steps = 0    # server setting `reset_grasp_hold` (GearMesh only): how many iterations of the closing loop keep the gear from rising above `grasp_hold_mm` below the fingertip, 0 = off
+    grasp_hold_mm = 16.5    # `reset_grasp_hold_mm`: the ceiling of the gear's origin, mm below the fingertip (16.5 = FORGE's own placement: medium_gear_base_offset z + height / 2 * 1.1; its noise only lowers it)
+    last_grasp_hold = None  # what the hold did in the last pass of the last reset: one dict per iteration that moved a gear (see _hold_gear_ceiling)
 
     def randomize_initial_state(self, env_ids):
         """FORGE's own, plus the bookkeeping of `close_gripper_in_place` (one reset pass = one call of this method)."""
-        self._closing_calls, self._straight_quat = 0, None
+        self._closing_calls, self._straight_quat, self.last_grasp_hold = 0, None, []
         out = super().randomize_initial_state(env_ids)
         if self.gear_lower_stage == 0 and self._gear_lowering_on():
             self.lower_gear_in_hand()
@@ -462,8 +465,32 @@ class ForgeEnvJointPosPi05(ForgeEnv):
             velocity = torch.cat([held.data.root_lin_vel_w, torch.zeros_like(held.data.root_ang_vel_w)], dim=-1)
             write_pose(torch.cat([held.data.root_pos_w, self._straight_quat], dim=-1))
             write_velocity(velocity)
+        if self.grasp_hold_steps > 0 and self._closing_calls < self.grasp_hold_steps and self.cfg_task.name == "gear_mesh":
+            self._hold_gear_ceiling()
         self._closing_calls += 1
         super().close_gripper_in_place()
+
+    def _hold_gear_ceiling(self):
+        """GearMesh, `grasp_hold_steps` > 0: before each of the first `grasp_hold_steps` physics steps of the closing of the fingers, a gear whose origin has risen above `grasp_hold_mm` below the fingertip is
+        put back down to that height (straight down: x, y and the orientation are what the physics made them; its upward velocity is cancelled). Why: FORGE writes the gear into the hand at that height and
+        closes the fingers, and nothing checks where it ends; with the Robotiq 74 starts of 500 (14.8 %, fixed evaluation of GearMesh) end higher than 15 mm below the fingertip, where the gear
+        no longer reaches the task (docs/demos/demos.md). Whether the fingers push the gear up while they close is what this tries (scripts/demos/closing_trace.py measures it). ONE-SIDED: a gear already at or below the ceiling, and every environment that never rises above it, is not written at all
+        (the starts that were good stay what they were). 0 = FORGE's reset as it was."""
+        held = self._held_asset
+        rel_mm = (held.data.root_pos_w[:, 2] - self.scene.env_origins[:, 2] - self.fingertip_midpoint_pos[:, 2]) * 1e3
+        excess = (rel_mm + self.grasp_hold_mm).clamp(min=0.0)               # > 0: the origin is above the ceiling by that many mm
+        ids = torch.nonzero(excess > 0.0).squeeze(-1)
+        if ids.numel() == 0:
+            return
+        down = torch.zeros(len(ids), 3, device=self.device)
+        down[:, 2] = excess[ids] * 1e-3
+        lin = held.data.root_lin_vel_w[ids].clone()
+        lin[:, 2] = lin[:, 2].clamp(max=0.0)
+        write_pose = getattr(held, "write_root_link_pose_to_sim", None) or held.write_root_pose_to_sim
+        write_velocity = getattr(held, "write_root_com_velocity_to_sim", None) or held.write_root_velocity_to_sim
+        write_pose(torch.cat([held.data.root_pos_w[ids] - down, held.data.root_quat_w[ids]], dim=-1), env_ids=ids)
+        write_velocity(torch.cat([lin, held.data.root_ang_vel_w[ids]], dim=-1), env_ids=ids)
+        self.last_grasp_hold.append({"call": int(self._closing_calls), "envs": [int(i) for i in ids.tolist()], "excess_mm": [float(x) for x in excess[ids].tolist()]})
 
     # ------------------------------------------------------------------ GearMesh: a gear held too high in the fingers
 

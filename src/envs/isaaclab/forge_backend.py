@@ -155,7 +155,8 @@ class ForgeSim:
 
     def __init__(self, env, profile, gripper_obs: str, reset_passes: int, reset_parking_steps: int = 0, reset_rebuild: int = 0,
                  camera_check: int = 0, reset_grasp_pin: int = 0, reset_gear_lower_below_mm: float = 0.0, reset_gear_lower_target_mm: float = 16.5,
-                 reset_gear_lower_max_mm: float = 20.0, reset_gear_lower_stage: int = 0, reset_gear_regrasp_open_mm: float = 0.0):
+                 reset_gear_lower_max_mm: float = 20.0, reset_gear_lower_stage: int = 0, reset_gear_regrasp_open_mm: float = 0.0,
+                 reset_grasp_hold: int = 0, reset_grasp_hold_mm: float = 16.5):
         if gripper_obs not in GRIPPER_OBS_MODES:
             raise ValueError(f"gripper_obs must be one of {GRIPPER_OBS_MODES}, got {gripper_obs!r}")
         if int(reset_passes) < 1:
@@ -173,6 +174,11 @@ class ForgeSim:
         if int(reset_grasp_pin) < 0:
             raise ValueError(f"reset_grasp_pin must be >= 0, got {reset_grasp_pin}")
         env.grasp_pin_steps = int(reset_grasp_pin)
+        # Setting `reset_grasp_hold` (GearMesh only, 0 = off): for the first N iterations of the closing of the fingers a gear that has risen above `reset_grasp_hold_mm` below the fingertip is put back down to it
+        # (ForgeEnvJointPosPi05._hold_gear_ceiling). Not in the YAML of the frozen evaluation: a missing key is 0.
+        if int(reset_grasp_hold) < 0 or float(reset_grasp_hold_mm) <= 0:
+            raise ValueError(f"reset_grasp_hold must be >= 0 and reset_grasp_hold_mm > 0, got {reset_grasp_hold}, {reset_grasp_hold_mm}")
+        env.grasp_hold_steps, env.grasp_hold_mm = int(reset_grasp_hold), float(reset_grasp_hold_mm)
         # Settings `reset_gear_lower_*` (GearMesh only; below_mm = 0 is off, FORGE's reset as it was): a gear held less than `below_mm` below the fingertip is moved straight down in the closed fingers to
         # `target_mm` below it (at most `max_mm`; more: left as it is and reported), at the end of the closing of the fingers (stage 0) or after the hold step that ends the reset (stage 1); the starts whose gear
         # is held low enough are not touched (ForgeEnvJointPosPi05.lower_gear_in_hand, src/envs/isaaclab/gear_lowering.py)
@@ -318,11 +324,17 @@ class ForgeSim:
         if kind == "grasp_pin":                   # sets `reset_grasp_pin` for the resets that follow (scripts/demos/grasp_tilt.py compares values in one server); returns it
             env.grasp_pin_steps = max(0, int(request["steps"]))
             return env.grasp_pin_steps
+        if kind == "grasp_hold":                  # sets `reset_grasp_hold` (and `reset_grasp_hold_mm` if given) for the resets that follow (scripts/demos/closing_trace.py compares values in one server); returns them
+            env.grasp_hold_steps = max(0, int(request["steps"]))
+            if request.get("mm") is not None:
+                env.grasp_hold_mm = float(request["mm"])
+            return {"steps": env.grasp_hold_steps, "mm": env.grasp_hold_mm}
         if kind in ("gear_grasp", "gear_lower_set", "gear_lower_trial") and env.cfg_task.name != "gear_mesh":
             return {"error": f"{kind} is for GearMesh, this server runs {env.cfg_task.name}"}
         if kind == "gear_grasp":                  # GearMesh, read only: where the gear sits in the fingers now, the tilt of its axis, and what the last reset did about it (scripts/demos/gear_lowering.py)
             return {"grasp_offset_mm": env.grasp_offset_mm(), "tilt_deg": env.gear_tilt_deg(), "last_reset": env.last_gear_lowering, "below_mm": env.gear_lower_below_mm,
-                    "target_mm": env.gear_lower_target_mm, "max_mm": env.gear_lower_max_mm, "stage": env.gear_lower_stage}
+                    "target_mm": env.gear_lower_target_mm, "max_mm": env.gear_lower_max_mm, "stage": env.gear_lower_stage,
+                    "hold_steps": env.grasp_hold_steps, "hold_mm": env.grasp_hold_mm, "last_hold": env.last_grasp_hold}
         if kind == "gear_lower_set":              # sets `reset_gear_lower_*` for the resets that follow (the probe compares values in one server); returns them
             env.gear_lower_below_mm = max(0.0, float(request["below_mm"]))
             for key, attr in (("target_mm", "gear_lower_target_mm"), ("max_mm", "gear_lower_max_mm")):
@@ -339,7 +351,18 @@ class ForgeSim:
             return {"grasp_offset_mm": env.lowering_trial(float(request["lowering_mm"]), int(request["steps"]))}
         if kind == "reset_trace":                 # ... and this returns that record (see _traced)
             trace, self._trace = self._trace, None
-            return trace if trace is not None else {"error": "no trace: call trace_next_reset, then reset"}
+            if trace is None:
+                return {"error": "no trace: call trace_next_reset, then reset"}
+            if request.get("keys"):               # only these records (+ phases, joint_names, body_names): a trace of 100 environments is large
+                keep = set(request["keys"]) | {"phases", "joint_names", "body_names"}
+                trace = {k: v for k, v in trace.items() if k in keep}
+            if request.get("bodies") and "link_pose" in trace:       # only these links of the robot (the Robotiq with its taxels has over a hundred bodies)
+                names = list(trace["body_names"])
+                missing = [b for b in request["bodies"] if b not in names]
+                if missing:
+                    return {"error": f"no such body: {missing}; the robot's bodies are {names}"}
+                trace = {**trace, "link_pose": trace["link_pose"][:, :, [names.index(b) for b in request["bodies"]]], "body_names": list(request["bodies"])}
+            return trace
         if kind == "grasp_trace":                 # where the hand, the held object and the fixed one are (env frame, quaternions w x y z): scripts/demos/replay_demos.py --save-trace
             org = env.scene.env_origins
             robot, held, fixed = env._robot.data, env._held_asset.data, env._fixed_asset.data
@@ -548,7 +571,8 @@ def build_backend(cfg: dict, device: str = "cuda:0"):
     sim = ForgeSim(env, profile, cfg.get("gripper_obs", "normalized"), int(cfg.get("reset_passes", 1)),
                    int(cfg.get("reset_parking_steps", 0)), int(cfg.get("reset_rebuild", 0)), int(cfg.get("camera_check", 0)),
                    int(cfg.get("reset_grasp_pin", 0)), float(cfg.get("reset_gear_lower_below_mm", 0.0)), float(cfg.get("reset_gear_lower_target_mm", 16.5)),
-                   float(cfg.get("reset_gear_lower_max_mm", 20.0)), int(cfg.get("reset_gear_lower_stage", 0)), float(cfg.get("reset_gear_regrasp_open_mm", 0.0)))
+                   float(cfg.get("reset_gear_lower_max_mm", 20.0)), int(cfg.get("reset_gear_lower_stage", 0)), float(cfg.get("reset_gear_regrasp_open_mm", 0.0)),
+                   int(cfg.get("reset_grasp_hold", 0)), float(cfg.get("reset_grasp_hold_mm", 16.5)))
     manager = VectorEnvManager(
         sim, max_steps=int(cfg["max_steps_per_episode"]), success_hold_steps=int(cfg.get("success_hold_steps", 1)),
         auto_reset=bool(cfg.get("auto_reset", True)), seed=int(cfg.get("env_seed", 0)))

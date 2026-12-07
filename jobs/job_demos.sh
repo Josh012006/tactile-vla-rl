@@ -11,6 +11,7 @@
 #   sbatch jobs/job_demos.sh grasp_tilt  --task gear_mesh --seeds 2011,2012,100,101,102,103,104 --pins 0,12,24,99   # the tilt of the held object in the fingers at the start, without (0) and with the grasp pin; any of the three tasks (scripts/demos/grasp_tilt.py)
 #   sbatch jobs/job_demos.sh gear_lowering --task gear_mesh --first-seed 1000 --count 100 [--below 15 | --trial]   # GearMesh: where the gear sits in the fingers (grasp), the lowering of a gear held too high, and whether a lowering stays (scripts/demos/gear_lowering.py)
 #   sbatch jobs/job_demos.sh eval_starts --task gear_mesh --seed 42 --n-episodes 500 --envs-per-server 100       # GearMesh: how many starts of the fixed evaluation are invalid (gear held too high); plays no episode; the server runs --envs-per-server environments (scripts/demos/eval_starts.py)
+#   sbatch jobs/job_demos.sh closing_trace --task gear_mesh --seed 42 --n-episodes 500 --envs-per-server 100 --holds 0,99 --out reports/closing_trace_gear_mesh   # GearMesh: what the gear does while the fingers close, with and without reset_grasp_hold; plays no episode (scripts/demos/closing_trace.py)
 # The first word is the tool (scripts/demos/<tool>.py: collect = collect_waypoint_demos); everything after it goes to the tool as is, see its --help.
 # The server is started with what the tool needs (single_env.py checks it): num_envs=1 for all of them, and
 #   collect, replay : success_hold_steps=5, gripper_can_open=false   (the peg stays in the closed gripper; an episode ends 5 'inserted' steps in a row)
@@ -40,7 +41,7 @@
 set -u
 cd "${SLURM_SUBMIT_DIR:-$HOME/projects/tactile-vla-rl}" || exit 1
 mkdir -p logs/slurm reports
-[ $# -ge 1 ] || { echo "usage: sbatch jobs/job_demos.sh <collect|replay|robot_check|yaw_check|gear_probe|grasp_tilt|gear_lowering|eval_starts> [tool arguments]" >&2; exit 1; }
+[ $# -ge 1 ] || { echo "usage: sbatch jobs/job_demos.sh <collect|replay|robot_check|yaw_check|gear_probe|grasp_tilt|gear_lowering|eval_starts|closing_trace> [tool arguments]" >&2; exit 1; }
 TOOL="$1"; shift
 TASK=""; ARGS=(); EXTRA=(); ENVS_PER_SERVER=100
 while [ $# -gt 0 ]; do                       # --task is the job's (it picks the server's task YAML); only `collect` gets it too
@@ -65,8 +66,9 @@ case "$TOOL" in
     gear_probe)  MODULE=gear_geometry; EXTRA=(--probe); SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
     grasp_tilt)  MODULE=grasp_tilt;    SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
     gear_lowering) MODULE=gear_lowering; SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
+    closing_trace) MODULE=closing_trace; SETS=(--set num_envs="$ENVS_PER_SERVER") ;;     # same server as eval_starts; the tool sets the hold itself (debug op grasp_hold)
     eval_starts) MODULE=eval_starts;    SETS=(--set num_envs="$ENVS_PER_SERVER") ;;      # the evaluation's server: its task YAML as it is and K environments, nothing else (the starts depend on them)
-    *) echo "unknown tool '$TOOL' (collect | replay | robot_check | yaw_check | gear_probe | grasp_tilt | gear_lowering | eval_starts)" >&2; exit 1 ;;
+    *) echo "unknown tool '$TOOL' (collect | replay | robot_check | yaw_check | gear_probe | grasp_tilt | gear_lowering | eval_starts | closing_trace)" >&2; exit 1 ;;
 esac
 PORT="${DEMO_PORT:-0}"      # 0 (the default): the OS picks a free port when the server opens its socket, so that another job on the same node (its own server, an evaluation, an RL run) can never be in the way; the port is read below from the `ready` line (as the evaluations do). DEMO_PORT=<n> forces one.
 nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader
