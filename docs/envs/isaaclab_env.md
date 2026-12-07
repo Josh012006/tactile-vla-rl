@@ -202,8 +202,8 @@ in place** (`acting = False`) until the others have finished; the next round the
 Fields of a `StepResult`: `obs`, `reward`, `terminated` (success), `truncated` (timeout, not a terminal state for bootstrapping), `success`, `t`,
 `acting`, `done`, `all_done`, `round_id`, `final_obs`, `final_ids`, `start`.
 
-`start` is set only on the answer that OPENS a round (a `reset`, or the `step` that ended the last episode and started the next round) and only for GearMesh; `None` otherwise: `{"start_grasp_mm": (N,) float32, "start_valid": (N,) bool}`.
-`start_grasp_mm` is where the gear is held at the start (its origin minus the fingertip, z, in mm; negative = below), `start_valid` is `start_grasp_mm <= -15` (`MIN_HELD_MM`, `src/envs/isaaclab/gear_lowering.py`: a gear held less than 15 mm below the fingertip makes the task impossible, `docs/demos/demos.md`).
+`start` is set only on the answer that OPENS a round (a `reset`, or the `step` that ended the last episode and started the next round) and only for GearMesh; `None` otherwise: `{"start_grasp_mm": (N,) float32, "start_valid": (N,) bool, "start_fingers_mm": (N,) float32}` (the last one since 7 Dec. 2026; an old server does not send it).
+`start_grasp_mm` is where the gear is held at the start (its origin minus the fingertip, z, in mm; negative = below), `start_fingers_mm` is the distance between the origins of the two finger bodies (62-67 mm with the gear between the pads, 20.4 mm when they closed on nothing), `start_valid` is `gear_lowering.held_ok`: the gear is 15 to 30 mm below the fingertip (`MIN_HELD_MM`, `MAX_HELD_MM`: a gear held less than 15 mm below makes the task impossible, `docs/demos/demos.md`) AND the finger bodies are at least 60 mm apart (`MIN_FINGERS_MM`: the gear is in the hand). Until 6 Dec. 2026 the test was the height alone (`<= -15`, no lower bound).
 It is a read of the state the reset produced (`ForgeSim.start_report`: no physics step, nothing written), so it changes no start and is not part of the frozen protocol of an evaluation; `StepResult.start` is an optional field, an old client ignores it, `PROTOCOL_VERSION` stays 3.
 
 ### Observations

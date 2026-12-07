@@ -508,6 +508,11 @@ class ForgeEnvJointPosPi05(ForgeEnv):
         """(N,) numpy, mm: the held object's origin minus the fingertip, z (negative = the origin is below the fingertip), the `grasp` of the probes. Fresh after any `step_sim_no_action`."""
         return ((self._held_asset.data.root_pos_w[:, 2] - self.scene.env_origins[:, 2] - self.fingertip_midpoint_pos[:, 2]) * 1e3).detach().cpu().numpy().astype(np.float64)
 
+    def finger_gap_mm(self):
+        """(N,) numpy, mm: the distance between the origins of the two finger bodies (the measure of closing_trace.py: 62-67 mm with a gear between the pads, 20.4 mm closed on nothing)."""
+        names, pos = list(self._robot.body_names), self._robot.data.body_pos_w
+        return (torch.linalg.norm(pos[:, names.index("panda_leftfinger")] - pos[:, names.index("panda_rightfinger")], dim=-1) * 1e3).detach().cpu().numpy().astype(np.float64)
+
     def gear_tilt_deg(self):
         """(N,) numpy: angle between the held object's axis and the vertical."""
         from isaaclab.utils.math import quat_apply

@@ -138,7 +138,7 @@ class StepResult:
     final_ids: np.ndarray               # (n_final,) int64  which environments those rows are
     all_done: bool                      # no environment is running (only possible with auto_reset=False)
     # What the simulator says about the starts of the round this answer OPENS (a reset, or the step that started the next round); None in every other answer and for a task that says nothing.
-    # GearMesh: {"start_grasp_mm": (N,) float32, "start_valid": (N,) bool} (src/envs/isaaclab/gear_lowering.py). An optional key of the answer: a client that does not know it ignores it.
+    # GearMesh: {"start_grasp_mm": (N,) float32, "start_valid": (N,) bool, "start_fingers_mm": (N,) float32} (src/envs/isaaclab/gear_lowering.py; the last one since 7 Dec. 2026). An optional key of the answer: a client that does not know it ignores it.
     start: Optional[Dict[str, np.ndarray]] = None
 
     @property

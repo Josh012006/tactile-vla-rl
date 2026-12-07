@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from src.envs.client import VectorEnvClient
-from src.envs.isaaclab.gear_lowering import MIN_HELD_MM
+from src.envs.isaaclab.gear_lowering import MIN_HELD_MM, held_ok
 
 FINGERTIP, LEFT, RIGHT = "panda_fingertip_centered", "panda_leftfinger", "panda_rightfinger"
 PLACED_MM = (-19.5, -16.5)        # FORGE's placement: z = -16.5 mm, noise 0 ... -3 mm (factory_tasks_cfg.py GearMesh held_asset_pos_noise [0.003, 0, 0.003], z forced to [-1, 0])
@@ -233,6 +233,8 @@ def main(argv=None) -> int:
             if args.series:
                 print("      " + " ".join(f"{g:+.1f}" for g in grasp[:, col]))
         esc = escapes(grasp, fing, rel, fy)
+        print(f"  invalid by the FULL criterion of the reset's report (gear_lowering.held_ok: height and finger distance, from the last record): {int((~held_ok(grasp[-1], fing[-1])).sum())} of {len(ep)}")
+        summ["n_invalid_full_criterion"] = int((~held_ok(grasp[-1], fing[-1])).sum())
         summ["escapes"] = {k: v for k, v in esc.items() if k != "rows"}
         print(f"  ESCAPES ({esc['criterion']}): {esc['n_escaped']} of {len(ep)};  final finger distance percentiles 0/1/5/50/95/100: " + " / ".join(f"{x:.1f}" for x in esc["fingers_final_percentiles"]) + f";  below 60 mm: {esc['n_fingers_final_below_60']}")
         for name in ("escaped", "others"):
