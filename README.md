@@ -89,7 +89,7 @@ sbatch jobs/job_sft_lora.sh --resume runs/sft/peg_insert/peg_insert_pi05_lora_te
 sbatch jobs/job_eval_sft.sh --run runs/sft/peg_insert/peg_insert_pi05_lora_teleop_seed42 --n-episodes 100   # success rate of step 0 and every checkpoint
 ```
 
-Experiment files are one per task, model and demonstration type: `configs/experiment/sft/<task>/` (PegInsert: pi0.5 and pi0-FAST x three demonstration types; GearMesh, NutThread: teleoperated) and `configs/experiment/rl/<task>/` (six methods each; each file says its `task`). Full fine-tuning: `jobs/job_sft_full.sh`.
+Experiment files are one per task, model and demonstration type: `configs/experiment/sft/<task>/` (PegInsert, GearMesh and NutThread: pi0.5 and pi0-FAST x three demonstration types, each with the normalisation statistics of its own demonstrations) and `configs/experiment/rl/<task>/` (six methods each; each file says its `task`). Full fine-tuning: `jobs/job_sft_full.sh`.
 
 ### 3. Online RL
 

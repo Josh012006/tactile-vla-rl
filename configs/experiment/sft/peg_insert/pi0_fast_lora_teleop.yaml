@@ -1,7 +1,7 @@
 # SFT of pi0-FAST with LoRA on the FORGE PegInsert teleoperated demonstrations (50 episodes, all of them).
 # Touch is NOT used: this is the SFT of expo-ft (cameras, joints, gripper, prompt), whose checkpoint the RL starts from. The taxels in the demonstrations are ignored.
 # Normalisation statistics: those computed on THE DEMONSTRATIONS OF THIS RUN, over 10-step chunks (assets/norm_stats/peg_insert/pi0_fast_teleop: compute_demo_norm_stats --horizon 10
-# --droid-stats <the PolaRiS checkpoint's norm_stats.json>): a model trained on a set of demonstrations normalises with the statistics of that set (rule of Albert Zhan, docs/algos/sft.md, section 2b).
+# --droid-stats <the PolaRiS checkpoint's norm_stats.json>): a model trained on a set of demonstrations normalises with the statistics of that set (docs/algos/sft.md, section 2b).
 # It replaces the checkpoint's own (DROID) statistics of the first runs, kept as references (runs/sft/peg_insert/archive). Check the FAST round trip before training:
 # python -m scripts.fast_roundtrip --demos-dir <demos> --stats assets/norm_stats/peg_insert:pi0_fast_teleop (undecodable chunks: docs/algos/sft.md, section 2b).
 # Everything else (steps, batch, learning rate, checkpoints every 200 steps, resume snapshots, wandb) is configs/algo/sft.yaml; the model is configs/model/pi0_fast.yaml (LoRA).

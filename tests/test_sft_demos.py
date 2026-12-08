@@ -269,7 +269,7 @@ def test_the_sft_experiments_are_the_three_pi05_runs_and_the_three_pi0_fast_runs
         settings = parse_model_settings(apply_overrides(cfg, cli.model_overrides(cfg, exp["full"], exp["model_set"])))
         assert settings.any_lora and not settings.active_touch                                           # LoRA, and no touch in any component
         stats = norm_stats_source(apply_overrides(cfg, cli.model_overrides(cfg, exp["full"], exp["model_set"])))
-        # the statistics of the demonstrations the run is trained on (Albert's rule, docs/algos/sft.md, section 2b): 16-step chunks for pi0.5, 10-step ones for pi0-FAST
+        # the statistics of the demonstrations the run is trained on (docs/algos/sft.md, section 2b): 16-step chunks for pi0.5, 10-step ones for pi0-FAST
         assert stats == (ROOT / "assets" / "norm_stats" / "peg_insert", f"{model}_{demos_type}")
 
 

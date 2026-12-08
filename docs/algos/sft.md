@@ -39,8 +39,8 @@ checkpoint the RL starts from. Settings: `configs/algo/sft.yaml`. Code: `src/alg
 | `pi0_fast_lora_noisy.yaml` | `peg_insert_pi0_fast_lora_noisy_seed42` | pi0-FAST | `ForgePegInsert_Robotiq_noisy` | noisy demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_noisy`) |
 | `pi0_fast_lora_teleop.yaml` | `peg_insert_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgePegInsert_Robotiq_teleop` | teleop demonstrations, 10 steps (`assets/norm_stats/peg_insert/pi0_fast_teleop`) |
 
-GearMesh and NutThread: the training length, the number of demonstrations and the learning rate are PegInsert's, not tuned for them. NutThread has the three demonstration types as PegInsert
-(`nut_thread/pi05_lora_{teleop,scripted,noisy}.yaml`, `nut_thread/pi0_fast_lora_{teleop,scripted,noisy}.yaml`); GearMesh only the teleoperated ones for now.
+GearMesh and NutThread: the training length, the number of demonstrations and the learning rate are PegInsert's, not tuned for them. NutThread and GearMesh have the three demonstration types as PegInsert
+(`<task>/pi05_lora_{teleop,scripted,noisy}.yaml`, `<task>/pi0_fast_lora_{teleop,scripted,noisy}.yaml`).
 
 | experiment file | run folder under `runs/sft/<task>/` | model | demonstrations | normalisation statistics |
 |---|---|---|---|---|
@@ -49,7 +49,7 @@ GearMesh and NutThread: the training length, the number of demonstrations and th
 | `nut_thread/pi05_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi05_lora_<set>_seed42` | pi0.5 | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi05_<set>`, 16 steps, computed on the demonstrations of the set |
 | `nut_thread/pi0_fast_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi0_fast_lora_<set>_seed42` | pi0-FAST | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi0_fast_<set>`, 10 steps, computed on the demonstrations of the set |
 
-Every statistics file is computed on the demonstrations of the run, so the files of NutThread exist (one per model and demonstration type) and those of GearMesh exist only once its teleoperated demonstrations do (`docs/demos/demos.md`). The runs of PegInsert before this rule
+Every statistics file is computed on the demonstrations of the run, so the files of NutThread exist (one per model and demonstration type), those of GearMesh exist for its teleoperated demonstrations and are computed for the scripted and noisy ones once they are collected (`docs/demos/demos.md`). The runs of PegInsert before this rule
 (pi0.5 scripted and teleop with the noisy set's statistics, pi0-FAST with the checkpoint's own, DROID's) are in `runs/sft/peg_insert/archive/`, under their old names, and stay as references; they are not comparable one to one with the new ones.
 The pi0.5 noisy runs of seeds 42, 43 and 44 used the statistics of their own demonstrations (the same file): they follow the rule and stay in `runs/sft/peg_insert/`.
 
@@ -83,9 +83,8 @@ be trained on together; episodes with and without taxels are not mixed.
 Which statistics the SFT normalises with is the `norm_stats` block of the model YAML (`dir`, `asset_id`: `<dir>/<asset_id>/norm_stats.json`, `src/models/interface.py`
 `norm_stats_source`, read by `src/models/loading.py` `load_norm_stats`). Without the block: the checkpoint's own (DROID's `assets/droid`).
 
-- **The rule (Albert Zhan, 2026-11-27): a model trained on a set of demonstrations normalises with the statistics of that set.** One statistics file per demonstration set and per chunk length, computed by
-  `scripts/demos/compute_demo_norm_stats.py` on the 50 episodes the run trains on: one file per task, model and demonstration set, `assets/norm_stats/<task>/<model>_<set>/norm_stats.json` (`pi05`: 16-step chunks, `pi0_fast`: 10-step chunks): PegInsert `{pi05,pi0_fast}_{scripted,noisy,teleop}`,
-  GearMesh and NutThread `{pi05,pi0_fast}_teleop`. Every experiment file carries its own `model_set: norm_stats.*` block; the checkpoints carry the file (`checkpoints/<step>/assets/`) and an
+- **The rule (2026-11-27): a model trained on a set of demonstrations normalises with the statistics of that set.** One statistics file per demonstration set and per chunk length, computed by
+  `scripts/demos/compute_demo_norm_stats.py` on the 50 episodes the run trains on: one file per task, model and demonstration set, `assets/norm_stats/<task>/<model>_<set>/norm_stats.json` (`pi05`: 16-step chunks, `pi0_fast`: 10-step chunks): PegInsert, GearMesh and NutThread, each `{pi05,pi0_fast}_{scripted,noisy,teleop}`. Every experiment file carries its own `model_set: norm_stats.*` block; the checkpoints carry the file (`checkpoints/<step>/assets/`) and an
   evaluation or an RL run byte-checks it. Commands: `docs/demos/demos.md`, row "normalisation statistics". The noisy pi0.5 file is the one expo-ft wrote (`forge_demos_robotiq_noisy` there), copied here as `assets/norm_stats/peg_insert/pi05_noisy`, identical in both repositories.
   What was done before (history, kept below): pi0.5 used the noisy set's file for the three demonstration types (as in expo-ft, so that the demonstrations were the only difference between the runs);
   pi0-FAST used the checkpoint's own.
@@ -341,7 +340,7 @@ of another shape (another rank), naming the first ones. A stopped run is continu
 | training code | openpi's `scripts/train.py` through `run_pipeline.py --stage sft`, with a config added to the fork | our own loop on `OpenPIPolicy` (one code for pi0.5 and pi0-FAST, and for the touch inputs later); openpi's loss, filter and optimiser |
 | data | LeRobot dataset converted from the `.npz` | the `.npz` directly (touch included) |
 | pi0.5 chunk | 16 steps, offsets (DeltaActions) | the same |
-| normalisation statistics | the noisy demonstrations' (`sft_norm_stats_dir` / `sft_norm_stats_asset_id`), for the three demonstration types | the same file, through the `norm_stats` block of the model YAML (section 2b); pi0-FAST: the checkpoint's own |
+| normalisation statistics | the noisy demonstrations' (`sft_norm_stats_dir` / `sft_norm_stats_asset_id`), for the three demonstration types | the statistics of the demonstrations the run trains on (one file per demonstration set), through the `norm_stats` block of the model YAML (section 2b); pi0-FAST too, over 10-step chunks |
 | pi0-FAST | not run | 10-step chunks, absolute targets (openpi's pipeline for this checkpoint) |
 | steps | `num_train_steps: 4001` (4001 iterations) | `steps: 4001` (the same loop, and the same checkpoint numbering) |
 | order of the rows, noise, LoRA initialisation | torch `DataLoader` (seed 42, workers), `fold_in(train_rng, step)` for the whole batch, `split(split(key(42))[1])` | the same ones, called (section 3) |
