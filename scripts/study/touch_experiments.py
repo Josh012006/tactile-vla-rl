@@ -258,7 +258,7 @@ def render(task: str, model: str, demos: str, exp: str) -> str:
             f"    stats: {stats}      # the standard deviation of each taxel over the demonstrations: the noise is a multiple of it",
             f"    max_noise: {ROBUST['max_noise']}                # noise: a level drawn in [0, 0.3], in standard deviations of each taxel",
             f"    max_gain: {ROBUST['max_gain']}                 # gain: each taxel reads between (1 - g) and (1 + g) times its value, g drawn in [0, 0.3], fixed for the episode",
-            f"    max_dead: {ROBUST['max_dead']}                # dead pads: a fraction drawn in [0, 0.25] of the 56 taxels reads 0 for the whole episode",
+            f"    max_dead: {ROBUST['max_dead']}                # dead pads: a fraction drawn in [0, 0.25] of the active taxels (std > 0) reads 0 for the whole episode",
             f"    p_finger_off: {ROBUST['p_finger_off']}               # of the episodes that are altered: one finger (28 taxels) reads 0 for the whole episode",
             f"    p_clean: {ROBUST['p_clean']}                    # probability that an episode is left as it is in an epoch",
             f"    p_each: {ROBUST['p_each']}                     # otherwise each of noise, gain, dead pads is on with this probability (at least one is)",

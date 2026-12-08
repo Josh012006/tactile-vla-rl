@@ -213,6 +213,57 @@ def test_a_finger_off_silences_the_28_taxels_of_one_finger():
         assert zero.sum() == 28 and (zero[:28].all() or zero[28:].all()) and (rows[:, ~zero] != 0).all()
 
 
+# PegInsert and GearMesh read 16 taxels of 56 (8 per finger), NutThread all of them (assets/touch_stats/<task>/teleop.json): a dead pad is drawn among the ones that read something.
+PEG_ACTIVE = [1, 2, 5, 6, 9, 10, 13, 14, 29, 30, 33, 34, 37, 38, 41, 42]
+
+
+def sparse_std(active=PEG_ACTIVE):
+    std = np.zeros(56, np.float32)
+    std[list(active)] = 1.0
+    return std
+
+
+def sparse_taxels(n, active=PEG_ACTIVE):
+    x = np.zeros((n, 56), np.float32)
+    x[:, list(active)] = 1.0
+    return x.reshape(n, 2, 7, 4)
+
+
+def test_dead_pads_are_drawn_among_the_taxels_that_read_something_and_their_number_is_the_same_in_every_episode():
+    std = sparse_std()
+    for name, expected in (("dead_10", 2), ("dead_25", 4)):                                         # round(0.10 * 16) and round(0.25 * 16)
+        p = PT.TactilePerturber(PT.preset(name), std, 0)
+        for key in range(40):
+            out = p.apply(sparse_taxels(3), [key] * 3, range(3)).reshape(3, 56)
+            dead = (out == 0).all(0) & (std > 0)
+            assert dead.sum() == expected and (out[:, std == 0] == 0).all()                         # always that many of the 16, whichever the episode
+            assert (out[:, (std > 0) & ~dead] == 1).all()                                           # the others are untouched
+    full = PT.TactilePerturber(PT.preset("dead_25"), np.ones(56, np.float32), 0)                      # all the 56 active (NutThread): 14 of 56, as before
+    assert ((full.apply(taxels(n=2), [4, 4], [0, 1]).reshape(2, 56) == 0).all(0)).sum() == 14
+
+
+def test_the_levels_stay_nested_among_the_active_taxels():
+    std = sparse_std()
+    for key in range(20):
+        d10 = (PT.TactilePerturber(PT.preset("dead_10"), std, 1).apply(sparse_taxels(2), [key] * 2, [0, 1]).reshape(2, 56) == 0).all(0) & (std > 0)
+        d25 = (PT.TactilePerturber(PT.preset("dead_25"), std, 1).apply(sparse_taxels(2), [key] * 2, [0, 1]).reshape(2, 56) == 0).all(0) & (std > 0)
+        assert d10.sum() == 2 and d25.sum() == 4 and (d25 | ~d10).all()
+
+
+def test_a_finger_off_always_removes_half_of_what_PegInsert_reads_and_never_picks_a_finger_that_reads_nothing():
+    std = sparse_std()
+    p = PT.TactilePerturber(PT.preset("finger_off"), std, 0)
+    fingers = set()
+    for key in range(30):
+        out = p.apply(sparse_taxels(1), [key], [0]).reshape(56)
+        assert (out > 0).sum() == 8                                                                  # 8 of the 16 active taxels remain
+        fingers.add(bool(out[:28].any()))
+    assert fingers == {True, False}                                                                  # both fingers are chosen over the episodes
+    one_finger = PT.TactilePerturber(PT.preset("finger_off"), sparse_std(range(8)), 0)             # all the active taxels on the first finger
+    for key in range(30):
+        assert not one_finger.apply(sparse_taxels(1, range(8)), [key], [0]).any()                   # the finger that reads something is always the one switched off
+
+
 def test_the_levels_are_nested_for_one_episode():
     x = taxels(n=5)
     keys, steps = [11] * 5, range(5)

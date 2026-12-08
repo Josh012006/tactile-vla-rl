@@ -172,7 +172,7 @@ set:
     stats: assets/touch_stats/peg_insert/teleop.json   # required: the standard deviation of each taxel (python -m scripts.demos.compute_touch_stats)
     max_noise: 0.3      # noise level drawn in [0, max_noise], in standard deviations of each taxel
     max_gain: 0.3       # gain deviation drawn in [0, max_gain]; each taxel reads (1 +- g) times its value
-    max_dead: 0.25      # fraction of the 56 taxels that read 0, drawn in [0, max_dead]
+    max_dead: 0.25      # fraction of the active taxels (standard deviation > 0) that read 0, drawn in [0, max_dead]
     p_finger_off: 0.1   # of the altered episodes: one finger (28 taxels) reads 0
     p_clean: 0.2        # probability that an episode is left as it is in an epoch
     p_each: 0.5         # otherwise each of noise, gain, dead pads is on with this probability (at least one is)
