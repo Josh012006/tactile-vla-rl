@@ -61,7 +61,7 @@ Two terminals on the PC.
    ```
    python teleop_client.py --host localhost --port 8102 --seed 100
    ```
-   - `--seed` is the reset seed of the first episode; the next one uses `seed + 1`, and so on. The same seed always gives the same start state: use **another `--seed` for every session** so that two sessions do not
+   - `--seed` is the reset seed of the first episode; the next one uses `seed + 1`, and so on (**B** goes back to `seed - 1`). The same seed always gives the same start state: use **another `--seed` for every session** so that two sessions do not
      record the same episodes twice.
    - `--scale 2` makes the window smaller (default 3: 1792 px wide with the taxel panel); `--no-tactile` removes the taxel panel.
    - The demos go to `demos/isaaclab/Forge<Task>_Robotiq_teleop` on the cluster (`--out-dir` to change it, `--out-dir ''` to record nothing).
@@ -95,8 +95,8 @@ States shown on the status line:
 | `mouse LOCKED, keys only -- M = steer with the mouse` | captured, mouse control off (the state after Tab at start-up): the keys move the object, the mouse does nothing |
 | `your move (C = auto steps)` | captured, mouse control on, slow motion |
 | `AUTO: steps counted continuously (C = stop)` | AUTO mode |
-| `SUCCESS -- Enter = SAVE + next seed, Z = redo, R = skip` | FORGE's success rule held for 5 steps: the demo can be saved |
-| `episode over -- Z = same seed again, R = next seed` | the step limit was reached without success |
+| `SUCCESS -- Enter = SAVE + next, Z = redo, R = skip, B = back` | FORGE's success rule held for 5 steps: the demo can be saved |
+| `episode over -- Z = same seed, R = next, B = previous` | the step limit was reached without success |
 | `SAVED` | the demo is on the cluster |
 
 The status line turns orange after 60 % of the episode length (`--soft-limit-steps` to change it; 90 of 150 steps for PegInsert, 180 of 300 for GearMesh, 270 of 450 for NutThread), with
@@ -125,7 +125,8 @@ The status line turns orange after 60 % of the episode length (`--soft-limit-ste
 | Tab | capture / release the window |
 | Enter | after a SUCCESS: save the demo on the cluster, then load the next seed |
 | Z | the same seed again: the current episode is discarded, you retry the same start state |
-| R | the next seed: the current episode is discarded |
+| R | the next seed (`seed + 1`): the current episode is discarded |
+| B | the previous seed (`seed - 1`, never below 0): the current episode is discarded. Use it to come back to a seed you skipped. A seed that was already saved is not detected: saving it again writes one more file (`ep_NNNN_seedS.npz`, the numbering continues) |
 | Esc | quit |
 
 **Slow motion (default).** The simulation only advances when you give an input (a mouse move, a key, Space): one step is always 1/15 s of simulated time, however long it takes on the wall clock (a step
@@ -147,7 +148,7 @@ hand's horizontal position and the fingertip's height while it turns (`--pos-lea
 
    ![The window at the SUCCESS state: the gear is seated, success hold 5/5](../assets/teleop/window_success.png)
 
-   *The same episode at step 81: the gear is seated (`xy` 0.96 mm, `z` -0.8 mm), `success hold` is at 5/5 and the status line is green: `SUCCESS -- Enter = SAVE + next seed, Z = redo, R = skip`.
+   *The same episode at step 81: the gear is seated (`xy` 0.96 mm, `z` -0.8 mm), `success hold` is at 5/5 and the status line is green: `SUCCESS -- Enter = SAVE + next, Z = redo, R = skip, B = back`.
    The taxel panel shows the grip on the gear (both fingers, 29.83 N of hand force). The inputs line now reads `mouse CAPTURED, LOCKED`: the window holds the inputs and the mouse control is still off.*
 4. **Enter** saves. A **loading bar** covers the window while the demo is compressed and sent (the percentage is the real share of the message sent, then "the cluster is writing the file"), then another
    while the next seed loads (that percentage is an estimate from the previous loads: the server does not report the progress of a reset, so it waits at 99 % if this load is slower). The window
@@ -156,7 +157,7 @@ hand's horizontal position and the fingertip's height while it turns (`--pos-lea
    ![The loading bar while the demo is sent to the cluster](../assets/teleop/window_saving.png)
 
    *The window after Enter: the image is dimmed and a bar covers it, `Saving the demo of seed 2051 ...`, at 46 % (4.2 of 9.1 MB sent).*
-5. If you are not happy with an episode: **Z** (same start state) or **R** (next seed). Nothing is written until you press Enter: failed episodes and the ones you skip are not saved.
+5. If you are not happy with an episode: **Z** (same start state), **R** (next seed) or **B** (previous seed). Nothing is written until you press Enter: failed episodes and the ones you skip are not saved.
 
 The server writes `ep_NNNN_seedS.npz` and a line of `index.jsonl` per saved demo. The numbering continues after the files already in the folder, so you can quit and come back (with another `--seed`).
 The `.npz` keys are those of the scripted demos plus the taxels (`docs/demos/demos.md`).

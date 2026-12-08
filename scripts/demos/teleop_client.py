@@ -47,7 +47,7 @@ root there, default demos/isaaclab/Forge<Task>_Robotiq_teleop with <Task> from t
     index.jsonl           one line per saved demo: seed, steps, wall seconds, final offset, max force, ...
 
 then the next seed starts. While the demo is being compressed and sent, and while a seed is being (re)loaded, a loading bar with a percentage covers the window (see LOADING BARS below).
-Not saved: failed episodes, and successes you skip with R / Z (nothing is written
+Not saved: failed episodes, and successes you skip with R / B / Z (nothing is written
 until you press Enter). The numbering ep_NNNN continues after the files already in the folder, so you can quit and
 come back; use another --seed for the next session (the same seed gives the same start state).
 
@@ -89,6 +89,7 @@ until you press M, which hands the peg to the mouse; M again locks it again. M i
     Enter        after a SUCCESS: save the demo on the cluster and start the next seed
     Z            same seed again (discards the current episode: retry the same start state)
     R            next seed (discards the current episode)
+    B            previous seed (discards the current episode; seed - 1, never below 0). A seed that was already saved is not detected: saving it again writes one more file
     M            mouse control on / off: LOCKED at start-up (moving the mouse does nothing), M unlocks it, M locks it again
     Tab          capture / release the mouse (the window)      Esc  quit
 The caps per step (--max-xy-mm, --max-z-mm) are the same order as the scripted demos; the size of a move is
@@ -96,7 +97,7 @@ The caps per step (--max-xy-mm, --max-z-mm) are the same order as the scripted d
 --flip-x / --flip-y / --rotate-deg (the directions are printed at every reset).
 
 LOADING BARS (the window used to freeze without a word during these two waits; both run in a thread while the window draws the bar, nothing else changes):
-    Z / R / Enter  loading a seed: the percentage is an ESTIMATE, the time of the previous loads of this run (the server tells nothing about the progress of a reset); it never shows 100 %
+    Z / R / B / Enter  loading a seed: the percentage is an ESTIMATE, the time of the previous loads of this run (the server tells nothing about the progress of a reset); it never shows 100 %
                    before the seed is loaded, so it waits at 99 % if this one is slower.
     Enter          saving the demo: "compressing" (no percentage), then the REAL share of the message already sent to the server (the message goes in fragments of SEND_CHUNK bytes,
                    the bar follows the fragments handed to the connection, which is a little ahead of what the tunnel has carried), then "the cluster is writing the file".
@@ -821,7 +822,7 @@ def main():
     p.add_argument("--host", default="localhost", help="Local end of the ssh tunnel.")
     p.add_argument("--port", type=int, default=8102, help="Local port of the tunnel (server_port of the YAML, 8102 by default).")
     p.add_argument("--seed", type=int, default=100,
-                   help="Reset seed of the first episode; the next episode (R, or after a save) uses seed + 1, ... "
+                   help="Reset seed of the first episode; the next episode (R, or after a save) uses seed + 1, ... (B goes back to seed - 1). "
                         "Use another value for each session: the same seed gives the same start state.")
     p.add_argument("--out-dir", default=None,
                    help="Folder ON THE CLUSTER where the server writes the demos, relative to the project root there "
@@ -929,7 +930,7 @@ def main():
                 f"up -> ({up[0]:+.2f}, {up[1]:+.2f})")
     print(describe_axes())
     print(f"observation keys: {sorted(session.obs.keys())}")
-    print("episode", session.seed, "started.  Tab = capture the mouse, M = steer with the mouse (locked until then, M again locks it), R = new episode, Esc = quit.")
+    print("episode", session.seed, "started.  Tab = capture the mouse, M = steer with the mouse (locked until then, M again locks it), R = next seed, B = previous seed, Z = same seed, Esc = quit.")
     print(f"long-demo warning: after {args.soft_limit_steps} of the {args.max_steps} steps ({SOFT_LIMIT_FRACTION:.0%} of the episode unless --soft-limit-steps is given)")
 
     grabbed = False
@@ -950,7 +951,7 @@ def main():
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
                     running = False
-                elif event.key in (pygame.K_r, pygame.K_z, pygame.K_RETURN, pygame.K_KP_ENTER):
+                elif event.key in (pygame.K_r, pygame.K_b, pygame.K_z, pygame.K_RETURN, pygame.K_KP_ENTER):
                     if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                         if not session.success:
                             continue                                  # nothing to save yet
@@ -962,19 +963,22 @@ def main():
                         saved_count += int(session.saved)
                         new_seed = session.seed + 1
                     else:
+                        if event.key == pygame.K_b and session.seed <= 0:
+                            print("seed 0 is the first: there is no previous seed")
+                            continue
                         if session.success and not session.saved:
                             print(f"episode {session.seed}: successful but NOT saved (Enter saves it) -- discarded")
-                        new_seed = session.seed if event.key == pygame.K_z else session.seed + 1
+                        new_seed = session.seed if event.key == pygame.K_z else session.seed - 1 if event.key == pygame.K_b else session.seed + 1
                     t_load = time.perf_counter()
                     run_with_loading_bar(pygame, screen, font, big_font, lambda: session.start(new_seed),
-                                         f"Loading seed {new_seed}" + (" again" if event.key == pygame.K_z else "") + " ...", LoadingState(),
+                                         f"Loading seed {new_seed}" + (" again" if event.key == pygame.K_z else " (previous)" if event.key == pygame.K_b else "") + " ...", LoadingState(),
                                          expected_s=statistics.fmean(load_times),
                                          note="estimated from the previous loads (the server does not report the progress of a reset)")
                     load_times.append(time.perf_counter() - t_load)
                     auto = bool(args.continuous)
                     acc[:] = 0
                     latched.clear()
-                    print("episode", session.seed, "started" + (" again (same start state)" if event.key == pygame.K_z else "")
+                    print("episode", session.seed, "started" + (" again (same start state)" if event.key == pygame.K_z else " (previous seed)" if event.key == pygame.K_b else "")
                           + ".   " + describe_axes())
                 elif event.key == pygame.K_TAB:
                     grabbed = not grabbed
@@ -1062,10 +1066,10 @@ def main():
         if session.success and session.saved:
             status, status_colour = "SAVED", GOOD
         elif session.success:
-            status, status_colour = ("SUCCESS -- Enter = SAVE + next seed, Z = redo, R = skip" if args.out_dir
+            status, status_colour = ("SUCCESS -- Enter = SAVE + next, Z = redo, R = skip, B = back" if args.out_dir
                                      else "SUCCESS (recording off) -- R = next seed"), GOOD
         elif session.over:
-            status, status_colour = "episode over -- Z = same seed again, R = next seed", WARN
+            status, status_colour = "episode over -- Z = same seed, R = next, B = previous", WARN
         elif not grabbed and not args.hold:
             status, status_colour = "mouse FREE -- press Tab to take control", WARN
         elif not mouse_on and not auto and not args.hold:
@@ -1118,7 +1122,7 @@ def main():
         y = draw_text(screen, font, 10, y,
                       "Tab capture  mouse/arrows = xy (wrist)  W/S up/down  Q/E turn hand  Shift fine  Ctrl fast  Space wait", DIM)
         draw_text(screen, font, 10, y,
-                  "C auto steps  M mouse on/off  Enter save (after SUCCESS)  Z same seed again  R next seed  Esc quit", DIM)
+                  "C auto steps  M mouse on/off  Enter save (after SUCCESS)  Z same seed  R next  B previous  Esc quit", DIM)
         pygame.display.flip()
 
         # -- pace the loop --
