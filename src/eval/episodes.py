@@ -132,14 +132,16 @@ class TrajectoryHash:
 
 def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_seed: int, batch: int, replan: int, max_steps: int,
               on_episode: Callable[[dict], None], stop: Optional[threading.Event] = None, pad_to: Optional[int] = None,
-              videos: Optional[Mapping[int, Path]] = None, fps: int = 15, trajectory_dir: Optional[Path] = None) -> dict:
+              videos: Optional[Mapping[int, Path]] = None, fps: int = 15, trajectory_dir: Optional[Path] = None, touch_perturber=None) -> dict:
     """One batch: the real reset of round `batch` of `master_seed` in every environment of `env` (a VectorEnvClient with K environments), then the episodes in `episodes` -- {environment index:
     (episode index, episode seed)} -- played together, the other environments held. `on_episode(record)` is called with the record of each episode the moment it ends (the JSONL line,
     minus what the caller adds). The policy's noise for the k-th chunk of an episode is `plan_seed(its seed, k)` (see the top of the file) and the model is called with `pad_to` rows
     (default: all K). `videos`: {environment index: path} of the episodes to film. Raises EvalAborted when `stop` is set (what has ended has been reported; the rest is dropped) and
     RuntimeError when an episode did not end within `max_steps`. Returns {"wall_s", "steps_run", "plans"} of the batch.
     `trajectory_dir`: the folder where the step-by-step record of every episode is written, as `trajectory_name(episode)`, before its record is reported (`write_trajectory`); the record
-    then names the file in `trajectory`. None (default): nothing is recorded and nothing changes."""
+    then names the file in `trajectory`. None (default): nothing is recorded and nothing changes.
+    `touch_perturber` (src/touch/perturb.py `TactilePerturber`): the policy is given taxels altered the way that perturber says, per episode: the pads that are dead, the gains and the noise level
+    of an episode are a function of the episode's seed alone, so every model sees the same sensor failures on the same episode. None (default): the taxels as the server sends them."""
     k = env.num_envs
     bad = [e for e in episodes if not 0 <= int(e) < k]
     if not episodes or bad:
@@ -194,7 +196,8 @@ def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_se
     active[list(hashers)] = True
     out = run_rollout(env, policy, steps=max_steps, replan=replan, seed=int(master_seed), round_id=int(batch), active=active,
                       row_seeds=lambda e, j: plan_seed(seeds.get(e, 0), j), pad_to=pad_to, on_step=on_step, on_env_done=on_env_done,
-                      record_series=trajectory_dir is not None)
+                      record_series=trajectory_dir is not None,
+                      obs_filter=touch_perturber.episode_filter(seeds) if touch_perturber is not None else None)
     if not out["all_done"]:
         missing = sorted(set(hashers) - set(done_records))
         raise RuntimeError(f"episodes {[episodes[e][0] for e in missing]} (batch {batch}) did not end within {max_steps} steps: is the server's max_steps_per_episode larger than the protocol's?")
@@ -314,7 +317,8 @@ def summarize(label: str, step: int, records: Mapping[int, dict], seeds: Sequenc
 
 # -- the protocol: what may not change between two runs on the same output folder ---------------------------------------------------------
 PROTOCOL_FILE = "eval_protocol.json"
-FROZEN_PROTOCOL = ("master_seed", "replan", "max_steps", "num_envs", "model_batch", "model_cfg", "norm_stats_sha", "task", "recipe")
+FROZEN_PROTOCOL = ("master_seed", "replan", "max_steps", "num_envs", "model_batch", "model_cfg", "norm_stats_sha", "task", "recipe",
+                   "touch_perturb", "touch_stats_sha")            # the last two are only in a protocol that has them (altered taxels, an `input: constant` model): absent = None on both sides
 
 
 def check_protocol(saved: Mapping[str, Any], now: Mapping[str, Any]) -> None:

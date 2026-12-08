@@ -43,6 +43,12 @@ gripper_effort (T+1,) and tactile (T+1, 2, 7, 4); actions (T, 8), plan_index (T,
 policy saw BEFORE action t, the last row is the state after the last action: rows 0..T-1 line up with `actions` the way the demonstration files do (docs/demos/demos.md), under the same names. No
 image. It changes no episode and no result (not part of the protocol): the same folder can be evaluated with and without it, but an episode played without it has no file.
 
+Altered taxels (docs/studies/touch_experiments.md). `--touch-perturb NAME --touch-stats assets/touch_stats/<task>/<set>.json` gives the policy taxels altered the way a worn or different
+sensor would read them (src/touch/perturb.py: noise_0.1, noise_0.3, gain_10, gain_30, dead_10, dead_25, finger_off; clean = none), per episode: the dead pads and the gains of an episode are fixed for
+the whole episode and are a function of the episode's seed and `--touch-perturb-seed` alone, so every model is evaluated against the same sensor failures on the same episodes. The condition, the statistics
+file (its sha256) and the seed are in the protocol: ONE condition per --output-dir (e.g. <run>/eval_500_dead_25). The trajectories, the videos and the progress are what the environment sent, not what
+the policy was given. A model that does not read the taxels as they are (no taxels, `input: zeros` or `constant`) is refused: its evaluation would be the unaltered one again.
+
 Output (--output-dir, default <run>/eval): eval_protocol.json (what the results were made with, and one entry per attempt), episode_seeds.json, results/<step>.jsonl and .json,
 locks/ (the locks above), eval.lock (held shared by every evaluation, see acquire_step_locks), logs/server_<step>.log, videos/<step>/ with --save-videos, trajectories/<step>/ with
 --save-trajectories; curve.json / curve.png / curve.pdf in --curve-dir (default: the output folder).
@@ -50,6 +56,7 @@ locks/ (the locks above), eval.lock (held shared by every evaluation, see acquir
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
@@ -70,6 +77,9 @@ from src.eval import episodes as E
 from src.eval.curve import write_curve
 from src.eval.sweep import Job, Sweep, gpu_name, kill_all_servers, make_server_factory
 from src.models.interface import ROOT, norm_stats_source
+from src.models.settings import parse_model_settings
+from src.touch import perturb as perturb_mod
+from src.touch import stats as touch_stats_mod
 
 RECIPE = "batched-v1"                        # K environments per server, one reset per checkpoint, pi0.5 noise per (episode, chunk), model batch of K, fresh server per checkpoint
 DEFAULT_ENVS_PER_SERVER = 100
@@ -171,6 +181,44 @@ def build_protocol(args, run_dir: Path, model_cfg: dict, task: dict) -> dict:
 
 def file_sha(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def touch_setup(args, model_cfg: dict):
+    """(entries of the protocol, the TactilePerturber or None) for what the evaluation does with touch (docs/studies/touch_experiments.md):
+      * a model with `input: constant` reads its constant from a touch statistics file: its sha256 is in the protocol (`touch_stats_sha`), the file must be there;
+      * `--touch-perturb NAME` (a preset of src/touch/perturb.py) alters the taxels the policy is given, per episode, with the standard deviations of `--touch-stats`: the condition, the file
+        and the seed are in the protocol (`touch_perturb`), so a folder holds one condition and never a mix. Refused for a model that does not read the taxels as they are (it would
+        be a wasted evaluation of an unchanged policy). Without them nothing is added: the protocols of earlier evaluations stay valid."""
+    settings = parse_model_settings(model_cfg)
+    extra: dict = {}
+    constants = {}
+    for name, spec in settings.touch_specs.items():
+        if spec.input == "constant":
+            path = touch_stats_mod.resolve(spec.touch_stats)
+            if not path.is_file():
+                raise SystemExit(f"touch statistics not found: {path} ({name}.touch_stats of the run's model YAML)")
+            constants[name] = file_sha(path)
+    if constants:
+        extra["touch_stats_sha"] = constants
+    perturber = None
+    if args.touch_perturb:
+        spec = settings.action_head.touch
+        if not (spec.use_tactile and spec.input in ("real", "shuffled")):
+            raise SystemExit("--touch-perturb alters the taxels the policy reads, and this model does not read them as they are (no taxels, or `input: zeros` / `constant`): the evaluation would "
+                             "be the unaltered policy again")
+        if not args.touch_stats:
+            raise SystemExit("--touch-perturb needs --touch-stats, the touch statistics file of the demonstrations (python -m scripts.demos.compute_touch_stats)")
+        try:
+            condition = perturb_mod.preset(args.touch_perturb)
+            path = touch_stats_mod.resolve(args.touch_stats)
+            perturber = perturb_mod.TactilePerturber.from_stats(condition, path, args.touch_perturb_seed)
+        except (ValueError, FileNotFoundError) as e:
+            raise SystemExit(str(e))
+        extra["touch_perturb"] = {"name": args.touch_perturb, "condition": dataclasses.asdict(condition), "stats": str(path), "stats_sha": file_sha(path),
+                                  "seed": int(args.touch_perturb_seed)}
+    elif args.touch_stats:
+        raise SystemExit("--touch-stats is for --touch-perturb")
+    return extra, perturber
 
 
 def norm_stats_path(model_cfg: dict) -> Optional[Path]:
@@ -361,6 +409,10 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true", help="set aside the results of the selected checkpoints (.prev1, ...) and evaluate them from scratch")
     ap.add_argument("--dry-run", action="store_true", help="print what would be evaluated and what is already done; load nothing")
     ap.add_argument("--ready-timeout", type=float, default=1800.0, help="seconds an env server may take to start (default 1800)")
+    ap.add_argument("--touch-perturb", metavar="NAME", help=f"alter the taxels the policy is given, per episode (src/touch/perturb.py): one of {list(perturb_mod.PRESETS)}. Needs --touch-stats and a model that reads "
+                                                            "the taxels; use ONE --output-dir per condition (it is in the protocol)")
+    ap.add_argument("--touch-stats", metavar="FILE", help="touch statistics file (assets/touch_stats/<task>/<set>.json) whose standard deviations scale the noise of --touch-perturb")
+    ap.add_argument("--touch-perturb-seed", type=int, default=0, help="seed of the alterations (default 0): the same seed gives every model the same sensor failures on the same episode")
     args = ap.parse_args(argv)
 
     run_dir = find_run_dir(args.run)
@@ -388,6 +440,8 @@ def main(argv=None) -> int:
         raise SystemExit("--envs-per-server must be at least 1")
     task = task_settings(task_config, args.env_set, args.envs_per_server)
     protocol = build_protocol(args, run_dir, model_cfg, task)
+    touch_extra, perturber = touch_setup(args, model_cfg)
+    protocol.update(touch_extra)
     norm = check_norm_stats(model_cfg, jobs)
     protocol_path = output_dir / E.PROTOCOL_FILE
     saved = json.loads(protocol_path.read_text()) if protocol_path.exists() else None
@@ -409,6 +463,10 @@ def main(argv=None) -> int:
     else:
         print(f"normalisation statistics: {norm['source']} (sha256 {norm['sha256'][:12]}), identical to the copy saved in {len(norm['verified'])} checkpoint(s) to evaluate, "
               f"as in the SFT")
+    if perturber is not None:
+        print(f"touch perturbation: {args.touch_perturb} = {perturber.describe()}")
+    if "touch_stats_sha" in touch_extra:
+        print(f"touch: constant input from {sorted(touch_extra['touch_stats_sha'])} (statistics file sha256 in the protocol)")
     for j in jobs:
         where = "initial state of the run" if j.checkpoint is None else str(j.checkpoint.relative_to(run_dir))
         print(f"  step {j.step:>6}: {done[j.label]:>4}/{len(seeds)} episodes done   ({where})")
@@ -486,7 +544,7 @@ def main(argv=None) -> int:
                   server_factory=make_server_factory(task_config, args.env_set, output_dir / "logs", num_envs=args.envs_per_server),
                   attempt=attempt, gpu=gpu, stop=stop, on_complete=on_complete, video_dir=video_dir, ready_timeout_s=args.ready_timeout, say=say,
                   master_seed=args.seed, envs_per_server=args.envs_per_server, video_episodes=args.video_episodes,
-                  trajectory_dir=output_dir / E.TRAJECTORY_DIR if args.save_trajectories else None)
+                  trajectory_dir=output_dir / E.TRAJECTORY_DIR if args.save_trajectories else None, touch_perturber=perturber)
     result = sweep.run()
     try:
         write_curve_locked(results_dir, curve_dir, output_dir, title, run_dir.name)

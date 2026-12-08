@@ -46,8 +46,11 @@ import yaml
 
 from src.algos import demos as demos_mod
 from src.algos import sft as sft_mod
+from src.envs import protocol as P
 from src.models.interface import ROOT, apply_overrides, load_model_cfg, norm_stats_source
 from src.models.settings import FAMILIES_WITH_ACTION_HEAD, parse_model_settings
+from src.touch import perturb as perturb_mod
+from src.touch import stats as touch_stats_mod
 
 
 def parse_assignments(items: Optional[List[str]]) -> Dict[str, object]:
@@ -166,10 +169,39 @@ def stats_description(model_cfg: dict) -> str:
     return str(file)
 
 
+def check_touch_files(cfg, model_cfg: dict, train) -> List[str]:
+    """What the touch settings of a run need, checked before anything heavy is loaded (a file that is not there stops the command; the lines it returns go in the dry run):
+    the touch statistics file of an `input: constant` component, and, with `touch_perturb`, its statistics file, a model that reads the taxels as they are, and
+    demonstrations that hold them."""
+    lines = []
+    settings = parse_model_settings(model_cfg)
+    for name, spec in settings.touch_specs.items():
+        if spec.input == "constant":
+            path = touch_stats_mod.resolve(spec.touch_stats)
+            if not path.is_file():
+                raise SystemExit(f"touch statistics not found: {path} ({name}.touch_stats). Write it with python -m scripts.demos.compute_touch_stats --demos-dir <the demonstrations> --output {spec.touch_stats}")
+            lines.append(f"touch: {name} gets a constant (the mean of each channel, {path})")
+    if cfg.touch_perturb is not None:
+        spec = settings.action_head.touch
+        if not (spec.use_tactile and spec.input == "real"):
+            raise SystemExit("`touch_perturb` alters the taxels the model reads: the action head needs use_tactile: true and input: real (a model that does not read them would train on a "
+                             "perturbation it never sees)")
+        if P.TACTILE not in train.keys:
+            raise SystemExit("`touch_perturb` needs the taxels in the demonstrations (the `tactile` array of the .npz files)")
+        path = touch_stats_mod.resolve(cfg.touch_perturb["stats"])
+        if not path.is_file():
+            raise SystemExit(f"touch statistics not found: {path} (touch_perturb.stats). Write it with python -m scripts.demos.compute_touch_stats --demos-dir <the demonstrations> --output {cfg.touch_perturb['stats']}")
+        lines.append(f"touch: the taxels are altered during the training, {perturb_mod.RandomPerturbation(**{k: v for k, v in cfg.touch_perturb.items() if k != 'stats'}).describe()}; "
+                     f"noise in units of the standard deviations of {path}")
+    return lines
+
+
 def print_dry_run(train, val, cfg, model_cfg, mode) -> None:
     info = train.describe()
     print(f"model {model_cfg['name']} ({model_cfg['family']}), horizon {train.horizon}, {mode}")
     print(f"normalisation statistics: {stats_description(model_cfg)}")
+    for line in check_touch_files(cfg, model_cfg, train):
+        print(line)
     print(f"training set: {info['episodes']} episodes, {info['steps']} steps (min / mean / max per episode: {info['steps_per_episode']}), "
           f"{info['bytes'] / 2**30:.2f} GiB in memory")
     print(f"  observation keys: {info['keys']}\n  prompts: {info['prompts']}")
@@ -253,6 +285,8 @@ def main(argv=None) -> int:
         print(f"run folder: {run_dir}" + (" (EXISTS: choose another name)" if run_dir.exists() else ""))
         return 0
 
+    for line in check_touch_files(cfg, model_cfg, train):                  # a missing statistics file stops the run here, before the model is loaded
+        print(line, flush=True)
     enable_compilation_cache()
     from src.models import load_model
     if not args.resume and run_dir.exists():

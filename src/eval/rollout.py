@@ -53,7 +53,8 @@ def series_arrays(rows: List[dict], actions: List[np.ndarray], plan_index: List[
 def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
                 on_step: Optional[Callable[[int, object, List[int]], None]] = None, *, round_id: int = 0, active: Optional[Sequence[bool]] = None,
                 row_seeds: Optional[Callable[[int, int], int]] = None, pad_to: Optional[int] = None,
-                on_env_done: Optional[Callable[[int, dict], None]] = None, record_series: bool = False) -> dict:
+                on_env_done: Optional[Callable[[int, dict], None]] = None, record_series: bool = False,
+                obs_filter: Optional[Callable[[dict, Sequence[int]], dict]] = None) -> dict:
     """One round (one episode per environment) driven by `policy` (src/models/interface.py: one batched call for the environments that
     need a new chunk). `env` is a VectorEnvClient. A chunk is executed `replan` steps, then the model is called again from the new
     observation. Stops at `steps` steps or when every episode has ended. auto_reset is off: nothing starts by itself.
@@ -67,7 +68,10 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
     ACTIVE episode has ended.
     `row_seeds(env, k)` -> the seed of the sampling noise of the k-th plan (0-based) of environment `env` (`VLAPolicy.plan(row_seeds=...)`); `pad_to`: the batch size
     of every model call (`VLAPolicy.plan(pad_to=...)`). `on_env_done(env, summary)` is called when the episode of an environment ends, with its entry of `envs`.
-    `record_series`: every playing environment's readings and actions at every step (`series_arrays`) go in its entry as `series`. Off by default: the entries are then what they always were."""
+    `record_series`: every playing environment's readings and actions at every step (`series_arrays`) go in its entry as `series`. Off by default: the entries are then what they always were.
+    `obs_filter(obs, steps_done)`: what stands between the environment and the policy (the alterations of the taxels, src/touch/perturb.py `EpisodeFilter`): the observation the policy is
+    given is its result, `steps_done[e]` being the steps environment e has taken. What is recorded (the series, the progress, the videos) is what the environment sent. None (default): the
+    policy sees the observation as the server sent it."""
     n, prompt = env.num_envs, env.spec.prompt
     semantics = policy.info.output_semantics
     replan = max(1, min(int(replan), policy.info.action_horizon))
@@ -123,7 +127,8 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
             if pad_to is not None:
                 kwargs["pad_to"] = pad_to
             t_call = time.monotonic()
-            obs_in = with_previous_target(res.obs, actions, [len(x) for x in track]) if getattr(policy, "uses_previous_target", False) else res.obs
+            seen = obs_filter(res.obs, [len(x) for x in track]) if obs_filter is not None else res.obs
+            obs_in = with_previous_target(seen, actions, [len(x) for x in track]) if getattr(policy, "uses_previous_target", False) else seen
             plan = policy.plan(take(obs_in, need), prompt, **kwargs)
             wall_ms = 1e3 * (time.monotonic() - t_call)           # includes the conversions around the model call
             valid = getattr(policy, "last_valid", None)

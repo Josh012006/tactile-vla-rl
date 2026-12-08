@@ -102,6 +102,7 @@ class DemoSet:
         self.episode_of = np.repeat(np.arange(len(episodes)), lengths)                  # (N,) episode of every row
         first = np.concatenate([[0], np.cumsum(lengths)[:-1]])
         self.last_row = np.repeat(first + lengths - 1, lengths)                           # (N,) last row of the row's own episode
+        self.step_of = np.arange(int(lengths.sum())) - np.repeat(first, lengths)           # (N,) step of every row inside its own episode
         self.obs = {k: np.concatenate([ep.obs[k] for ep in episodes]) for k in sorted(keys)}
         self.actions = np.concatenate([ep.actions for ep in episodes])                    # (N, 8)
         self.prompts = [ep.prompt for ep in episodes]
@@ -118,11 +119,17 @@ class DemoSet:
         rows = np.asarray(rows)
         return np.minimum(rows[:, None] + np.arange(self.horizon)[None, :], self.last_row[rows][:, None])
 
-    def sample(self, rows: Sequence[int]) -> Tuple[Dict[str, np.ndarray], List[str], np.ndarray]:
-        """(observation dict with B rows, one prompt per row, target chunks (B, horizon, 8) in the env's action space)."""
+    def sample(self, rows: Sequence[int], perturber=None, draw: int = 0) -> Tuple[Dict[str, np.ndarray], List[str], np.ndarray]:
+        """(observation dict with B rows, one prompt per row, target chunks (B, horizon, 8) in the env's action space).
+        `perturber` (src/touch/perturb.py, `TactilePerturber`): the taxels of the rows are altered, the same way for all the rows of one episode in one `draw` (the training
+        epoch), whatever the batch: the sensor of an episode is wrong in one way for the whole episode. The demonstrations themselves are not changed."""
         rows = np.asarray(rows, dtype=np.int64)
-        return ({k: v[rows] for k, v in self.obs.items()}, [self.prompts[e] for e in self.episode_of[rows]],
-                self.actions[self.chunk_rows(rows)])
+        obs = {k: v[rows] for k, v in self.obs.items()}
+        if perturber is not None:
+            if P.TACTILE not in obs:
+                raise KeyError(f"the touch perturbation needs the taxels, and these demonstrations hold none ({self.episodes[0].source})")
+            obs[P.TACTILE] = perturber.apply(obs[P.TACTILE], self.episode_of[rows], self.step_of[rows], draw)
+        return obs, [self.prompts[e] for e in self.episode_of[rows]], self.actions[self.chunk_rows(rows)]
 
     def describe(self) -> dict:
         lengths = np.bincount(self.episode_of)

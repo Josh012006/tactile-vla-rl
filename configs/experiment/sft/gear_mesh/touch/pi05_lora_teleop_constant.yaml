@@ -1,0 +1,35 @@
+# E4 (constant instead of the taxels): SFT of pi0.5 with LoRA on the FORGE GearMesh teleoperated demonstrations (the first 50 episodes of the folder), WITH TOUCH.
+# What this run does: the action head has the same touch module as E2 but is given, at every step, a CONSTANT: the mean of each taxel over the demonstrations (after the map sign(x) * log1p(|x|)). The signal is there but carries no information; the model and its parameters are E2's.
+# Compared with: E2 teleop (information, with the capacity of the module held fixed). The experiment is described in docs/studies/touch_experiments.md.
+# Everything but touch is the no-touch SFT configs/experiment/sft/gear_mesh/pi05_lora_teleop.yaml: same demonstrations, same normalisation statistics, same recipe (configs/algo/sft.yaml), same seed. Touch enters the action head only
+# (tokens in front of the action expert, docs/touch/touch.md); the model is configs/model/pi05.yaml, loaded with `load: weight_loader` (the touch encoder is new).
+# Normalisation statistics: those of THIS run's demonstrations over 16-step chunks (assets/norm_stats/gear_mesh/pi05_teleop), the file the no-touch run uses: a touch run does not change the
+# normalisation of the actions (docs/algos/sft.md, section 2b). The checkpoints carry them; an evaluation or an RL run that loads one must use the same `norm_stats` block (model_set below).
+# Needs assets/touch_stats/gear_mesh/teleop.json: the constant each taxel is given (its mean over the demonstrations). Write it first (no GPU, no model):
+#   python -m scripts.demos.compute_touch_stats --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --output assets/touch_stats/gear_mesh/teleop.json --max-episodes 50
+# NOT MEASURED YET with touch: the time of a run (without touch: 4001 steps, about 10 h on an L40S).
+#
+#   sbatch --time=12:00:00 jobs/job_sft_lora.sh --experiment configs/experiment/sft/gear_mesh/touch/pi05_lora_teleop_constant.yaml                   [--set seed=43 | --set seed=44 for the other seeds]
+#   continue it:  sbatch --time=12:00:00 jobs/job_sft_lora.sh --resume runs/sft/gear_mesh/gear_mesh_pi05_lora_teleop_constant_seed42
+#   evaluate it:  sbatch --time=06:00:00 jobs/job_eval_sft.sh --run runs/sft/gear_mesh/gear_mesh_pi05_lora_teleop_constant_seed42 --n-episodes 500 --seed 42 --output-dir runs/sft/gear_mesh/gear_mesh_pi05_lora_teleop_constant_seed42/eval_500_traj --save-trajectories
+# Output: runs/sft/gear_mesh/gear_mesh_pi05_lora_teleop_constant_seed42/
+name: gear_mesh_pi05_lora_teleop_constant_seed42
+description: "pi0.5 LoRA SFT, GearMesh, teleoperated demonstrations, constant instead of the taxels, normalisation statistics of its own demonstrations"
+model: pi05
+full: false
+task: configs/task/gear_mesh_forge.yaml         # recorded in the run's config.json: the evaluation and the RL use this env YAML; also checks the prompt of the demonstrations against it
+demos:
+  - demos/isaaclab/ForgeGearMesh_Robotiq_teleop
+set:
+  output_root: runs/sft/gear_mesh
+  num_demos: 50                    # the first 50 episodes of the folder, as the no-touch run (the normalisation statistics are computed on the same 50), written here so that the file says it
+  seed: 42                         # the SFT seed, really used by the training: LoRA initialisation, order of the rows, noise; the other seeds are `--set seed=43` / `--set seed=44`
+model_set:                       # touch: the taxels; written for both components so that the file says what each one gets
+  vlm.use_tactile: false
+  vlm.use_force: false
+  action_head.use_tactile: true
+  action_head.use_force: false
+  action_head.input: constant
+  action_head.touch_stats: assets/touch_stats/gear_mesh/teleop.json      # the constant is the mean of each channel over the demonstrations (after the map), from this file
+  norm_stats.dir: assets/norm_stats/gear_mesh            # <dir>/<asset_id>/norm_stats.json
+  norm_stats.asset_id: pi05_teleop

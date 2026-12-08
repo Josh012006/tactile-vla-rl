@@ -179,6 +179,8 @@ Thresholds, bin grids and floors are fixed in the extraction code before any ana
 
 Design: the same demonstrations, seeds, start states and evaluation, with and without tactile and force input to the model; outcomes are paired by start state and episode seed.
 
+The runs, the controls (taxels only, forces only, a constant, shuffled, trained with altered taxels), the altered evaluation, the per-task description and how each result is read are in `docs/studies/touch_experiments.md`; this section keeps the expectations by failure class.
+
 1. *Per-episode effect.* For each start state, the difference of outcomes (with minus without tactile), in {-1, 0, +1}; the transition from the failure class without tactile to the outcome with tactile.
 2. *Pre-specified expectations* (to be confirmed or refuted, not results):
 
@@ -229,5 +231,6 @@ Fixed before the analysis: the failure classifier and its thresholds, the primar
 | PegInsert evaluations with step-by-step record (`eval_500_traj`, 18 runs × 21 checkpoints, 500 episodes) | done; three pi0-FAST checkpoints (teleop seed 42 steps 0 and 2200, noisy seed 44 step 1800) were re-run after a server change with the task YAML of commit `0d84ba9` (`--task-config`): the recorded protocol is identical, the attempts of `eval_protocol.json` carry the later commit |
 | GearMesh, NutThread demonstrations | environments added; scripted and noisy collection not available yet; 50 teleoperated demonstrations per task planned |
 | PegInsert run-level analysis (step 3): table of runs, confirmatory contrasts | done, section 5.1 (`scripts/study/runs_table.py`, `scripts/study/contrasts.py`) |
+| Stage 2 (touch): 72 configs per task written, controls and alterations implemented | `docs/studies/touch_experiments.md`; no run made |
 | Failure classifier, property extraction | not written |
 | Level C | decided after levels A and B |

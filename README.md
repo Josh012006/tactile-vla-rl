@@ -33,7 +33,7 @@ demonstrations (scripted / noisy / teleop, 50 episodes each)         docs/demos/
 | `src/models/` | model interface, YAML settings, openpi config and loading, `OpenPIPolicy` (pi0.5, pi0-FAST) |
 | `src/algos/` | `sft.py`, `demos.py` (SFT); `rl_*.py` (candidate sampler and cache, critic, replay buffer, action optimisation, critic update, rollouts, distillation, the run loop); `tracking.py` (wandb) |
 | `src/eval/` | rollout loop over K environments, episode seeds and logs, sweep over checkpoints, curves, videos |
-| `src/touch/` | which touch signals a component sees and the vector built from them |
+| `src/touch/` | which touch signals a component sees and the vector built from them; touch statistics; alterations of the taxels |
 | `configs/` | `algo/{sft,rl}.yaml` (defaults), `model/{pi05,pi0_fast}.yaml`, `task/peg_insert_forge.yaml`, `experiment/{sft,rl}/` (one file = one run) |
 | `scripts/` | command-line entry points: `sft.py`, `rl.py`, `eval_sft.py`, `eval_rl.py`, `plot_rl_curves.py`, `compare_eval_paired.py`, `fetch_models.py`, `setup_isaac_venv.sh`, `demos/`, probes (`probe_*.py`) |
 | `jobs/` | Slurm scripts (`job_sft_lora.sh`, `job_rl_best_of_n.sh`, `job_rl_parl.sh`, `job_eval_sft.sh`, `job_eval_rl.sh`, `job_demos.sh`, `env_server.sh`, probes) |
@@ -196,6 +196,7 @@ Some tests need the `vla` group (`tests/test_openpi_policy.py` runs the real tra
 | `docs/models/pi05.md`, `docs/models/pi0_fast.md` | the two models: inputs, outputs, parameters, LoRA, settings |
 | `docs/algos/sft.md` | the SFT: data, normalisation statistics, loop, checkpoints, resume, measurements |
 | `docs/eval/sft_eval.md` | the evaluation protocol: fixed episodes, K environments per server, determinism, resume |
+| `docs/studies/` | one document per study question: `q1_demo_properties.md` (demonstration types), `touch_experiments.md` (touch: the six runs per task, controls, altered taxels, how results are read) |
 | `docs/algos/rl.md` | Best-of-N and PA-RL: algorithm, every value with its source (paper / decision / choice), metrics, costs, open points, implementation |
 
 ## Status
