@@ -142,6 +142,7 @@ Usage (server of the task already running, started as above):
     sbatch jobs/job_demos.sh collect --task nut_thread --out demos/isaaclab/ForgeNutThread_Robotiq_scripted --num-episodes 50
 """
 import argparse
+import copy
 import json
 import time
 from pathlib import Path
@@ -1195,6 +1196,10 @@ def main(argv=None):
     p.add_argument("--turn-press-floor-mm", type=float, default=TURN_PRESS_FLOOR_MM,
                    help="NutThread only: no press once the offset z is below minus this (mm): the pads of the hand touch the base of the bolt at about -7.4 mm.")
     p.add_argument("--save-failures", action="store_true", help="Also save failed attempts (as fail_*.npz).")
+    p.add_argument("--fallback-pitch-deg", type=float, default=0.0,
+                   help="GearMesh only, with the blind search (--pitch-deg 0): a seed whose attempt FAILS is played once more, from the same start state, with the yaw alignment (--pitch-deg set to this, 9 for the Factory gears) "
+                        "and everything else unchanged. Pilots of 7 Dec. 2026: the blind search meshed 100 and 103, not 104; the aligned rock meshed 104, not 100 and 103. The log and index.jsonl say which method each "
+                        "attempt used (`method`: blind / aligned); the failed blind attempt is in index.jsonl with `file: null` (and FAIL_seedN_blind.mp4 with --video-dir). 0 = off (default).")
     p.add_argument("--align-tol-mm", type=float, default=ALIGN_TOL_MM,
                    help="xy error (mm) below which `align` is done and `insert` starts.")
     p.add_argument("--cmd-gain", type=float, default=1.0,
@@ -1228,6 +1233,12 @@ def main(argv=None):
     quota = {"clean": args.num_episodes - n_noisy, "noisy": n_noisy}      # successful demos wanted of each kind
     out = Path(args.out or f"demos/isaaclab/{TASK_DIRS[args.task]}")
     rng = np.random.default_rng(args.seed)
+    fallback_args = None                                  # the arguments of the second try of a failed GearMesh seed (--fallback-pitch-deg)
+    if args.fallback_pitch_deg > 0:
+        if args.task != "gear_mesh" or args.pitch_deg > 0:
+            raise SystemExit("--fallback-pitch-deg is for GearMesh with the blind search: --task gear_mesh and --pitch-deg 0")
+        fallback_args = copy.copy(args)
+        fallback_args.pitch_deg = args.fallback_pitch_deg
 
     prompt = env.prompt
 
@@ -1274,20 +1285,32 @@ def main(argv=None):
             kind = min((k for k in quota if kinds[k]["ok"] < quota[k]), key=lambda k: kinds[k]["ok"] / quota[k])
             noisy = kind == "noisy"
             kinds[kind]["tried"] += 1
-            t0 = time.time()
-            arrays, info, video = run_episode(env, seed, geom, args, rng, noisy=noisy)
-            tag = "OK  " if info["success"] else "FAIL"
-            extra = f"  [noisy: {info['noise_steps']} noise steps]" if noisy else ""
-            if "search_steps" in info and (info["search_steps"] or info["search_hops"] or info["search_retreats"] or info["sweeps"]):
-                extra += f"  searched {info['search_steps']} steps, yaw {info['search_range_deg'][0]:+.0f} to {info['search_range_deg'][1]:+.0f} deg, {info['search_retreats']} retreat(s), {info['sweeps']} sweep(s) ({info.get('sweep_blocks', 0)} legs cut short, window moved {info.get('window_shift_deg', 0.0):+.1f} deg by the {info.get('window_followed')} gear),{info['search_hops']} hop(s) ({info['search_hops_lifted']} lifted)" + (", gave up" if info["search_gave_up"] else "") + (f" | rock {info['rock_legs']} legs ({info['rock_blocked_legs']} blocked), reached cw {info['rock_reach_cw_deg']:+.1f} / ccw {info['rock_reach_ccw_deg']:+.1f} deg, {info['rock_rounds']} round(s)" if "rock_legs" in info else "") + f"  grasp {info['grasp_offset_mm']} mm, tilt {info['held_tilt_deg']} deg"
-            if "turned_deg" in info:
-                extra += f"  hand turned {info['turned_deg']:+.0f} deg in {info['turn_steps']} steps"
-            print(f"[{tag}] seed {seed:4d}  {info['steps']:3d} steps  final offset (mm) {info['final_offset_mm']}"
-                  f"  max|F| {info['max_force_N']:.1f} N  gripper drift {info['gripper_drift_mm']:.2f} mm"
-                  f"  waypoints {info['waypoint_entered_at_step']}  clipped {info['clipped_steps']}{extra}"
-                  f"  ({time.time() - t0:.0f}s)")
-            if "ground_truth" in info:
-                print(info["ground_truth"])
+            runs = [("blind", args)] + ([("aligned", fallback_args)] if fallback_args is not None else [])      # a failed seed is played once more, aligned (--fallback-pitch-deg)
+            for r, (method, run_args) in enumerate(runs):
+                t0 = time.time()
+                arrays, info, video = run_episode(env, seed, geom, run_args, rng, noisy=noisy)
+                if fallback_args is not None:
+                    info["method"] = method
+                tag = "OK  " if info["success"] else "FAIL"
+                extra = f"  [noisy: {info['noise_steps']} noise steps]" if noisy else ""
+                extra += f"  [{method}]" if fallback_args is not None else ""
+                if "search_steps" in info and (info["search_steps"] or info["search_hops"] or info["search_retreats"] or info["sweeps"]):
+                    extra += f"  searched {info['search_steps']} steps, yaw {info['search_range_deg'][0]:+.0f} to {info['search_range_deg'][1]:+.0f} deg, {info['search_retreats']} retreat(s), {info['sweeps']} sweep(s) ({info.get('sweep_blocks', 0)} legs cut short, window moved {info.get('window_shift_deg', 0.0):+.1f} deg by the {info.get('window_followed')} gear),{info['search_hops']} hop(s) ({info['search_hops_lifted']} lifted)" + (", gave up" if info["search_gave_up"] else "") + (f" | rock {info['rock_legs']} legs ({info['rock_blocked_legs']} blocked), reached cw {info['rock_reach_cw_deg']:+.1f} / ccw {info['rock_reach_ccw_deg']:+.1f} deg, {info['rock_rounds']} round(s)" if "rock_legs" in info else "") + f"  grasp {info['grasp_offset_mm']} mm, tilt {info['held_tilt_deg']} deg"
+                if "turned_deg" in info:
+                    extra += f"  hand turned {info['turned_deg']:+.0f} deg in {info['turn_steps']} steps"
+                print(f"[{tag}] seed {seed:4d}  {info['steps']:3d} steps  final offset (mm) {info['final_offset_mm']}"
+                      f"  max|F| {info['max_force_N']:.1f} N  gripper drift {info['gripper_drift_mm']:.2f} mm"
+                      f"  waypoints {info['waypoint_entered_at_step']}  clipped {info['clipped_steps']}{extra}"
+                      f"  ({time.time() - t0:.0f}s)")
+                if "ground_truth" in info:
+                    print(info["ground_truth"])
+                if info["success"] or r == len(runs) - 1:
+                    break
+                if video_dir:                                                      # the failed first try: its video and its line of the index, then the second try
+                    write_video(video_dir / f"{tag.strip()}_seed{seed}_{method}{'_noisy' if noisy else ''}.mp4", video, args.video_fps)
+                index.write(json.dumps({**info, "file": None}) + "\n")
+                index.flush()
+                print(f"       seed {seed}: the {method} attempt failed, again with --pitch-deg {fallback_args.pitch_deg:g}")
             if info["success"]:
                 fname = f"ep_{args.index_start + saved:04d}_seed{seed}{'_noisy' if noisy else ''}.npz"
                 taken = sorted(out.glob(f"ep_{args.index_start + saved:04d}_*.npz"))

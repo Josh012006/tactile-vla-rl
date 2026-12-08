@@ -954,3 +954,33 @@ def test_the_demo_norm_stats_take_the_chunk_length_of_the_model(tmp_path):
     assert state.shape == (24, 8) and chunks.shape == (24 * 16, 8)
     _, short = cns.read_demos(files, 10)                       # pi0-FAST: 10 steps, offsets from the chunk-start state too
     assert short.shape == (24 * 10, 8)
+
+
+def test_a_failed_blind_seed_is_played_again_with_the_yaw_alignment(monkeypatch, tmp_path, capsys):
+    """--fallback-pitch-deg: pilots of 7 Dec. 2026, the blind search and the aligned rock mesh different seeds. A seed whose blind attempt fails is played once more with --pitch-deg."""
+    use_fake(monkeypatch, FakeStuckGearEnv)
+    calls = []
+
+    def staged(env, seed, geom, args, rng, noisy=False):                                             # the episode itself is not what is tested: seed 11 fails blind and meshes aligned
+        calls.append((seed, args.pitch_deg))
+        ok = not (seed == 11 and args.pitch_deg == 0)
+        info = {"seed": seed, "success": ok, "steps": 5, "final_offset_mm": [0.0, 0.0, 0.0], "max_force_N": 1.0, "gripper_drift_mm": 0.0,
+                "waypoint_entered_at_step": {}, "clipped_steps": 0}
+        return {"actions": np.zeros((5, 8))}, info, []
+
+    monkeypatch.setattr(collect, "run_episode", staged)
+    out = tmp_path / "fallback"
+    collect.main(["--task", "gear_mesh", "--out", str(out), "--seeds", "10,11,12", "--fallback-pitch-deg", "9"])
+    assert calls == [(10, 0.0), (11, 0.0), (11, 9.0), (12, 0.0)]                                     # only the failed seed is played twice
+    index = [json.loads(line) for line in (out / "index.jsonl").read_text().splitlines()]
+    assert [(r["seed"], r["method"], r["success"], r["file"] is None) for r in index] == [
+        (10, "blind", True, False), (11, "blind", False, True), (11, "aligned", True, False), (12, "blind", True, False)]
+    assert len(_demos(out)) == 3                                                                     # 3 seeds, 3 demos: the failed first try is not saved
+    assert "the blind attempt failed, again with --pitch-deg 9" in capsys.readouterr().out
+
+
+def test_the_fallback_needs_the_blind_search_of_gear_mesh(fake_env, tmp_path):
+    with pytest.raises(SystemExit):
+        collect.main(["--task", "gear_mesh", "--out", str(tmp_path / "a"), "--seeds", "10", "--pitch-deg", "9", "--fallback-pitch-deg", "9"])
+    with pytest.raises(SystemExit):
+        collect.main(["--out", str(tmp_path / "b"), "--seeds", "10", "--fallback-pitch-deg", "9"])
