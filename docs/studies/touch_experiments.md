@@ -11,11 +11,16 @@ stay where they are; this document fixes the runs, the controls, the evaluation 
 Six touch configurations, per task. "Taxels" are the 56 taxel values (2 fingers × 7 × 4); "forces" are the measured wrist force (3 values) and the gripper effort (1 value). Everything else is the no-touch SFT of the same
 model and demonstration type: same 50 demonstrations, same normalisation statistics, same recipe, same seeds. Touch enters the action head only, as tokens (`docs/touch/touch.md` section 4).
 
+**The gripper effort carries no information in these demonstrations.** In the teleop sets of the three tasks (`python -m scripts.demos.compute_touch_stats`, 50 episodes each) it has a raw standard
+deviation of 0: it is the same value at every step of every episode (1.946 after the log map, about 6 in raw units). So, in practice, "forces" means the **wrist force alone (3 channels)**: E3 and the force part of E1 are
+the wrist force, and the gripper effort is a constant input that the model can only ignore. It stays in the vector (so that the token layout is the same for all runs and the code is ready if a later set records a gripper effort that
+moves), but no result of this study should be read as an effect of the gripper effort.
+
 | # | Run | Taxels | Forces | Demos | Runs per task | Compared to |
 |---|---|---|---|---|---|---|
 | E1 | Full usage (`taxels_force`) | real | measured | teleop, scripted, noisy | 3 types × 2 models × 3 seeds = 18 | no-touch SFT of the same type |
 | E2 | Taxels only (`taxels`) | real | no | teleop, scripted, noisy | 18 | no-touch SFT of the same type, E1 |
-| E3 | Forces only (`force`) | no | measured (wrist force + grip effort) | teleop, scripted, noisy | 18 | no-touch SFT of the same type, E1 |
+| E3 | Forces only (`force`) | no | measured (wrist force; the grip effort is constant, see below) | teleop, scripted, noisy | 18 | no-touch SFT of the same type, E1 |
 | E4 | Constant (`constant`) | constant value (per-channel demonstration mean, after the log map) | no | teleop only | 1 × 2 × 3 = 6 | E2 teleop |
 | E5 | Robust (`robust`) | real, trained with per-episode coherent alterations | no | teleop only | 6 | E2 teleop |
 | E6 | Shuffled (`shuffled`) | taken from another row of the batch | no | teleop only | 6 | E2 teleop |
@@ -105,7 +110,7 @@ Notation: NT = the no-touch SFT of the same model, task and demonstration type; 
 **Does touch help, and which signal (E1, E2, E3 against NT).**
 - `E1 − NT`: the total benefit of the touch signals. `E2 − NT` and `E3 − NT`: the benefit of the taxels alone and of the forces alone. `E1 − E2` is what the forces add to the taxels, `E1 − E3` what the taxels add to the forces; whether
   the two single benefits add up to the joint one (`E1 − NT` against `(E2 − NT) + (E3 − NT)`) says whether the signals are redundant (less) or complementary (about equal).
-- A benefit of E3 and none of E2 would say that the information is in the wrist force and the gripper effort and the taxels bring nothing the model uses, and the reverse.
+- A benefit of E3 and none of E2 would say that the information is in the wrist force (the gripper effort is constant) and the taxels bring nothing the model uses, and the reverse.
 - No benefit does not say that touch is useless. It can be that vision already carries the information, that the demonstrations do not act on the signal, that the module (one token from a two-layer network, the same for every run) is too
   small, or that the training length and learning rate, chosen on PegInsert without touch, do not suit a new task. The comparisons below separate some of these.
 - **Interaction with the demonstration type.** `E1 − NT` on teleop, scripted and noisy. Two readings are possible and the data choose between them, so neither is assumed: if the benefit is larger on scripted or noisy, touch compensates for
