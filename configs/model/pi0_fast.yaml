@@ -13,11 +13,14 @@ family: pi0_fast
 openpi_config: pi0_fast_droid_jointpos_polaris
 checkpoint: gs://openpi-assets/checkpoints/polaris/pi0_fast_droid_jointpos_polaris      # params/ and assets/ (norm stats)
 
-# ---- the components: only the vlm (pi0-FAST has no action expert, an `action_head` block is refused) ------------------------------
+# ---- the components: the vlm (pi0-FAST has no action expert: an `action_head` block holds touch keys only and a LoRA key in it is refused) ------------
 # LoRA is openpi's own for this model (gemma_fast.py: `gemma_2b_lora`, rank 16; openpi/training/config.py: `pi0_fast_libero_low_mem_finetune`
 # trains exactly this, from a checkpoint without LoRA tensors, through a CheckpointWeightLoader: the loading below). Its freeze filter
 # (Pi0FASTConfig.get_freeze_filter) freezes the Gemma weights that are not LoRA when the variant is a LoRA one, and nothing otherwise.
 # The checkpoint is a FULL fine-tune of the VLM: `use_lora: false` is the exact base function and the full fine-tuning.
+# Touch (docs/touch/touch.md) is off. It is switched on in an `action_head` block that is NOT written here (a saved run compares its model YAML with this one to resume),
+# with overrides such as action_head.use_tactile=true / action_head.use_force=true: tokens inserted between the prompt text and `Action:`. The keys are those of the
+# pi0.5 blocks (configs/model/pi05.yaml) without the LoRA ones. `vlm` has no injection: touch switched on there stops with an error.
 vlm:
   use_lora: true
   lora_rank: 16

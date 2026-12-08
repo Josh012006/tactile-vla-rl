@@ -8,6 +8,9 @@ The freeze filter is openpi's own (`get_freeze_filter` of the model config: Pi0C
 it handles the components independently (LoRA on the VLM only, on the action expert only, on both); for pi0-FAST it freezes the Gemma
 weights that are not LoRA when the variant is a LoRA one, and nothing otherwise.
 
+Touch (docs/touch/touch.md): when the `action_head` block switches it on, the model config becomes its touch version (src/models/touch_models.py), which adds
+the touch encoder and the tokens; the Gemma variants and the freeze filter are unchanged.
+
 Needs openpi (the `vla` dependency group), imported lazily: `import src.models.openpi_config` alone does not import it.
 """
 from __future__ import annotations
@@ -45,16 +48,23 @@ def _install_ranked_variants() -> None:
 
 
 def apply_settings(train_cfg, settings: ModelSettings):
-    """The TrainConfig with the Gemma variants chosen by `settings` and the freeze filter openpi derives from them."""
+    """The TrainConfig with the Gemma variants chosen by `settings`, the touch model when the `action_head` block asks for touch, and the freeze filter
+    openpi derives from the result."""
+    from src.touch.injection import build_injection
+
     model = train_cfg.model
     fields = {"paligemma_variant": component_variant(settings, "vlm")}
     if hasattr(model, "action_expert_variant"):
-        if settings.action_head is None:
+        if not settings.has_expert:
             raise ValueError("this model has an action expert but the YAML family says it has none")
         fields["action_expert_variant"] = component_variant(settings, "action_head")
-    elif settings.action_head is not None:
+    elif settings.has_expert:
         raise ValueError("the YAML family has an action expert but the openpi model has none")
     if any(_RANKED.match(v) for v in fields.values()):
         _install_ranked_variants()
     model = dataclasses.replace(model, **fields)
+    injections = {name: build_injection(name, c.touch, c.injection) for name, c in settings.components.items()}      # raises for a component without an injection
+    if injections["action_head"] is not None:
+        from src.models.touch_models import touch_config
+        model = touch_config(model, injections["action_head"])
     return dataclasses.replace(train_cfg, model=model, freeze_filter=model.get_freeze_filter())

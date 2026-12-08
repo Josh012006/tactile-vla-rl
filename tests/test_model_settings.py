@@ -10,7 +10,9 @@ import yaml
 from src.models import openpi_config as oc
 from src.models import settings as S
 from src.models.settings import ComponentSettings, parse_model_settings
+from src.touch.features import FIELDS as TOUCH_FIELDS
 from src.touch.features import TouchSpec
+from src.touch.injection import InjectionSettings
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_YAMLS = sorted((ROOT / "configs" / "model").glob("*.yaml"))
@@ -26,7 +28,8 @@ def test_defaults_are_openpis_and_touch_is_off():
     s = parse_model_settings({"family": "pi05"})
     assert s.vlm == comp(True, 16) and s.action_head == comp(True, 32) and s.active_touch == {} and s.required_obs_keys == ()
     f = parse_model_settings({"family": "pi0_fast"})
-    assert f.vlm == comp(True, 16) and f.action_head is None and list(f.components) == ["vlm"]
+    assert f.vlm == comp(True, 16) and list(f.components) == ["vlm", "action_head"] and not f.has_expert
+    assert f.action_head == ComponentSettings(False, 0, OFF, has_weights=False)           # a place for touch, no weights or LoRA of its own
 
 
 def test_each_component_has_its_own_keys():
@@ -50,12 +53,29 @@ def test_each_component_has_its_own_keys():
     {"family": "pi05", "vlm": {"rank": 8}},                                   # unknown key
     {"family": "pi05", "vlm": {"use_tactile": "false"}},                        # a string would be truthy
     {"family": "pi05", "action_head": {"use_force": True, "force_mode": "guess"}},
-    {"family": "pi0_fast", "action_head": {"lora_rank": 32}},                 # pi0-FAST has no action expert
-    {"family": "pi0_fast", "action_head": {}},
+    {"family": "pi0_fast", "action_head": {"lora_rank": 32}},                 # pi0-FAST has no action expert: its action_head block carries touch keys only
+    {"family": "pi0_fast", "action_head": {"use_lora": False}},
+    {"family": "pi05", "action_head": {"encoder": "cnn"}},
+    {"family": "pi05", "action_head": {"num_tokens": 0}},
+    {"family": "pi05", "action_head": {"use_force": True, "force_signals": ["torque"]}},
+    {"family": "pi05", "action_head": {"input": "zeros"}},                    # a control without a signal on
 ])
 def test_bad_values_are_refused(cfg):
     with pytest.raises(ValueError):
         parse_model_settings(cfg)
+
+
+def test_pi0_fast_touch_goes_in_its_action_head_block_without_lora_keys():
+    s = parse_model_settings({"family": "pi0_fast", "vlm": {"lora_rank": 8}, "action_head": {"use_force": True, "num_tokens": 2, "encoder": "linear"}})
+    assert s.vlm == comp(True, 8) and s.any_lora and not s.has_expert
+    assert s.action_head.touch.use_force and s.action_head.injection == InjectionSettings(encoder="linear", num_tokens=2) and not s.action_head.has_weights
+    assert parse_model_settings({"family": "pi0_fast", "vlm": {"use_lora": False}}).any_lora is False                # the empty action_head is not LoRA
+    assert "no weights of its own" in S.describe(s)
+
+
+def test_injection_settings_are_parsed_per_component():
+    s = parse_model_settings({"family": "pi05", "action_head": {"use_tactile": True, "encoder": "linear", "hidden": 64, "num_tokens": 3}})
+    assert s.action_head.injection == InjectionSettings("linear", 64, 3) and s.vlm.injection == InjectionSettings()
 
 
 def test_the_force_proxy_is_parsed_like_the_measured_force():
@@ -91,8 +111,12 @@ def test_the_shipped_yamls_are_consistent(path):
     if s.any_lora:
         assert cfg.get("load") == "weight_loader", f"{path.name}: a LoRA model cannot be loaded strictly from a checkpoint without LoRA"
     assert not s.active_touch, f"{path.name}: touch must be off in the shipped YAML (it is the task-only baseline; configs/touch will switch it on)"
-    for name, c in s.components.items():            # the touch switches are written out, so that turning one on is a one-word edit
-        assert set(cfg[name]) == set(S.BLOCK_FIELDS), f"{path.name}: block {name} should list {list(S.BLOCK_FIELDS)}"
+    original = set(S.LORA_FIELDS + TOUCH_FIELDS[:3])            # use_lora, lora_rank, use_tactile, use_force, force_mode: written out, so that turning one on is a one-word edit.
+    for name in ("vlm", "action_head"):                          # The other keys (force_signals, input, encoder, hidden, num_tokens) are NOT added to a shipped YAML: a saved run
+        if name == "action_head" and cfg["family"] not in S.FAMILIES_WITH_ACTION_HEAD:       # compares its model YAML with this one to resume, and a new key would refuse every run saved before.
+            assert name not in cfg, f"{path.name}: pi0-FAST has no action_head block in its YAML (touch is switched on with --set action_head.use_tactile=true)"
+            continue
+        assert set(cfg[name]) == original, f"{path.name}: block {name} should list {sorted(original)}"
 
 
 # -- on openpi's models -------------------------------------------------------------------------------------------------------------

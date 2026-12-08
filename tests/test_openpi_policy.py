@@ -52,14 +52,37 @@ class StateTag(transforms.DataTransformFn):
         return {"actions": np.zeros((H, 8), np.float32) + float(np.asarray(data["state"])[0])}
 
 
-def build(family="pi05", outputs=None):
+def touch_model(base, block, family="pi05"):
+    """(model config, model) of the tiny pi0.5 with the touch of `block` (an `action_head` block of a model YAML) on its action head; the output layer of the encoder is made
+    non-zero (it starts at zero), so that the touch changes what the model does."""
+    from src.models.settings import parse_model_settings
+    from src.models.touch_models import touch_config
+    from src.touch.injection import build_injection
+    head = parse_model_settings({"family": family, "action_head": block}).action_head
+    cfg = touch_config(base, build_injection("action_head", head.touch, head.injection))
+    graphdef, state = nnx.split(cfg.create(jax.random.key(0)))
+    flat = tu.flatten_dict(state.to_pure_dict())
+    for i, (path, value) in enumerate(sorted(flat.items(), key=str)):
+        if path[-1] == "kernel" and any("norm_1" in str(part) for part in path):        # pi0.5's adaptive norms start at zero (their gates are closed: the action expert's layers add nothing)
+            flat[path] = 0.1 * jax.random.normal(jax.random.key(100 + i), value.shape)
+        if path[0] == "touch_encoder" and path[1] == "out" and path[-1] == "kernel":     # and the encoder's output layer starts at zero
+            flat[path] = 0.5 * jax.random.normal(jax.random.key(7), value.shape)
+    state.replace_by_pure_dict(tu.unflatten_dict(flat))
+    return cfg, nnx.merge(graphdef, state)
+
+
+def build(family="pi05", outputs=None, action_head=None):
     base = pi0_config.Pi0Config(pi05=True, paligemma_variant="dummy", action_expert_variant="dummy", action_horizon=H)
-    model = base.create(jax.random.key(0))
+    if action_head is None:
+        model = base.create(jax.random.key(0))
+    else:
+        base, model = touch_model(base, action_head, family)
     pol = openpi_policy.Policy(
         model,
         transforms=[droid_policy.DroidInputs(model_type=base.model_type), TinyTokens(), transforms.PadStatesAndActions(MODEL_DIM)],
         output_transforms=outputs or [droid_policy.DroidOutputs(action_dim=8)])
-    cfg = {"name": "tiny", "family": family, "action_horizon": H, "action_dim": 8, "output_semantics": "offsets_from_chunk_start_state"}
+    cfg = {"name": "tiny", "family": family, "action_horizon": H, "action_dim": 8, "output_semantics": "offsets_from_chunk_start_state",
+           **({} if action_head is None else {"action_head": action_head})}
     return OpenPIPolicy(pol, types.SimpleNamespace(freeze_filter=base.get_freeze_filter()), cfg, seed=3), base
 
 
@@ -238,31 +261,94 @@ def test_touch_is_off_unless_the_yaml_switches_it_on(pol):
     assert set(pol.injections.values()) == {None}
 
 
-def test_a_component_that_asks_for_touch_stops_until_an_injection_exists(pol):
-    """Prepared, not silent: use_tactile on the action head parses, and the model refuses to be built without an injection for it."""
-    with pytest.raises(NotImplementedError, match="action_head"):
-        OpenPIPolicy(pol.policy, pol.train_cfg, {**pol.cfg, "action_head": {"use_tactile": True}})
+def test_touch_on_the_vlm_stops_and_touch_on_the_action_head_needs_a_model_that_has_the_encoder(pol):
     with pytest.raises(NotImplementedError, match="vlm"):
         OpenPIPolicy(pol.policy, pol.train_cfg, {**pol.cfg, "vlm": {"use_force": True}})
+    with pytest.raises(ValueError, match="no touch encoder"):                                  # a plain model would ignore the vector in silence
+        OpenPIPolicy(pol.policy, pol.train_cfg, {**pol.cfg, "action_head": {"use_tactile": True}})
 
 
-def test_with_an_injection_registered_the_touch_data_path_is_complete(pol, monkeypatch):
-    """What adding a touch method will not have to change: the vectors reach the rows of `plan` and of `training_batch`, per component."""
-    from src.touch import injection
-    monkeypatch.setitem(injection.INJECTIONS, "action_head", lambda spec: ("stub", spec.dim))
-    touched = OpenPIPolicy(pol.policy, pol.train_cfg, {**pol.cfg, "action_head": {"use_tactile": True, "use_force": True}}, seed=3)
-    assert touched.injections == {"vlm": None, "action_head": ("stub", 60)} and touched.settings.required_obs_keys == (P.FT_FORCE, P.GRIPPER_EFFORT, P.TACTILE)
-    obs = env_obs(2)
+def touched_obs(n=2, seed=0):
+    obs = env_obs(n, seed)
+    rng = np.random.default_rng(seed + 1)
+    obs.update({P.FT_FORCE: rng.normal(size=(n, 3)).astype(np.float32), P.GRIPPER_EFFORT: rng.normal(size=n).astype(np.float32),
+                P.TACTILE: rng.normal(size=(n, 2, 7, 4)).astype(np.float32)})
+    return obs
+
+
+BLOCK = {"use_tactile": True, "use_force": True, "encoder": "mlp", "hidden": 16, "num_tokens": 2}
+
+
+@pytest.fixture(scope="module")
+def touched_pol():
+    """One tiny model with touch for all the tests below (the SigLIP tower makes each model heavy); the `input` controls are policies over the same model, they differ by the YAML only."""
+    import gc
+    yield build(action_head=BLOCK)[0]
+    gc.collect()
+    jax.clear_caches()
+
+
+def control(touched, **block):
+    return OpenPIPolicy(touched.policy, touched.train_cfg, {**touched.cfg, "action_head": {**BLOCK, **block}}, seed=3)
+
+
+def test_the_touch_vector_reaches_the_model_through_plan_and_training_batch(touched_pol):
+    touched = touched_pol
+    assert touched.settings.required_obs_keys == (P.FT_FORCE, P.GRIPPER_EFFORT, P.TACTILE) and touched.injections["vlm"] is None
+    assert touched.injections["action_head"].in_dim == 60
+    obs = touched_obs()
     with pytest.raises(KeyError, match="tactile|ft_force"):                                    # the env stream must carry the signals
-        touched.plan(obs, "p")
-    obs.update({P.FT_FORCE: np.ones((2, 3), np.float32), P.GRIPPER_EFFORT: np.ones(2, np.float32), P.TACTILE: np.ones((2, 2, 7, 4), np.float32)})
+        touched.plan({k: v for k, v in obs.items() if k != P.TACTILE}, "p")
     from src.models.interface import rows_of
     assert rows_of(obs, "p", touched.touch)[1]["touch/action_head"].shape == (60,)
-    plan = touched.plan(obs, "p")                                                              # (the stub injection changes nothing: it is not applied)
-    assert plan.targets.shape == (2, 1, H, P.ACTION_DIM)
-    target = np.zeros((2, H, 8), np.float32)
-    observation, actions = touched.training_batch(obs, "p", target)
-    assert actions.shape == (2, H, MODEL_DIM)
+    plan = touched.plan(obs, "p", 2, row_seeds=[1, 2])
+    assert plan.targets.shape == (2, 2, H, P.ACTION_DIM) and np.isfinite(plan.targets).all()
+    observation, actions = touched.training_batch(obs, "p", np.zeros((2, H, 8), np.float32))
+    assert observation.touch.shape == (2, 60) and actions.shape == (2, H, MODEL_DIM)
+    assert np.isfinite(float(touched.loss(touched.state, jax.random.key(0), observation, actions)))
+    observation_n, _ = touched.training_batch_from_normalized(obs, "p", np.zeros((2, H, 8), np.float32))
+    assert np.allclose(observation_n.touch, observation.touch)
+
+
+def test_the_touch_changes_the_action_and_a_row_reads_its_own_touch(touched_pol):
+    touched = touched_pol
+    obs = touched_obs()
+    base = touched.plan(obs, "p", 1, row_seeds=[5, 6]).targets
+    again = touched.plan(obs, "p", 1, row_seeds=[5, 6]).targets
+    assert np.allclose(base, again)                                                             # same inputs, same noise: same chunks
+    other = dict(obs, **{P.FT_FORCE: obs[P.FT_FORCE] + 3.0})
+    moved = touched.plan(other, "p", 1, row_seeds=[5, 6]).targets
+    assert np.abs(moved - base).max() > 1e-4
+    swapped = touched.plan({k: v[::-1].copy() if k in (P.FT_FORCE, P.GRIPPER_EFFORT, P.TACTILE) else v for k, v in obs.items()}, "p", 1, row_seeds=[5, 6]).targets
+    assert np.abs(swapped - base).max() > 1e-4                                                  # rows carry their own touch: swapping the touch of two rows changes them
+
+
+def test_the_zeros_control_gives_a_zero_vector_and_needs_no_signal(touched_pol):
+    zeros = control(touched_pol, input="zeros")
+    obs = env_obs(2)                                                                            # no touch keys at all
+    assert zeros.settings.required_obs_keys == ()
+    assert zeros.plan(obs, "p", 1).targets.shape == (2, 1, H, P.ACTION_DIM)
+    observation, _ = zeros.training_batch(obs, "p", np.zeros((2, H, 8), np.float32))
+    assert observation.touch.shape == (2, 60) and not np.asarray(observation.touch).any()
+
+
+def test_the_shuffled_control_rolls_the_touch_of_a_training_batch_only(touched_pol):
+    shuffled, real = control(touched_pol, input="shuffled"), touched_pol
+    obs = touched_obs(3)
+    target = np.zeros((3, H, 8), np.float32)
+    mine, _ = real.training_batch(obs, "p", target)
+    rolled, _ = shuffled.training_batch(obs, "p", target)
+    assert np.allclose(np.asarray(rolled.touch), np.roll(np.asarray(mine.touch), 1, axis=0)) and not np.allclose(np.asarray(rolled.touch), np.asarray(mine.touch))
+    assert np.allclose(shuffled.plan(obs, "p", 1, row_seeds=[1, 2, 3]).targets, real.plan(obs, "p", 1, row_seeds=[1, 2, 3]).targets)      # acting: the real signals
+    with pytest.raises(ValueError, match="at least 2 rows"):
+        shuffled.training_batch(touched_obs(1), "p", target[:1])
+
+
+def test_the_touch_encoder_is_trainable_and_the_frozen_part_is_not_touched(touched_pol):
+    touched = touched_pol
+    trainable = nnx.state(nnx.merge(touched.graphdef, touched.state), touched.trainable_filter)
+    names = {"/".join(map(str, k)) for k in tu.flatten_dict(trainable.to_pure_dict())}
+    assert any(n.startswith("touch_encoder/out") for n in names) and any(n.startswith("touch_encoder/hidden") for n in names)
 
 
 def test_model_info_comes_from_the_yaml(pol):
