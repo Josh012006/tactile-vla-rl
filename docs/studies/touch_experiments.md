@@ -97,7 +97,8 @@ compares the same sensor getting worse. They are a function of the episode's see
 ## 4. Evaluation and what is counted
 
 - **Nominal**: every run of the table, 500 episodes per checkpoint, master seed 42, all checkpoints (0 and every 200 steps up to 4000), with the step-by-step record, in `<run>/eval_500_traj`, as the first study.
-  Primary outcome of a run: the mean success rate over the checkpoints 2000 to 4000 (11 checkpoints).
+  Primary outcome of a run: the mean success rate over the checkpoints 2000 to 4000 (11 checkpoints). The whole curve (the 21 checkpoints, 500 episodes each) is kept for every run: it is what says whether touch makes the learning
+  faster (section 5). The standard error of one point of a curve is at most 2.2 points (500 episodes, success rate 50 %), before the variation between runs.
 - **Altered**: E1, E2 and E5 on teleop (2 models × 3 seeds each), 7 conditions, one output folder per condition (`<run>/eval_500_<condition>`; the condition is in the protocol), checkpoints 3600, 3800 and 4000, 500 episodes
   each. That is 3 × 2 × 3 × 7 = **126 evaluations per task** of 3 checkpoints. This window is a decision the commands take as an option (`--steps`); the primary outcome of the nominal evaluation uses 2000 to 4000. Time with touch is not
   measured. For scale only: one 500-episode checkpoint was measured at about 34 min for pi0.5 on PegInsert (extrapolated from 6.7 min per 100 episodes) and at most about 2.5 h for pi0-FAST on NutThread
@@ -121,6 +122,10 @@ Notation: NT = the no-touch SFT of the same model, task and demonstration type; 
 - **Interaction with the demonstration type.** `E1 − NT` on teleop, scripted and noisy. Two readings are possible and the data choose between them, so neither is assumed: if the benefit is larger on scripted or noisy, touch compensates for
   demonstrations that carry less of the contact information; if it is smaller there, the labels of those demonstrations do not depend on the signal and there is nothing for the model to learn to use. A ceiling limits the first reading: where
   the no-touch teleop SFT is already high, there is little to gain, and a small benefit on teleop is then not evidence against touch. The type × touch interaction is read with the model as a factor, as in the first study.
+
+**Does touch make the learning faster (the curves of E1, E2, E3 against NT).** The same evaluations, read along the steps instead of averaged over 2000 to 4000: the success rate at each checkpoint, the first step at which a run
+reaches a level (for example half of the NT final success rate, a level fixed from the NT curves of the same task before looking at the touch ones), and the area under the curve. A touch run that is above NT at 600 or 1000 steps and equal at 4000
+learns the behaviours sooner without a better end; one that is equal early and above late learns something NT does not. The checkpoints 0 to 1800 are not in the primary outcome, so these readings are exploratory and labelled so.
 
 **Is it the information or the capacity (E4 against E2).** The same module, the same tokens and parameters; only the content differs.
 - `E2 − E4 > 0`: the model uses what the taxels say. `E2 ≈ E4`: whatever E2 gains over NT comes from the extra tokens and parameters (or from a regularisation they bring), not from the information.
@@ -184,6 +189,12 @@ Order of work.
 4. Nominal evaluation, then the altered ones (the same command again continues an evaluation that stopped):
    `sbatch --time=06:00:00 jobs/job_eval_sft.sh --run <run> --n-episodes 500 --seed 42 --output-dir <run>/eval_500_traj --save-trajectories` (all 21 checkpoints of a pi0-FAST run do not fit in 6 h at the time measured without touch, section 4: send the same command again)
    `sbatch --time=06:00:00 jobs/job_eval_sft.sh --run <run> --n-episodes 500 --seed 42 --output-dir <run>/eval_500_dead_25 --steps 3600 3800 4000 --touch-perturb dead_25 --touch-stats assets/touch_stats/<task>/teleop.json --touch-perturb-seed 0`
+
+5. Disk. A run with 21 checkpoints takes about 37 GiB (measured, pi0.5 LoRA on PegInsert and NutThread; pi0-FAST up to 36 GiB), and the three tasks have 270 runs: the scratch quota cannot hold them all. The curves need the
+   EVALUATION of every checkpoint (`results/<step>.json`, `trajectories/<step>/`), not its weights once it is evaluated. `python -m scripts.study.prune_checkpoints` deletes `checkpoints/<step>/params` only when the nominal evaluation of that
+   step is complete (500 episodes), the altered ones too for E1, E2 and E5 on teleop at 3600, 3800 and 4000, and no evaluation holds the checkpoint; `--keep` and `--keep-seed` say which steps stay (the starting points of a later RL are
+   picked on the curve, so some steps are kept), `--drop-snapshot` removes the resume snapshot of a finished run. It lists by default and deletes with `--apply`. A pruned checkpoint keeps `meta.json`, `assets/` and a `PRUNED` note; an
+   evaluation asked for it again fails for lack of weights. Run the training in waves that fit the free space.
 
 To do before the GearMesh runs of the scripted and noisy sets: collect the demonstrations, compute `assets/norm_stats/gear_mesh/{pi05,pi0_fast}_{scripted,noisy}` (`docs/algos/sft.md` section 2b).
 
