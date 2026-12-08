@@ -85,7 +85,7 @@ def test_each_new_task_has_a_pi05_and_a_pi0_fast_experiment_on_its_own_demos_and
     from src.models.interface import ROOT, apply_overrides, load_model_cfg, norm_stats_source
     from src.models.settings import parse_model_settings
     files = new_experiments()
-    kinds = {"gear_mesh": ("teleop",), "nut_thread": ("teleop", "scripted", "noisy")}                       # the demonstration types each task has experiments for
+    kinds = {"gear_mesh": ("teleop", "scripted", "noisy"), "nut_thread": ("teleop", "scripted", "noisy")}                       # the demonstration types each task has experiments for
     assert sorted(f"{f.parent.name}/{f.stem}" for f in files) == sorted(f"{t}/{m}_lora_{k}" for t in NEW_TASKS for m in ("pi05", "pi0_fast") for k in kinds[t])
     for f in files:
         exp = cli.load_experiment(f)

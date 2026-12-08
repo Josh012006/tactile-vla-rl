@@ -1,7 +1,7 @@
 # SFT of pi0-FAST with LoRA on the FORGE NutThread teleoperated demonstrations (50 episodes, all of them).
 # Touch is NOT used: cameras, joints, gripper, prompt only, as the PegInsert SFTs the RL starts from. The taxels in the demonstrations are ignored.
 # Normalisation statistics: those computed on THE DEMONSTRATIONS OF THIS RUN, over 10-step chunks (assets/norm_stats/nut_thread/pi0_fast_teleop: compute_demo_norm_stats --horizon 10
-# --droid-stats <the PolaRiS checkpoint's norm_stats.json>): a model trained on a set of demonstrations normalises with the statistics of that set (rule of Albert Zhan, docs/algos/sft.md, section 2b).
+# --droid-stats <the PolaRiS checkpoint's norm_stats.json>): a model trained on a set of demonstrations normalises with the statistics of that set (docs/algos/sft.md, section 2b).
 # Check the FAST round trip before training: python -m scripts.fast_roundtrip --demos-dir <demos> --stats assets/norm_stats/nut_thread:pi0_fast_teleop (undecodable chunks: docs/algos/sft.md, section 2b).
 # The checkpoints carry them (checkpoints/<step>/assets/); an evaluation or an RL run that loads one of them must use the same `norm_stats` block (model_set below).
 # NOT MEASURED YET for this task: the training length / learning rate of configs/algo/sft.yaml (chosen on PegInsert). The task YAML below has the prompt the demonstrations carry; the script refuses a folder whose prompt is another one.
