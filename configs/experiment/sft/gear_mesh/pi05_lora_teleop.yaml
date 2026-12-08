@@ -1,13 +1,10 @@
-# SFT of pi0.5 with LoRA on the FORGE GearMesh teleoperated demonstrations (all the episodes of the folder, at most `num_demos`).
+# SFT of pi0.5 with LoRA on the FORGE GearMesh teleoperated demonstrations (the first `num_demos` episodes of the folder).
 # Touch is NOT used: cameras, joints, gripper, prompt only, as the PegInsert SFTs the RL starts from. The taxels in the demonstrations are ignored.
-# Normalisation statistics: computed on THIS task's teleoperated demonstrations (assets/norm_stats/gear_mesh/pi05_teleop), written before the SFT with
-#   python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --output-dir assets/norm_stats/gear_mesh --asset-id pi05_teleop
-# (the SFT fails while the file is missing). PegInsert uses the stats of its NOISY demonstrations, for its three demonstration types (docs/algos/sft.md, section 2b): the DROID
-# ones squeeze FORGE's small motions into a few percent of [-1, 1]. For gear_mesh there are no noisy demonstrations yet: when they exist, compute the statistics on them, put their
-# asset id here and use it for every demonstration type of this task, so that the demonstrations are the only difference between the runs. The checkpoints carry the statistics
-# (checkpoints/<step>/assets/); an evaluation or an RL run that loads one of them must use the same `norm_stats` block (model_set below).
-# NOT MEASURED YET for this task: the number of demonstrations (50 is PegInsert's: set `num_demos` to what is collected), and the training length / learning rate of configs/algo/sft.yaml
-# (chosen on PegInsert). The task YAML below has the prompt the demonstrations carry; the script refuses a folder whose prompt is another one.
+# Normalisation statistics: those computed on THE DEMONSTRATIONS OF THIS RUN (assets/norm_stats/gear_mesh/pi05_teleop, 16 steps; scripts/demos/compute_demo_norm_stats.py): a model trained on a set
+# of demonstrations normalises with the statistics of that set (docs/algos/sft.md, section 2b). The DROID ones squeeze FORGE's small motions into a few percent of [-1, 1]. Written before the SFT with
+#   python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/ForgeGearMesh_Robotiq_teleop --output-dir assets/norm_stats/gear_mesh --asset-id pi05_teleop --max-episodes 50
+# (the SFT fails while the file is missing). The checkpoints carry the statistics (checkpoints/<step>/assets/); an evaluation or an RL run that loads one of them must use the same `norm_stats` block (model_set below).
+# NOT MEASURED YET for this task: the training length / learning rate of configs/algo/sft.yaml (chosen on PegInsert). The task YAML below has the prompt the demonstrations carry; the script refuses a folder whose prompt is another one.
 # Everything else (steps, batch, learning rate, checkpoints every 200 steps, resume snapshots, wandb) is configs/algo/sft.yaml; the model is configs/model/pi05.yaml (LoRA).
 #
 #   sbatch jobs/job_sft_lora.sh --experiment configs/experiment/sft/gear_mesh/pi05_lora_teleop.yaml
@@ -15,7 +12,7 @@
 #   evaluate it:  sbatch jobs/job_eval_sft.sh --run runs/sft/gear_mesh/gear_mesh_pi05_lora_teleop_seed42 --n-episodes 50        (the env YAML is the `task` below: nothing else to give)
 # Output: runs/sft/gear_mesh/gear_mesh_pi05_lora_teleop_seed42/
 name: gear_mesh_pi05_lora_teleop_seed42
-description: "pi0.5 LoRA SFT, GearMesh, teleoperated demonstrations, no touch"
+description: "pi0.5 LoRA SFT, GearMesh, teleoperated demonstrations, normalisation statistics of its own demonstrations, no touch"
 model: pi05
 full: false
 task: configs/task/gear_mesh_forge.yaml         # recorded in the run's config.json: the evaluation and the RL use this env YAML; also checks the prompt of the demonstrations against it
@@ -23,7 +20,7 @@ demos:
   - demos/isaaclab/ForgeGearMesh_Robotiq_teleop
 set:
   output_root: runs/sft/gear_mesh
-  num_demos: 50                    # the first 50 episodes of the folder: PegInsert's number, to be set to what is collected
+  num_demos: 50                    # the first 50 episodes of the folder (the statistics are computed on the same 50: --max-episodes 50), written here so that the file says it
   seed: 42                         # the SFT seed, really used by the training: LoRA initialisation, order of the rows, noise
 model_set:                       # touch off in every component the model has (it is off in the model YAML too: written here so that the file says it)
   vlm.use_tactile: false
