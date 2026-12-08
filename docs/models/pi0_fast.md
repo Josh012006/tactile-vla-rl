@@ -227,12 +227,23 @@ the LoRA parameters from the model's own initialisation; this is also how openpi
 are **not in the checkpoint**: they are fetched at load time (`python -m scripts.fetch_models` caches them). The norm statistics come from the
 checkpoint's `assets/` (asset id `droid`).
 
-## 8. Where touch can enter (nothing is implemented yet)
+## 8. Touch
 
-`configs/model/pi0_fast.yaml` has a single component block, `vlm` (with `use_tactile`, `use_force`, `force_mode`, all off). A component that
-asks for touch stops with an explicit error until an injection exists (`src/touch/injection`). As facts about the model: everything goes through the
-language model's input, and the state is already **text**, so a touch vector can be given either as tokens in the prefix (discretised like the joints)
-or as continuous embeddings added to the sequence by a new trainable projection. There is no separate action head to feed.
+Full description: `docs/touch/touch.md`. For this model:
+
+- The model has no action expert: the actions are tokens decoded by the same Gemma as the rest. Its touch switches are in an **`action_head` block that
+  carries touch and injection keys only** (no LoRA keys: its LoRA is the `vlm` block's). The shipped `configs/model/pi0_fast.yaml` does not have this
+  block; touch is switched on with overrides such as `action_head.use_tactile=true`. All is off by default.
+- A small encoder turns the touch vector into `num_tokens` tokens of the width of the Gemma (2048). They are **inserted between the prompt text (task and
+  discretised state) and `Action:`**, which is where openpi's attention mask passes from bidirectional to causal. The images and the prompt cannot
+  attend to them; `Action:` and the FAST tokens can.
+- During training the token arrays get `num_tokens` slots per row (dummy id, valid, causal, outside the loss) whose embeddings are replaced by the
+  encoder's tokens; the next-token targets and the loss mask are shifted with them, so the loss is the same cross entropy on the same targets. At
+  inference the slots go right after the last token of the prompt, and the decoding is unchanged.
+- The sequence is `num_tokens` longer (limit `max_token_len`, 180, of which at most 62 are used on our demonstrations).
+- The encoder (`touch_encoder/...`, 0.54 M for the taxels and the force with one token) is trained with the LoRA and is not in the checkpoint: the model
+  is loaded with `load: weight_loader`.
+- The `vlm` block accepts the same switches but has no injection: asking for touch there stops with an explicit error.
 
 ## 9. Fine-tuning defaults of the openpi config we start from
 

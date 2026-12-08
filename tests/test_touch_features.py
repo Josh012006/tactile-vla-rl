@@ -4,7 +4,7 @@ import pytest
 
 from src.envs import protocol as P
 from src.touch.features import FORCE_DIM, PROXY_DIM, PROXY_SCALE_RAD, TACTILE_DIM, TouchSpec, required_keys
-from src.touch.injection import INJECTIONS, build_injection
+from src.touch.injection import INJECTIONS, InjectionSettings, build_injection
 
 
 def obs_of(n=3, with_touch=True):
@@ -144,10 +144,62 @@ def test_no_injection_is_needed_while_touch_is_off():
     assert build_injection("vlm", TouchSpec()) is None
 
 
-def test_asking_for_touch_where_no_injection_exists_stops_with_an_error_that_says_so(monkeypatch):
+def test_a_component_without_an_injection_stops_with_an_error_that_says_so(monkeypatch):
     with pytest.raises(NotImplementedError, match="no injection"):
-        build_injection("action_head", TouchSpec(use_tactile=True))
-    monkeypatch.setitem(INJECTIONS, "action_head", lambda spec: ("injection", spec.dim))         # what registering a method looks like
-    assert build_injection("action_head", TouchSpec(use_tactile=True)) == ("injection", 56)
-    with pytest.raises(NotImplementedError):
-        build_injection("vlm", TouchSpec(use_force=True))                                     # per component
+        build_injection("vlm", TouchSpec(use_force=True))
+    monkeypatch.setitem(INJECTIONS, "vlm", lambda spec, settings=None: ("injection", spec.dim))        # what registering a method looks like
+    assert build_injection("vlm", TouchSpec(use_tactile=True)) == ("injection", 56)
+
+
+def test_the_action_head_injection_describes_itself_and_counts_its_parameters():
+    injection = build_injection("action_head", TouchSpec(use_tactile=True, use_force=True), InjectionSettings(encoder="mlp", hidden=8, num_tokens=2))
+    assert injection.row_key == "touch/action_head" and injection.in_dim == 60
+    assert injection.n_params(16) == 60 * 8 + 8 + 8 * 32 + 32
+    assert build_injection("action_head", TouchSpec(use_tactile=True), InjectionSettings(encoder="linear")).n_params(16) == 56 * 16 + 16
+    assert "2 token(s)" in injection.describe()
+
+
+@pytest.mark.parametrize("kwargs", [{"encoder": "cnn"}, {"hidden": 0}, {"num_tokens": 0}, {"hidden": True}, {"num_tokens": 1.5}])
+def test_injection_settings_are_validated(kwargs):
+    with pytest.raises(ValueError):
+        InjectionSettings(**kwargs)
+
+
+def test_force_signals_select_the_force_part_in_a_fixed_order():
+    obs = {"observation/joint_position": np.zeros((1, 7), np.float32), "extra/ft_force": np.array([[1.0, 2.0, 3.0]], np.float32),
+           "extra/gripper_effort": np.array([[4.0]], np.float32)}
+    both = TouchSpec(use_force=True)
+    wrist = TouchSpec(use_force=True, force_signals=("wrist_force",))
+    grip = TouchSpec(use_force=True, force_signals=("grip_effort",))
+    assert (both.dim, wrist.dim, grip.dim) == (4, 3, 1)
+    assert wrist.keys == ("extra/ft_force",) and grip.keys == ("extra/gripper_effort",)
+    f = both.build_batch(obs)
+    assert np.allclose(wrist.build_batch(obs), f[:, :3]) and np.allclose(grip.build_batch(obs), f[:, 3:])
+    assert TouchSpec(use_force=True, force_signals=("grip_effort", "wrist_force")) == both        # the order of the YAML list does not matter
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"force_signals": ("wrist_force",)},                                              # force off
+    {"use_force": True, "force_mode": "proxy", "force_signals": ("wrist_force",)},     # the proxy has no such signals
+    {"use_force": True, "force_signals": ("torque",)},
+    {"use_force": True, "force_signals": ()},
+    {"input": "zeros"},                                                               # a control needs a signal to stand for
+    {"use_tactile": True, "input": "noise"},
+])
+def test_incoherent_signal_and_control_choices_are_refused(kwargs):
+    with pytest.raises(ValueError):
+        TouchSpec(**kwargs)
+
+
+def test_the_zeros_control_has_the_size_of_the_real_vector_and_asks_for_no_signal():
+    spec = TouchSpec(use_tactile=True, use_force=True, input="zeros")
+    assert spec.dim == 60 and spec.keys == () and not spec.needs_previous_target
+    out = spec.build_batch({"observation/joint_position": np.zeros((3, 7), np.float32)})
+    assert out.shape == (3, 60) and not out.any()
+
+
+def test_the_shuffled_control_needs_the_real_signals_and_builds_them_unchanged():
+    obs = {"observation/joint_position": np.zeros((2, 7), np.float32), "extra/ft_force": np.array([[1.0, 2.0, 3.0], [0.0, 0.0, 0.0]], np.float32),
+           "extra/gripper_effort": np.array([[4.0], [0.0]], np.float32)}
+    real, shuffled = TouchSpec(use_force=True), TouchSpec(use_force=True, input="shuffled")
+    assert shuffled.keys == real.keys and np.allclose(shuffled.build_batch(obs), real.build_batch(obs))

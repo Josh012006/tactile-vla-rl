@@ -22,6 +22,9 @@ Two ways to load them (`load:`):
                 openpi initialises BOTH lora_a and lora_b with normal(0.01) (openpi/models/lora.py, LoRAConfig.init_fn), whereas the LoRA
                 paper starts from B = 0. Kept as openpi has it: a freshly initialised LoRA model is the base model plus a random
                 perturbation. `use_lora: false` gives the exact base function.
+
+                With touch (docs/touch/touch.md) the model also has the parameters of the touch encoder, absent from the checkpoint: the loader of
+                src/models/touch_models.py takes them, like the LoRA ones, from the model's own initialisation (`.*(lora|touch).*`), so `load: weight_loader` is required.
 """
 from __future__ import annotations
 
@@ -46,7 +49,7 @@ def openpi_model_key(seed: int):
 
 
 def init_lora_params(model_cfg, key, dtype=None):
-    """Only the LoRA parameters of `model_cfg.create(key)`, in `dtype` (default bfloat16, what the policy runs with; float32 is openpi's own, the one a training
+    """Only the LoRA parameters (and the touch encoder's, src/models/touch_models.py, which a base checkpoint lacks too) of `model_cfg.create(key)`, in `dtype` (default bfloat16, what the policy runs with; float32 is openpi's own, the one a training
     starts from), on the device. Same values as in a full `create(key)` (the random draws are functional in the key), but jit only computes what is returned:
     the rest of the initialisation is dropped by XLA."""
     import flax.nnx as nnx
@@ -59,7 +62,7 @@ def init_lora_params(model_cfg, key, dtype=None):
     def init(rng):
         _, state = nnx.split(model_cfg.create(rng))
         flat = tu.flatten_dict(state.to_pure_dict())
-        return {k: v.astype(dtype) for k, v in flat.items() if any("lora" in part for part in k)}
+        return {k: v.astype(dtype) for k, v in flat.items() if any(("lora" in part or "touch" in part) for part in k if isinstance(part, str))}
 
     return init(key)
 
@@ -148,9 +151,13 @@ def _policy_from(train_cfg, model, norm_stats):
 
 
 def with_yaml_weights(train_cfg, checkpoint_dir: pathlib.Path):
-    """The TrainConfig whose weight loader reads the `params/` of `checkpoint_dir` (the YAML's checkpoint, already downloaded)."""
+    """The TrainConfig whose weight loader reads the `params/` of `checkpoint_dir` (the YAML's checkpoint, already downloaded). With touch, the loader also
+    leaves the touch encoder's parameters (not in the checkpoint) to the model's own initialisation."""
     from openpi.training import weight_loaders
+    from src.models import touch_models
 
+    if touch_models.has_touch(getattr(train_cfg, "model", None)):
+        return dataclasses.replace(train_cfg, weight_loader=touch_models.touch_weight_loader(str(checkpoint_dir / "params")))
     return dataclasses.replace(train_cfg, weight_loader=weight_loaders.CheckpointWeightLoader(str(checkpoint_dir / "params")))
 
 
@@ -168,6 +175,8 @@ def load_policy(model_cfg: dict, seed: int = 0, *, for_training: bool = False):
     if mode == "strict" and settings.any_lora:
         raise ValueError("load: strict cannot load a LoRA model from a checkpoint without LoRA tensors: use `load: weight_loader` "
                          "(or `use_lora: false` in every component)")
+    if mode == "strict" and settings.active_touch:
+        raise ValueError("load: strict cannot load a model with touch: its encoder has parameters that the checkpoint does not hold. Use `load: weight_loader`")
     from openpi.policies import policy_config
     from openpi.training import config as _config
 

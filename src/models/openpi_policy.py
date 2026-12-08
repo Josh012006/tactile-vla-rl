@@ -100,8 +100,13 @@ from (Gemma variants and freeze filter as set by the YAML); `cfg`: the model YAM
         self.info = ModelInfo.from_cfg(cfg)
         self.settings: ModelSettings = parse_model_settings(cfg)
         self.touch = self.settings.touch_specs                                       # rows_of adds the vectors of the enabled ones
-        # a component that asks for touch needs an injection (src/touch/injection): none is written yet, so this raises rather than ignore it
-        self.injections = {name: build_injection(name, spec) for name, spec in self.touch.items()}
+        # a component that asks for touch needs an injection (src/touch/injection): `action_head` has one, `vlm` has none and raises rather than ignore the switch
+        self.injections = {name: build_injection(name, c.touch, c.injection) for name, c in self.settings.components.items()}
+        self._touch_key = self.injections["action_head"].row_key if self.injections["action_head"] is not None else None       # the row key of the vector the model reads
+        self._shuffle_touch = self._touch_key is not None and self.settings.action_head.touch.input == "shuffled"
+        if self._touch_key is not None and not hasattr(policy._model, "touch_encoder"):                       # noqa: SLF001  a plain model would ignore the vector without a word
+            raise ValueError("the YAML switches touch on for the action head but the model has no touch encoder: build the policy with OpenPIPolicy.load "
+                             "(src/models/loading.py), whose config is the touch version of the model (src/models/openpi_config.py)")
         self._native_samples = self.info.family in FAMILIES_WITH_NATIVE_SAMPLES
         self.max_rows: Optional[int] = None                  # most rows of ONE model call: a larger batch is split in equal calls (see `raw_chunks`); None = never split
         self.decode_stats = DecodeStats()                    # pi0-FAST: what the generated tokens were like (cumulative, reset() to restart)
@@ -170,17 +175,39 @@ from (Gemma variants and freeze filter as set by the YAML); `cfg`: the model YAM
 
     @property
     def trainable_filter(self):
-        """nnx filter of the parameters a training step updates: openpi's freeze filter of the config (the `use_lora` / `lora_rank` of the YAML's vlm and action_head blocks)."""
+        """nnx filter of the parameters a training step updates: openpi's freeze filter of the config (the `use_lora` / `lora_rank` of the YAML's vlm and action_head blocks;
+        the touch encoder, when there is one, is not frozen)."""
         import flax.nnx as nnx
         return nnx.All(nnx.Param, nnx.Not(self.train_cfg.freeze_filter))
 
     # -- inference ---------------------------------------------------------------------------------------------------------
-    def _stack(self, items: List[dict]):
+    def _transform(self, row: dict) -> dict:
+        """openpi's input transforms on one row. They rebuild the dictionary from the keys they know, so the touch vector (key `touch/action_head`, src/models/interface.py)
+        is taken out before and put back after, under `touch`, which is where `TouchObservation.from_dict` reads it. It is not normalised here: its scaling is src/touch/features.py's."""
+        if self._touch_key is None:
+            return self.policy._input_transform(row)                                          # noqa: SLF001
+        if self._touch_key not in row:
+            raise ValueError(f"the model has touch on its action head but the row has no `{self._touch_key}`: build rows with src.models.interface.rows_of(..., policy.touch)")
+        touch = np.asarray(row.pop(self._touch_key), dtype=np.float32)
+        out = self.policy._input_transform(row)                                               # noqa: SLF001
+        out["touch"] = touch
+        return out
+
+    def _stack(self, items: List[dict], *, shuffle_touch: bool = False):
+        """The rows as one batch and its Observation (a TouchObservation when the model has touch). `shuffle_touch`: the `input: shuffled` control of a TRAINING batch, each row gets
+        the touch vector of the previous row (the first one the last's), so the values keep their distribution and lose their link to the row."""
         import jax
         import jax.numpy as jnp
         from openpi.models import model as _model
         batch = jax.tree.map(lambda *xs: jnp.asarray(np.stack(xs)), *items)
-        return batch, _model.Observation.from_dict(copy.copy(batch))
+        if self._touch_key is None:
+            return batch, _model.Observation.from_dict(copy.copy(batch))
+        if shuffle_touch:
+            if len(items) < 2:
+                raise ValueError("input: shuffled needs at least 2 rows in a training batch (each row takes the touch vector of another one)")
+            batch["touch"] = jnp.roll(batch["touch"], 1, axis=0)
+        from src.models.touch_models import TouchObservation
+        return batch, TouchObservation.from_dict(copy.copy(batch))
 
     def _call(self, transformed: List[dict], source: List[int], seeds: Optional[List[int]], padded: int, static_s: int):
         """ONE model call over the rows `source` (indices into `transformed`), padded to `padded` rows by repeating the last one (its noise too). Returns the outputs and the states of the
@@ -211,7 +238,7 @@ from (Gemma variants and freeze filter as set by the YAML); `cfg`: the model YAM
             raise ValueError(f"row_seeds has {len(row_seeds)} entries for {n} rows")
         if self.max_rows is not None and int(self.max_rows) < 1:
             raise ValueError(f"max_rows must be 1 or more, got {self.max_rows}")
-        transformed = [self.policy._input_transform(copy.deepcopy(r)) for r in rows]          # noqa: SLF001  one per environment
+        transformed = [self._transform(copy.deepcopy(r)) for r in rows]                       # one per environment
         if self._native_samples:
             source = list(range(n))                                                           # S samples drawn inside the model
             static_s = s
@@ -308,8 +335,8 @@ from (Gemma variants and freeze filter as set by the YAML); `cfg`: the model YAM
         items = []
         for i, row in enumerate(rows_of(obs, prompt, self.touch)):
             row["actions"] = targets_to_chunk(target[i], q[i], self.info.output_semantics)
-            items.append(self.policy._input_transform(row))                                    # noqa: SLF001
-        batch, observation = self._stack(items)
+            items.append(self._transform(row))
+        batch, observation = self._stack(items, shuffle_touch=self._shuffle_touch)
         return observation, jnp.asarray(batch["actions"])
 
     def training_batch_from_normalized(self, obs: Dict[str, np.ndarray], prompt: Union[str, Sequence[str]], normalized: np.ndarray):
@@ -324,8 +351,8 @@ from (Gemma variants and freeze filter as set by the YAML); `cfg`: the model YAM
         items = []
         for row in rows_of(obs, prompt, self.touch):
             row["actions"] = np.zeros((h, P.ACTION_DIM), dtype=np.float32)                     # a placeholder the input transforms need: replaced below
-            items.append(self.policy._input_transform(row))                                    # noqa: SLF001
-        batch, observation = self._stack(items)
+            items.append(self._transform(row))
+        batch, observation = self._stack(items, shuffle_touch=self._shuffle_touch)
         actions = np.zeros(np.asarray(batch["actions"]).shape, dtype=np.float32)
         actions[..., :P.ACTION_DIM] = normalized
         return observation, jnp.asarray(actions)

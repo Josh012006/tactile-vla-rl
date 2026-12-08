@@ -21,9 +21,12 @@ checkpoint: gs://openpi-assets/checkpoints/pi05_droid_jointpos          # params
 #   use_tactile   the 56 taxels (extra/tactile) are given to this component.            Default false.
 #   use_force     the force signals (extra/ft_force, extra/gripper_effort) are given to it.   Default false.
 #   force_mode    measured | proxy. `proxy`: the force is estimated from the encoders instead of read (7 joint tracking residuals, arXiv 2610.23849's principle: src/touch/features.py).
-# Touch is OFF everywhere: this is the task-only baseline. Turning it on needs a robot with the signals (robotiq_2f85_tsf for the taxels)
-# and an injection for the component (src/touch/injection: none is written yet, a component that asks for touch stops with an error that
-# says so). Command-line / algorithm overrides use the same names: vlm.use_lora=false, action_head.use_tactile=true, ...
+# More keys exist and are NOT written below (a saved run compares its model YAML with this one to resume, so a new key would refuse the runs saved before): an absent key is its default.
+#   force_signals [wrist_force, grip_effort] (default both)   input real | zeros | shuffled (default real, the controls)
+#   encoder mlp | linear (default mlp)   hidden 256   num_tokens 1       (how the touch vector becomes tokens)
+# Touch is OFF everywhere: this is the task-only baseline. Turning it on needs a robot with the signals (robotiq_2f85_tsf for the taxels).
+# It is given to the `action_head` (tokens in front of the action expert's suffix); `vlm` has no injection and stops with an error. A model with touch
+# is loaded with `load: weight_loader`. docs/touch/touch.md. Command-line / algorithm overrides use the same names: vlm.use_lora=false, action_head.use_tactile=true, ...
 vlm:                           # PaliGemma's Gemma 2B (+ SigLIP)
   use_lora: true
   lora_rank: 16

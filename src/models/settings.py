@@ -9,15 +9,23 @@ A VLA model is made of components, each with its own block of the YAML:
       use_tactile: false        #   touch given to this component (src/touch/features.py)       default false
       use_force: false          #   ...
       force_mode: measured      #   ...
-    action_head:                # the action expert (Gemma 300M); pi0.5 / pi0 only: pi0-FAST has none, the key is refused there
-      use_lora: true            #                                                               default true
-      lora_rank: 32             #   openpi's default for gemma_300m_lora                        default 32
-      use_tactile: false
-      use_force: false
-      force_mode: measured
+      force_signals: [wrist_force, grip_effort]
+      input: real
+      encoder: mlp              #   how the touch vector becomes tokens (src/touch/injection)
+      hidden: 256
+      num_tokens: 1
+    action_head:                # the part of the model that produces the actions
+      use_lora: true            #   pi0.5 / pi0: the action expert (Gemma 300M)                 default true
+      lora_rank: 32             #                                                               default 32
+      use_tactile: false        #   same touch and injection keys as above
+      ...
+
+pi0-FAST has no action expert: the actions are tokens decoded by the same Gemma as the rest. Its `action_head` block is then the
+PLACE where touch enters (the start of the action decoding) and carries the touch and injection keys only: a LoRA key there is refused,
+the LoRA of that model is the `vlm` block's.
 
 Every key is optional; an absent block is all defaults. A new component (a residual network, a critic) will be one more block with the
-same keys, read by the algorithm config that owns it (configs/algo/...), through `TouchSpec.from_mapping`.
+same touch keys, read by the algorithm config that owns it (configs/algo/...), through `TouchSpec.from_mapping`.
 
 LoRA, as openpi has it (nothing re-implemented):
     use_lora true : the component's Gemma weights are frozen and LoRA matrices are trained, with openpi's own freeze filter
@@ -28,9 +36,10 @@ LoRA, as openpi has it (nothing re-implemented):
                     (src/models/openpi_config.py) and changes the model structure: use the same value wherever a checkpoint trained with it
                     is loaded.
 
-Touch: the switches are parsed and validated here and the features reach the model's input rows (src/models/interface.py), but WHERE
-they enter a component is decided in src/touch/injection/: a component that asks for touch before an injection exists for it raises
-NotImplementedError when the model is built, it is never silently ignored.
+Touch: the switches are parsed and validated here and the features reach the model's input rows (src/models/interface.py). Where they
+enter is src/touch/injection/: `action_head` only (docs/touch/touch.md); a component without an injection that asks for touch raises
+NotImplementedError when the model is built, it is never silently ignored. A model with touch has parameters the base checkpoint does not
+hold, so it is loaded with `load: weight_loader` (src/models/loading.py).
 
 The settings of an older YAML (a top-level `use_lora` / `lora_rank: {vlm, action_head}`) are refused with a message that says what to write.
 """
@@ -41,13 +50,23 @@ from typing import Dict, Mapping, Optional, Tuple
 
 from src.touch.features import FIELDS as TOUCH_FIELDS
 from src.touch.features import TouchSpec, required_keys
+from src.touch.injection import FIELDS as INJECTION_FIELDS
+from src.touch.injection import InjectionSettings
 
 # openpi's ranks (openpi/models/gemma.py: gemma_2b_lora, gemma_300m_lora; gemma_fast.py: gemma_2b_lora)
 DEFAULT_RANK = {"gemma_2b": 16, "gemma_300m": 32}
-FAMILIES_WITH_ACTION_HEAD = ("pi05", "pi0")
+FAMILIES_WITH_ACTION_HEAD = ("pi05", "pi0")           # the families with an action expert (weights of their own); pi0-FAST decodes the actions in its one Gemma
 COMPONENTS = ("vlm", "action_head")
 _BASE_OF = {"vlm": "gemma_2b", "action_head": "gemma_300m"}
-BLOCK_FIELDS = ("use_lora", "lora_rank") + TOUCH_FIELDS
+LORA_FIELDS = ("use_lora", "lora_rank")
+BLOCK_FIELDS = LORA_FIELDS + TOUCH_FIELDS + INJECTION_FIELDS           # every key a block can hold; see `block_fields` for a given family
+
+
+def block_fields(component: str, family: Optional[str]) -> Tuple[str, ...]:
+    """The keys of a component's block: all of them, except for the `action_head` of a family without an action expert (touch and injection keys only)."""
+    if component == "action_head" and family not in FAMILIES_WITH_ACTION_HEAD:
+        return TOUCH_FIELDS + INJECTION_FIELDS
+    return BLOCK_FIELDS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -55,20 +74,27 @@ class ComponentSettings:
     use_lora: bool
     lora_rank: int
     touch: TouchSpec
+    injection: InjectionSettings = InjectionSettings()
+    has_weights: bool = True               # False: the `action_head` of pi0-FAST, a place for touch without weights or LoRA of its own
 
 
 @dataclasses.dataclass(frozen=True)
 class ModelSettings:
     vlm: ComponentSettings
-    action_head: Optional[ComponentSettings]          # None: the family has no action expert
+    action_head: ComponentSettings         # always there: for a family without an action expert it only says where touch enters (`has_weights` is False)
 
     @property
     def components(self) -> Dict[str, ComponentSettings]:
-        return {"vlm": self.vlm, **({"action_head": self.action_head} if self.action_head is not None else {})}
+        return {"vlm": self.vlm, "action_head": self.action_head}
+
+    @property
+    def has_expert(self) -> bool:
+        """The model has an action expert (pi0.5 / pi0): its Gemma variant is chosen by the `action_head` block."""
+        return self.action_head.has_weights
 
     @property
     def any_lora(self) -> bool:
-        return any(c.use_lora for c in self.components.values())
+        return any(c.use_lora for c in self.components.values() if c.has_weights)
 
     @property
     def touch_specs(self) -> Dict[str, TouchSpec]:
@@ -91,18 +117,25 @@ def _rank(value, where: str) -> int:
     return value
 
 
-def _parse_block(model_cfg: Mapping, name: str) -> ComponentSettings:
+def _parse_block(model_cfg: Mapping, name: str, family: Optional[str]) -> ComponentSettings:
     block = model_cfg.get(name) or {}
     if not isinstance(block, Mapping):
-        raise ValueError(f"{name}: must be a mapping with the keys {list(BLOCK_FIELDS)}, got {block!r}")
-    unknown = set(block) - set(BLOCK_FIELDS)
+        raise ValueError(f"{name}: must be a mapping with the keys {list(block_fields(name, family))}, got {block!r}")
+    allowed = block_fields(name, family)
+    unknown = set(block) - set(allowed)
     if unknown:
-        raise ValueError(f"{name}: unknown keys {sorted(unknown)} (expected {list(BLOCK_FIELDS)})")
-    use_lora = block.get("use_lora", True)
-    if not isinstance(use_lora, bool):
-        raise ValueError(f"{name}.use_lora must be true or false, got {use_lora!r}")
-    rank = _rank(block.get("lora_rank", DEFAULT_RANK[_BASE_OF[name]]), f"{name}.lora_rank")
-    return ComponentSettings(use_lora=use_lora, lora_rank=rank, touch=TouchSpec.from_mapping(block, name))
+        extra = ""
+        if name == "action_head" and set(unknown) <= set(LORA_FIELDS):
+            extra = f": the family {family!r} has no action expert, so this block carries touch keys only (its LoRA is the `vlm` block's)"
+        raise ValueError(f"{name}: unknown keys {sorted(unknown)} (expected {list(allowed)}){extra}")
+    touch, injection = TouchSpec.from_mapping(block, name), InjectionSettings.from_mapping(block, name)
+    if allowed == BLOCK_FIELDS:
+        use_lora = block.get("use_lora", True)
+        if not isinstance(use_lora, bool):
+            raise ValueError(f"{name}.use_lora must be true or false, got {use_lora!r}")
+        rank = _rank(block.get("lora_rank", DEFAULT_RANK[_BASE_OF[name]]), f"{name}.lora_rank")
+        return ComponentSettings(use_lora=use_lora, lora_rank=rank, touch=touch, injection=injection)
+    return ComponentSettings(use_lora=False, lora_rank=0, touch=touch, injection=injection, has_weights=False)
 
 
 def parse_model_settings(model_cfg: Mapping) -> ModelSettings:
@@ -112,10 +145,8 @@ def parse_model_settings(model_cfg: Mapping) -> ModelSettings:
     if legacy:
         raise ValueError(f"{legacy}: the model YAML now has one block per component. Write\n"
                          f"  vlm:          {{use_lora: true, lora_rank: 16}}\n  action_head:  {{use_lora: true, lora_rank: 32}}   (pi0.5 / pi0 only)")
-    has_head = model_cfg.get("family") in FAMILIES_WITH_ACTION_HEAD
-    if "action_head" in model_cfg and not has_head:
-        raise ValueError(f"action_head: the family {model_cfg.get('family')!r} has no action expert")
-    return ModelSettings(vlm=_parse_block(model_cfg, "vlm"), action_head=_parse_block(model_cfg, "action_head") if has_head else None)
+    family = model_cfg.get("family")
+    return ModelSettings(vlm=_parse_block(model_cfg, "vlm", family), action_head=_parse_block(model_cfg, "action_head", family))
 
 
 def variant_name(base: str, use_lora: bool, rank: int) -> str:
@@ -135,6 +166,6 @@ def describe(settings: ModelSettings) -> str:
     """One line per component, for logs and reports."""
     lines = []
     for name, c in settings.components.items():
-        lora = f"LoRA rank {c.lora_rank}" if c.use_lora else "no LoRA"
+        lora = ("LoRA rank " + str(c.lora_rank) if c.use_lora else "no LoRA") if c.has_weights else "no weights of its own"
         lines.append(f"{name}: {lora}, touch: {c.touch.describe()}")
     return "; ".join(lines)
