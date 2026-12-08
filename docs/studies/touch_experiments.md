@@ -101,8 +101,8 @@ compares the same sensor getting worse. They are a function of the episode's see
   faster (section 5). The standard error of one point of a curve is at most 2.2 points (500 episodes, success rate 50 %), before the variation between runs.
 - **Altered**: E1, E2 and E5 on teleop (2 models × 3 seeds each), 7 conditions, one output folder per condition (`<run>/eval_500_<condition>`; the condition is in the protocol), checkpoints 3600, 3800 and 4000, 500 episodes
   each. That is 3 × 2 × 3 × 7 = **126 evaluations per task** of 3 checkpoints. This window is a decision the commands take as an option (`--steps`); the primary outcome of the nominal evaluation uses 2000 to 4000. Time with touch is not
-  measured. For scale only: one 500-episode checkpoint was measured at about 34 min for pi0.5 on PegInsert (extrapolated from 6.7 min per 100 episodes) and at most about 2.5 h for pi0-FAST on NutThread
-  (`docs/eval/sft_eval.md` section 6).
+  measured. For scale only, the times of one 500-episode checkpoint without touch, per task and model (measured on the first study's evaluations, two of them estimated after the pi0-FAST decoding fix),
+  are in `docs/eval/sft_eval.md` section 6.7: pi0.5 about 25 min (PegInsert), 51 (GearMesh), 85 (NutThread); pi0-FAST about 100 min (GearMesh, measured), 55 to 60 (PegInsert) and 175 to 180 (NutThread), these two estimated.
 - **Unit and uncertainty.** The unit of analysis is the run; a cell is 3 runs. The first study measured a between-run standard deviation of 2.59 points on PegInsert without touch, and the smallest difference detected with 80 % power at the
   5 % level: 7.9 points with 3 runs against 3 (one model), 4.6 points with 6 against 6 (two models pooled). The same applies here as long as the standard deviation with touch is similar; it is re-estimated from the data. A difference
   smaller than that is reported as undetected, not as absent. Per-episode analyses use the paired outcomes (same start states, same episode seeds).
@@ -187,7 +187,7 @@ Order of work.
 3. Training, one job per run, with an explicit time limit (a limit, not a measure; the same command with `--resume` continues a stopped run):
    `sbatch --time=12:00:00 jobs/job_sft_lora.sh --experiment configs/experiment/sft/<task>/touch/<file>.yaml [--set seed=43]`.
 4. Nominal evaluation, then the altered ones (the same command again continues an evaluation that stopped):
-   `sbatch --time=06:00:00 jobs/job_eval_sft.sh --run <run> --n-episodes 500 --seed 42 --output-dir <run>/eval_500_traj --save-trajectories` (all 21 checkpoints of a pi0-FAST run do not fit in 6 h at the time measured without touch, section 4: send the same command again)
+   `sbatch --time=06:00:00 jobs/job_eval_sft.sh --run <run> --n-episodes 500 --seed 42 --output-dir <run>/eval_500_traj --save-trajectories` (21 checkpoints of a pi0-FAST run do not fit in 6 h on GearMesh (about 35 h) or NutThread (about 62 h, estimated), nor do those of pi0.5 on NutThread (about 30 h): use `scripts/watch_eval.sh` with one job per checkpoint and the `--time` of `docs/eval/sft_eval.md` section 6.7, or send the same command again)
    `sbatch --time=06:00:00 jobs/job_eval_sft.sh --run <run> --n-episodes 500 --seed 42 --output-dir <run>/eval_500_dead_25 --steps 3600 3800 4000 --touch-perturb dead_25 --touch-stats assets/touch_stats/<task>/teleop.json --touch-perturb-seed 0`
 
 5. Disk. A run with 21 checkpoints takes about 37 GiB (measured, pi0.5 LoRA on PegInsert and NutThread; pi0-FAST up to 36 GiB), and the three tasks have 270 runs: the scratch quota cannot hold them all. The curves need the

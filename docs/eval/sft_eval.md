@@ -289,11 +289,41 @@ every real batch, therefore ran all `max_decoding_steps` (256). `scripts/probe_f
 
 **Fix** (fork commit `1769173`, pointed to by the commit `a37a2a1` of this repository; `src/openpi/models/pi0_fast.py`): the loop carries a `done` flag per row, set once the row has emitted its end token, and stops when ALL rows are done (or at 256). Nothing else changed: no new option, no new key in the protocol.
 
-**Effect:** about **3.1 times faster**. After it, a checkpoint of NutThread (450 steps, 500 episodes, K = 100) takes **at most about 2.5 h** (it was about 6.5 h at the upper bound before). A batch still lasts as long as its LONGEST string, so a checkpoint that produces long strings (or a row that never ends) is slower.
+**Effect:** about **3.1 times faster**. After it, a checkpoint of NutThread (450 steps, 500 episodes, K = 100) was expected at **at most about 2.5 h** (it was about 6.5 h at the upper bound before); the per-step cost measured on GearMesh after the fix puts it nearer 3 h (estimate, section 6.7). A batch still lasts as long as its LONGEST string, so a checkpoint that produces long strings (or a row that never ends) is slower.
 Every figure of pi0-FAST time in sections 6.1 and 6.2 and in the header of `jobs/job_eval_sft.sh` (26 min per checkpoint, 9.1 h for 21) is from BEFORE the fix; the pi0.5 figures are not affected.
 
 **Results:** the decoding is greedy, so the tokens up to each row's end token are the ones the old loop produced, and `extract_actions` reads the string only up to the first `|` after `Action: `; what is not generated any more is the tail after the end tokens. A comparison of the same checkpoint's
 episodes before and after the fix is not recorded here: if it is needed, `scripts/compare_eval_paired.py` compares two evaluations of the same starting states.
+
+### 6.7 Time of one checkpoint, per task and model (8 Dec. 2026, from the Slurm logs and `sacct`)
+
+500 episodes, K = 100 (5 batches), L40S, one job per checkpoint or several; the time is that of the checkpoint alone (the start-up and the shutdown of a job, 5 to 6 min, are counted apart).
+Measured from the `logs/slurm/eval_sft_*.out` of the evaluations without touch (`min / median / max` over the checkpoints; a batch lasts as long as its longest episode, and a failed episode runs to the step cap):
+
+| Task (step cap) | Model | Checkpoints measured | min / median / max (min) | Job overhead | Status |
+|---|---|---|---|---|---|
+| PegInsert (150) | pi0.5 | 216 | 22 / 25 / 26 | 6 | measured |
+| PegInsert (150) | pi0-FAST | 189 (29-30 Nov.) | 132 / - / 145 (median 132) | - | measured BEFORE the decoding fix (section 6.6); after it, about 55 to 60 (estimate, not measured) |
+| NutThread (450) | pi0.5 | 92 | 77 / 85 / 88 | 5 | measured |
+| NutThread (450) | pi0-FAST | 30 (3 Dec.) | 436 / - / 443 | - | measured BEFORE the fix; after it, about 175 to 180 (estimate, not measured) |
+| GearMesh (300) | pi0.5 | 40 | 46 / 51 / 54 | 6 | measured |
+| GearMesh (300) | pi0-FAST | 49 (8 Dec.) | 94 / 100 / 105 | 5 | measured, AFTER the fix |
+
+The 442 min of NutThread pi0-FAST that were read at first are the checkpoints of 3 Dec., before the fix: they are not the cost to expect. The two estimates after the fix come from the cost per step: before it, PegInsert and NutThread pi0-FAST took about 10.6 and 11.6 s
+per step of a batch; GearMesh pi0-FAST after it takes about 4.4 s (a lot of 300 steps lasts at most 1322 s). The ratio, about 2.5, is a comparison between tasks, not the same checkpoint before and after; the 3.1 of section 6.6 is that of the decoding loop alone. **To be replaced by the measure** when a PegInsert or a NutThread pi0-FAST
+checkpoint has been evaluated after the fix.
+
+**Time limit of a job** (the watcher gives one job per checkpoint): the maximum of the checkpoint, plus the overhead of the job, plus the 5 minutes that the SIGTERM leaves unused (`--signal=B:TERM@300`: the job stops cleanly 5 minutes before its limit, with its finished batches kept, and the same command resumes it),
+plus a small margin. A job that is stopped loses only the batch in progress.
+
+| Task | Model | `--time` | 21 checkpoints of a run (GPU hours, start-ups excluded: add about 2 h) |
+|---|---|---|---|
+| PegInsert | pi0.5 | 00:40:00 | about 9 |
+| PegInsert | pi0-FAST | 01:10:00 | about 20 (estimate) |
+| NutThread | pi0.5 | 01:45:00 | about 30 |
+| NutThread | pi0-FAST | 03:15:00 | about 62 (estimate) |
+| GearMesh | pi0.5 | 01:05:00 | about 18 |
+| GearMesh | pi0-FAST | 02:00:00 | about 35 |
 
 ## 7. What is written
 
