@@ -44,8 +44,8 @@ GearMesh and NutThread: the training length, the number of demonstrations and th
 
 | experiment file | run folder under `runs/sft/<task>/` | model | demonstrations | normalisation statistics |
 |---|---|---|---|---|
-| `gear_mesh/pi05_lora_teleop.yaml` | `gear_mesh_pi05_lora_teleop_seed42` | pi0.5 | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi05_teleop`, to compute first (`docs/demos/demos.md`) |
-| `gear_mesh/pi0_fast_lora_teleop.yaml` | `gear_mesh_pi0_fast_lora_teleop_seed42` | pi0-FAST | `ForgeGearMesh_Robotiq_teleop` | asset `assets/norm_stats/gear_mesh/pi0_fast_teleop`, to compute first |
+| `gear_mesh/pi05_lora_{teleop,scripted,noisy}.yaml` | `gear_mesh_pi05_lora_<set>_seed42` | pi0.5 | `ForgeGearMesh_Robotiq_<set>` | asset `assets/norm_stats/gear_mesh/pi05_<set>`, 16 steps, computed on the first 50 demonstrations of the set (`docs/demos/demos.md`); `teleop` is computed, `scripted` and `noisy` are to compute once collected |
+| `gear_mesh/pi0_fast_lora_{teleop,scripted,noisy}.yaml` | `gear_mesh_pi0_fast_lora_<set>_seed42` | pi0-FAST | `ForgeGearMesh_Robotiq_<set>` | asset `assets/norm_stats/gear_mesh/pi0_fast_<set>`, 10 steps, same rule; FAST round trip of `teleop` (7 Dec. 2026, 6137 chunks): error / motion 0.14 (0.52 with the checkpoint's statistics), 0.6 % of chunks above 0.5 (45.9 %), no chunk killed, 0.46 % decoded to zeros |
 | `nut_thread/pi05_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi05_lora_<set>_seed42` | pi0.5 | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi05_<set>`, 16 steps, computed on the demonstrations of the set |
 | `nut_thread/pi0_fast_lora_{teleop,scripted,noisy}.yaml` | `nut_thread_pi0_fast_lora_<set>_seed42` | pi0-FAST | `ForgeNutThread_Robotiq_<set>` | asset `assets/norm_stats/nut_thread/pi0_fast_<set>`, 10 steps, computed on the demonstrations of the set |
 
