@@ -78,8 +78,13 @@ dead at the first step is dead at the last one, a gain does not drift, the noise
 | `clean` | the unaltered sensor |
 | `noise_0.1`, `noise_0.3` | each taxel plus gaussian noise of 0.1 or 0.3 times the standard deviation of that taxel over the demonstrations |
 | `gain_10`, `gain_30` | each taxel times its own gain, drawn once per episode in [0.9, 1.1] or [0.7, 1.3] |
-| `dead_10`, `dead_25` | 10 % (6 pads) or 25 % (14 pads) of the 56 taxels read 0 for the whole episode |
-| `finger_off` | the 28 taxels of one finger (chosen per episode) read 0 for the whole episode |
+| `dead_10`, `dead_25` | 10 % or 25 % of the **active** taxels (standard deviation > 0 over the demonstrations) read 0 for the whole episode: 2 or 4 of the 16 in PegInsert and GearMesh, 6 or 14 of the 56 in NutThread |
+| `finger_off` | the 28 taxels of one finger (chosen per episode) read 0 for the whole episode: half of the signal in every task (8 of the 16 active taxels in PegInsert and GearMesh, 28 of 56 in NutThread) |
+
+**Only 16 taxels read something in PegInsert and GearMesh.** In the teleop demonstrations 40 of the 56 taxels never move (raw standard deviation 0, value 0): the 16 active ones are the columns 1 and 2 of the rows 0 to 3 of each finger in
+PegInsert, and the rows 0 and 1 of each finger in GearMesh (8 per finger); all 56 are active in NutThread. A dead pad is therefore drawn among the active taxels, so that a level means the same fraction of what the sensor
+really gives in the three tasks and the number of dead pads does not vary from one episode to the other (drawn among the 56, `dead_25` would have killed 4 ± 1.5 of the 16 active taxels of PegInsert). The noise, proportional to
+the standard deviation of each taxel, only reaches the active ones for the same reason.
 
 The levels are nested for one episode (the pads dead at `dead_10` are among those of `dead_25`; `gain_30` is three times the deviation of `gain_10`, `noise_0.3` three times the noise of `noise_0.1`), so a curve of success against level
 compares the same sensor getting worse. They are a function of the episode's seed and of the perturbation seed (0): every model is evaluated against the same sensor failures on the same episodes.

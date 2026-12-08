@@ -309,7 +309,7 @@ episodes, the invalid starts (GearMesh), whether one attempt and the `eval_sha`.
 Without them nothing is added to `eval_protocol.json`: the protocols of the evaluations made before stay valid.
 - A model with `input: constant` reads its constant from a touch statistics file (`action_head.touch_stats` of the run's model YAML). The file must be there; its sha256 is in the protocol (`touch_stats_sha`), so a folder
   cannot mix two versions of it.
-- `--touch-perturb NAME` (a preset of `src/touch/perturb.py`: `noise_0.1`, `noise_0.3`, `gain_10`, `gain_30`, `dead_10`, `dead_25`, `finger_off`; `clean` is no alteration) needs `--touch-stats FILE` (the standard deviation of each taxel
+- `--touch-perturb NAME` (a preset of `src/touch/perturb.py`: `noise_0.1`, `noise_0.3`, `gain_10`, `gain_30`, `dead_10`, `dead_25`, `finger_off`; `clean` is no alteration) needs `--touch-stats FILE` (the standard deviation of each taxel, which also says which taxels are active: the dead pads are drawn among them
   of the demonstrations the model was trained on) and a model that reads the real taxels (otherwise the evaluation would be the unaltered one again: refused). The policy is given the altered taxels; the observation
   the environment sent is what is recorded (trajectories, progress, videos). The alterations of an episode are a function of its seed and `--touch-perturb-seed` only, so every model meets the same failures on the same
   episodes, and they are the same for every checkpoint. The condition, the statistics file with its sha256 and the seed are in the protocol (`touch_perturb`): **one condition per `--output-dir`**, by convention

@@ -174,7 +174,7 @@ in `eval_protocol.json` (`touch_stats_sha`). A missing file stops `scripts/sft.p
 |---|---|
 | `noise` | each taxel plus a gaussian noise of `noise` times the standard deviation of that taxel over the demonstrations (raw), new at every step |
 | `gain` | each taxel times a gain drawn once per episode in `[1 - gain, 1 + gain]` |
-| `dead` | a fraction of the 56 taxels reads 0 for the whole episode |
+| `dead` | a fraction of the ACTIVE taxels (standard deviation > 0 over the demonstrations: 16 of the 56 in PegInsert and GearMesh, all 56 in NutThread) reads 0 for the whole episode, always `round(fraction × active)` of them |
 | `finger_off` | the 28 taxels of one finger read 0 for the whole episode |
 
 They are made on the raw readings, before the map, on the taxels only (the force signals are left alone), and are **coherent inside an episode**: the dead pads, the gains and the noise level of an

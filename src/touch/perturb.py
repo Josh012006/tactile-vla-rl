@@ -7,8 +7,10 @@ alterations are made on the RAW taxel readings (N, before the sign(x) * log1p(|x
     noise        an additive gaussian noise on every taxel, every step, of standard deviation `noise` times the standard deviation of that taxel over the demonstrations
                  (src/touch/stats.py, `raw_std`).
     gain         each taxel reads `gain_i` times what it should, `gain_i` drawn ONCE per episode in [1 - gain, 1 + gain] (calibration, manufacturing differences).
-    dead         a fraction `dead` of the 56 taxels reads 0 for the WHOLE episode (worn or broken pads).
-    finger_off   all the 28 taxels of one of the two fingers read 0 for the whole episode.
+    dead         a fraction `dead` of the taxels that DO read something (those with a standard deviation > 0 over the demonstrations: 16 of the 56 in PegInsert and GearMesh, all
+                 the 56 in NutThread) reads 0 for the WHOLE episode (worn or broken pads): `round(dead * number of active taxels)` of them, always that number. A taxel that never
+                 moves cannot be made worse, so killing one would not alter anything and the same level would mean different things in different tasks.
+    finger_off   all the 28 taxels of one of the two fingers read 0 for the whole episode (a finger without active taxel is never the one chosen if the other has some).
 
 Coherence inside an episode is the point: a pad that is dead at the first step is dead at the last one, a gain does not drift, the noise level is fixed (its values are new at every
 step, as noise is). Everything is a function of (seed, draw, episode key, step): no state, the same inputs give the same readings, whatever the batch or the order.
@@ -40,7 +42,7 @@ class Perturbation:
 
     noise: float = 0.0                 # additive noise, in standard deviations of each taxel over the demonstrations
     gain: float = 0.0                  # each taxel's gain is drawn in [1 - gain, 1 + gain] once per episode
-    dead: float = 0.0                  # fraction of the 56 taxels that read 0 for the whole episode
+    dead: float = 0.0                  # fraction of the ACTIVE taxels (standard deviation > 0) that read 0 for the whole episode
     finger_off: bool = False           # one finger (28 taxels, chosen per episode) reads 0 for the whole episode
 
     def __post_init__(self):
@@ -65,7 +67,7 @@ class Perturbation:
         if self.clean:
             return "clean"
         parts = ([f"noise {self.noise:g} sd"] if self.noise else []) + ([f"gain +-{100 * self.gain:g} %"] if self.gain else []) + \
-                ([f"{100 * self.dead:g} % of the taxels dead"] if self.dead else []) + (["one finger off"] if self.finger_off else [])
+                ([f"{100 * self.dead:g} % of the active taxels dead"] if self.dead else []) + (["one finger off"] if self.finger_off else [])
         return ", ".join(parts)
 
 
@@ -131,6 +133,7 @@ class TactilePerturber:
         if std.shape != (N_TAXELS,) or not np.all(np.isfinite(std)) or np.any(std < 0):
             raise ValueError(f"the standard deviation of the taxels must be {N_TAXELS} finite values >= 0, got shape {std.shape}")
         self.condition, self.std, self.seed, self.source = condition, std, int(seed), source
+        self._finger_active = [bool((std[f * TAXELS_PER_FINGER:(f + 1) * TAXELS_PER_FINGER] > 0).any()) for f in range(2)]
 
     @classmethod
     def from_stats(cls, condition: Union[Perturbation, RandomPerturbation], stats_path, seed: int = 0) -> "TactilePerturber":
@@ -146,6 +149,8 @@ class TactilePerturber:
         deviation = rng.uniform(-1.0, 1.0, N_TAXELS)
         order = rng.permutation(N_TAXELS)
         finger = int(rng.integers(2))
+        if not self._finger_active[finger] and self._finger_active[1 - finger]:                    # a finger that never reads anything is not worth switching off
+            finger = 1 - finger
         if isinstance(self.condition, RandomPerturbation):
             condition = self.condition.draw(np.random.default_rng([self.seed, int(draw), int(key), 2]))
         else:
@@ -155,7 +160,8 @@ class TactilePerturber:
         if condition.finger_off:
             alive[finger * TAXELS_PER_FINGER:(finger + 1) * TAXELS_PER_FINGER] = 0.0
         elif condition.dead:
-            alive[order[:int(round(condition.dead * N_TAXELS))]] = 0.0
+            candidates = order[self.std[order] > 0]                                                # the active taxels, in the order of the permutation: the levels stay nested
+            alive[candidates[:int(round(condition.dead * len(candidates)))]] = 0.0
         return condition, gain, alive
 
     def apply(self, tactile, episode_keys: Sequence[int], step_keys: Sequence[int], draw: int = 0) -> np.ndarray:

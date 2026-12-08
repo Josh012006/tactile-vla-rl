@@ -56,7 +56,7 @@ seed: 0
 #     stats: assets/touch_stats/<task>/<set>.json   # required: python -m scripts.demos.compute_touch_stats
 #     max_noise: 0.3     # noise, in standard deviations of each taxel, level drawn in [0, max_noise]
 #     max_gain: 0.3      # each taxel reads (1 +- g) times its value, g drawn in [0, max_gain], fixed for the episode
-#     max_dead: 0.25     # fraction of the 56 taxels that read 0 for the whole episode, drawn in [0, max_dead]
+#     max_dead: 0.25     # fraction of the active taxels (standard deviation > 0) that read 0 for the whole episode, drawn in [0, max_dead]
 #     p_finger_off: 0.1  # of the altered episodes, one finger (28 taxels) reads 0 for the whole episode
 #     p_clean: 0.2       # probability that an episode is left as it is in an epoch
 #     p_each: 0.5        # otherwise each of noise, gain, dead pads is on with this probability (at least one is)
