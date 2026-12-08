@@ -220,7 +220,8 @@ class Sweep:
                  attempt: int, gpu: str, stop: Optional[threading.Event] = None, on_complete: Optional[Callable[[Job, dict], None]] = None,
                  video_dir: Optional[Path] = None, fps: int = 15, ready_timeout_s: float = 1800.0, connect_timeout_s: float = 120.0, grace_s: float = 90.0,
                  say: Callable[[str], None] = print, master_seed: int = E.DEFAULT_SEED, envs_per_server: int = 1, video_episodes: int = 5,
-                 trajectory_dir: Optional[Path] = None):
+                 trajectory_dir: Optional[Path] = None, touch_perturber=None):
+        self.touch_perturber = touch_perturber                                              # src/touch/perturb.py: altered taxels for the policy (None: as the server sends them)
         self.output_dir, self.jobs, self.seeds = Path(output_dir), list(jobs), list(seeds)
         self.replan, self.max_steps, self.workers = int(replan), int(max_steps), max(1, int(workers))
         self.policy_factory, self.prepare, self.server_factory = policy_factory, prepare, server_factory
@@ -311,7 +312,8 @@ class Sweep:
                 try:
                     info = E.run_batch(env, policy, {i % k: (i, self.seeds[i]) for i in episodes}, master_seed=self.master_seed, batch=b, replan=self.replan,
                                        max_steps=self.max_steps, on_episode=on_episode, stop=self.stop, videos=films, fps=self.fps,
-                                       trajectory_dir=self.trajectory_dir / job.label if self.trajectory_dir else None)
+                                       trajectory_dir=self.trajectory_dir / job.label if self.trajectory_dir else None,
+                                       **({"touch_perturber": self.touch_perturber} if self.touch_perturber is not None else {}))
                 except E.EvalAborted:
                     break
                 dec = info.get("decode")

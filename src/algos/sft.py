@@ -93,6 +93,9 @@ class SFTConfig:
     resume_interval: int = 0
     prefetch: int = 3
     seed: int = 0
+    # Small alterations of the taxels during the training (src/touch/perturb.py, docs/algos/sft.md): None = none. A mapping `stats` (touch statistics file) + the keys of
+    # `RandomPerturbation` (max_noise, max_gain, max_dead, p_finger_off, p_clean, p_each). The condition is drawn per (episode, epoch), the same for every row of the episode.
+    touch_perturb: Optional[Dict[str, Any]] = None
     wandb_mode: str = "online"                              # "online", "offline" or "disabled" (src/algos/tracking.py)
     wandb_project: str = "tactile-vla-rl"
     output_root: str = "runs/sft/probing"
@@ -112,6 +115,9 @@ class SFTConfig:
             raise ValueError("lr must be > 0 and lr_end >= 0")
         if self.wandb_mode not in tracking.MODES:
             raise ValueError(f"wandb_mode must be one of {tracking.MODES}, got {self.wandb_mode!r}")
+        if self.touch_perturb is not None:
+            from src.touch.perturb import check_config
+            check_config(self.touch_perturb)
 
 
 def load_config(path: Optional[Path] = None, overrides: Optional[Mapping[str, Any]] = None) -> SFTConfig:
@@ -237,7 +243,7 @@ def load_checkpoint(policy, directory) -> dict:
 RESUME_DIR = "resume"
 # What may not differ between a run and its resume: it would change the optimisation or the data. (`steps` is checked apart.)
 FROZEN_ON_RESUME = ("demos", "num_demos", "val_episodes", "prompt", "batch_size", "micro_batch_size", "lr", "lr_end", "warmup_steps", "weight_decay",
-                    "b1", "b2", "eps", "clip_grad_norm", "seed")
+                    "b1", "b2", "eps", "clip_grad_norm", "seed", "touch_perturb")
 
 
 def check_resume_compatible(saved: Mapping[str, Any], cfg: SFTConfig, saved_model: Optional[Any] = None, model: Optional[Any] = None) -> None:
@@ -388,19 +394,27 @@ def prefetch(iterator: Iterator, depth: int) -> Iterator:
         stop.set()
 
 
-def micro_batches(policy, dataset: DemoSet, rows: np.ndarray, micro: int) -> List[tuple]:
+def micro_batches(policy, dataset: DemoSet, rows: np.ndarray, micro: int, perturber=None, draw: int = 0) -> List[tuple]:
     """[(Observation, actions)] of `micro` rows each, in the model's own input and target space (OpenPIPolicy.training_batch)."""
     out = []
     for i in range(0, len(rows), micro):
-        obs, prompts, target = dataset.sample(rows[i:i + micro])
+        obs, prompts, target = dataset.sample(rows[i:i + micro], perturber, draw)
         out.append(policy.training_batch(obs, prompts, target))
     return out
 
 
-def full_batch(policy, dataset: DemoSet, rows: np.ndarray) -> tuple:
-    """(Observation, actions) of ALL the rows of a batch, in the model's own input and target space: a step draws the randomness of the whole batch at once (`prepare_loss_batch`)."""
-    obs, prompts, target = dataset.sample(rows)
+def full_batch(policy, dataset: DemoSet, rows: np.ndarray, perturber=None, draw: int = 0) -> tuple:
+    """(Observation, actions) of ALL the rows of a batch, in the model's own input and target space: a step draws the randomness of the whole batch at once (`prepare_loss_batch`).
+    `perturber`, `draw`: the alterations of the taxels (src/touch/perturb.py) and the epoch they are drawn for (`DemoSet.sample`)."""
+    obs, prompts, target = dataset.sample(rows, perturber, draw)
     return policy.training_batch(obs, prompts, target)
+
+
+def epoch_of(step: int, batch_size: int, n_rows: int) -> int:
+    """The epoch an update belongs to: `step` updates of `batch_size` rows over `n_rows` rows (the incomplete tail of an epoch is dropped, so this is the epoch up to a few
+    rows). It is the `draw` of the alterations of the taxels: an episode keeps one failure pattern for a whole epoch and gets another in the next. A function of the step alone: a
+    resumed run draws what an uninterrupted one would."""
+    return (int(step) * int(batch_size)) // max(int(n_rows), 1)
 
 
 # Rows per forward pass of the evaluation loss: the logits of pi0-FAST are (rows, tokens, 257152 words) in float32, 7.8 GB for 16 rows of 474 tokens, which
@@ -640,9 +654,12 @@ def _run(policy, train_set: DemoSet, val_set: Optional[DemoSet], cfg: SFTConfig,
     prep_s: collections.deque = collections.deque()
     last_prep: Optional[float] = None
 
-    def timed_batch(rows):
+    from src.touch.perturb import training_perturber
+    perturber = training_perturber(cfg.touch_perturb, cfg.seed)           # None without `touch_perturb`: the batches are then exactly what they were
+
+    def timed_batch(rows, step):
         t_prep = time.monotonic()
-        out = full_batch(policy, train_set, rows)
+        out = full_batch(policy, train_set, rows, perturber, epoch_of(step, cfg.batch_size, len(train_set)))
         prep_s.append(time.monotonic() - t_prep)
         return out
 
@@ -650,7 +667,8 @@ def _run(policy, train_set: DemoSet, val_set: Optional[DemoSet], cfg: SFTConfig,
         """openpi's rule for what happens every `interval` steps (checkpoints): `step % interval == 0 and step > start_step`, and at the last step."""
         return (it % interval == 0 and it > start_step) or it == cfg.steps - 1
 
-    feed = prefetch((timed_batch(rows) for rows in row_batches(len(train_set), cfg.batch_size, cfg.steps, cfg.seed, skip=start_step)), cfg.prefetch)
+    feed = prefetch((timed_batch(rows, step) for step, rows in enumerate(row_batches(len(train_set), cfg.batch_size, cfg.steps, cfg.seed, skip=start_step), start=start_step)),
+                    cfg.prefetch)
     t_start, t_window, losses, grad_norms, checkpoints, last_loss = time.monotonic(), time.monotonic(), [], [], [], float("nan")
     stopped, last_snapshot, micro = False, start_step, cfg.micro_batch_size
     # `it` is openpi's loop variable `step`: the number of updates done before this one (the update of `it` uses the learning rate and the key of `it`); what is logged and

@@ -158,6 +158,33 @@ range. The demo statistics keep the gripper's DROID ones (the gripper command is
   device, no FSDP.
 - A thread prepares the next batches (`prefetch`): openpi's transforms (resize, tokens, FAST) are CPU work.
 
+### 3b. Touch in the SFT, and alterations of the taxels during the training
+
+The touch switches are those of the model YAML (`docs/touch/touch.md`), given in the experiment file's `model_set:` (`action_head.use_tactile: true`, `action_head.use_force: true`, `action_head.input: real | constant | shuffled`,
+`action_head.touch_stats: <file>` with `constant`). The demonstrations carry the signals (`tactile`, `ft_force`, `gripper_effort`) and `DemoSet.sample` serves them under the env's keys. The normalisation
+statistics of a touch run are those of the no-touch run of the same model and demonstrations (rule of 2b): touch does not change how the actions are normalised.
+
+`touch_perturb` (in `set:`, default absent) alters the taxels of the training batches (`src/touch/perturb.py`, `docs/touch/touch.md` section 6b):
+
+```yaml
+set:
+  touch_perturb:
+    stats: assets/touch_stats/peg_insert/teleop.json   # required: the standard deviation of each taxel (python -m scripts.demos.compute_touch_stats)
+    max_noise: 0.3      # noise level drawn in [0, max_noise], in standard deviations of each taxel
+    max_gain: 0.3       # gain deviation drawn in [0, max_gain]; each taxel reads (1 +- g) times its value
+    max_dead: 0.25      # fraction of the 56 taxels that read 0, drawn in [0, max_dead]
+    p_finger_off: 0.1   # of the altered episodes: one finger (28 taxels) reads 0
+    p_clean: 0.2        # probability that an episode is left as it is in an epoch
+    p_each: 0.5         # otherwise each of noise, gain, dead pads is on with this probability (at least one is)
+```
+
+A condition is drawn per (episode, epoch) from `seed` and the epoch (`epoch_of(step, batch_size, n_rows)`: a function of the step, so a resumed run draws what an uninterrupted one would), and it is the
+same for every row of that episode, whatever batch the row is in: a sensor is wrong in one way for a whole episode. The demonstrations themselves are not changed, and the keys of every other signal are served as they are.
+The action head must read the real taxels (`use_tactile: true`, `input: real`) and the demonstrations must hold them; `scripts/sft.py` checks this, and that the files it names exist, before it loads the model
+(the dry run shows it). `touch_perturb` is one of the settings a resume refuses to change (`FROZEN_ON_RESUME`). Without it nothing changes: the batches are what they were.
+
+The study that uses all of this is `docs/studies/touch_experiments.md`; its 72 configs per task are written by `python -m scripts.study.touch_experiments --write`.
+
 ## 4. LoRA or full fine-tuning
 
 | | LoRA (default) | Full |
@@ -356,6 +383,8 @@ of another shape (another rank), naming the first ones. A stopped run is continu
 Checked (`tests/test_sft_demos.py`, `tests/test_sft.py`, CPU): the chunks (last action repeated, never across episodes), the options of the data and of the command line, the refusal of broken
 demonstrations, the loop on a tiny pi0.5 (micro-batches, accumulation, only the trainable part moves, the log, the checkpoints), the loading of a checkpoint into a fresh policy and the refusal of one
 that does not fit, the resume (2 + 2 steps end in the state of 4 in one go, the refusals, the SIGTERM stop, a crash while swapping snapshots). wandb (`tests/test_tracking.py`: a fake `wandb` module for the id file, the resume, the fallbacks and the events; and a real offline run of 2 + 2 steps: one id, two attempts). The vision tower of that tiny model is frozen (its optimiser state does not fit the test machine).
+
+Touch in the SFT (`tests/test_touch_alterations.py`, `tests/test_touch_experiments.py`, CPU): the alterations (coherence inside an episode, independence of the batch, nested levels), their draw per episode and epoch, the `touch_perturb` block and its refusals, the files checked by the dry run, and every config of the touch study (loaded, same normalisation statistics as the no-touch run, paths).
 
 **Not checked, to be seen in the first runs:**
 

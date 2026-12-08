@@ -51,7 +51,8 @@ Written in the block of the component, in `configs/model/<model>.yaml`, or given
 | `use_force` | true / false | false | the force signals |
 | `force_mode` | `measured` / `proxy` | `measured` | read the force sensors, or estimate it from the encoders |
 | `force_signals` | list of `wrist_force`, `grip_effort` | both | which measured force signals (needs `use_force` and `measured`); the order of the list does not matter |
-| `input` | `real` / `zeros` / `shuffled` | `real` | a control, section 6 |
+| `input` | `real` / `zeros` / `shuffled` / `constant` | `real` | a control, section 6 |
+| `touch_stats` | path of a touch statistics file | none | only with `input: constant` (section 6b) |
 | `encoder` | `mlp` / `linear` | `mlp` | how the vector becomes tokens |
 | `hidden` | integer | 256 | width of the hidden layer of the `mlp` |
 | `num_tokens` | integer | 1 | how many tokens the encoder writes |
@@ -144,14 +145,47 @@ What the switches allow to compare. Each comparison keeps the rest of the model 
 | `force_mode: measured` vs `proxy` | a force sensor vs an estimate made from the encoders only |
 | `input: zeros` vs `real` | the **information** of the signals from the **capacity** (the same tokens and parameters, trained and evaluated, with a vector of zeros of the same size) |
 | `input: shuffled` vs `real` | whether the model uses the **link** between the signals and the demonstration, rather than their statistics: each training row gets the vector of another row of its batch (the previous one; the first row takes the last's), so the values keep their distribution and lose their link to the row |
+| `input: constant` vs `real` | the **information** of the signals, with a signal that is there: every row is given the same vector, the mean of each channel over the demonstrations (section 6b). Unlike `zeros`, it is a plausible reading of the sensor, not an extreme one |
 | `num_tokens`, `encoder`, `hidden` | the size of the interface between the touch vector and the model |
 
 Details of the controls:
 
 - `zeros` asks for no signal: the observation does not need to carry the touch keys.
+- `constant` asks for no signal either, and is given at training and at acting time (section 6b).
 - `shuffled` is applied to **training batches only** (it needs at least 2 rows per batch). When the policy acts, it is given the real signals.
 - Whether a training batch is long enough for `shuffled` to be a real control (the rows of one batch are from different steps or episodes, and their
   signals actually differ) is a property of the batch, not checked by the code.
+
+## 6b. The constant control, and the alterations of the taxels
+
+These need statistics of the demonstrations: `python -m scripts.demos.compute_touch_stats --demos-dir demos/isaaclab/ForgePegInsert_Robotiq_teleop --output assets/touch_stats/peg_insert/teleop.json --max-episodes 50`
+(CPU, no model, no image: it reads the touch arrays of the `ep_*.npz` files). One file per task and demonstration set, `assets/touch_stats/<task>/<set>.json` (`src/touch/stats.py`):
+for the wrist force (3), the gripper effort (1) and the taxels (56), the mean and the standard deviation of every channel over all the steps of the first `--max-episodes` episodes, in raw
+units and after the map `sign(x) * log1p(|x|)`. Only what uses them needs them; the real signals, `zeros` and `shuffled` use none.
+
+**`input: constant`** (`touch_stats: <file>` next to it, in the same block). The model has the same touch module, tokens and parameters as with real signals and is given, at every step of the
+training and of the evaluation, the vector of the `log_mean` of the selected channels (the layout of the vector: force signals, then taxels). The signal is in the range of the real ones and says
+nothing about the episode. It replaces `zeros` where a vector of zeros would read as something (all pads silent). The run and the evaluation print the file they read; the evaluation writes its sha256
+in `eval_protocol.json` (`touch_stats_sha`). A missing file stops `scripts/sft.py` before the model is loaded, and the evaluation before anything starts.
+
+**Alterations of the taxels** (`src/touch/perturb.py`), the small differences between a sensor and the one the model learned on:
+
+| kind | what the policy reads |
+|---|---|
+| `noise` | each taxel plus a gaussian noise of `noise` times the standard deviation of that taxel over the demonstrations (raw), new at every step |
+| `gain` | each taxel times a gain drawn once per episode in `[1 - gain, 1 + gain]` |
+| `dead` | a fraction of the 56 taxels reads 0 for the whole episode |
+| `finger_off` | the 28 taxels of one finger read 0 for the whole episode |
+
+They are made on the raw readings, before the map, on the taxels only (the force signals are left alone), and are **coherent inside an episode**: the dead pads, the gains and the noise level of an
+episode do not change during it. They are a function of (seed, episode, step) and nothing else, so the same inputs give the same readings whatever the batch or the order, and the levels are nested
+for one episode (the pads that are dead at `dead_10` are among those of `dead_25`; `gain_30` is three times the deviation of `gain_10`). Two uses, never mixed in one run:
+- **Evaluation**, `python -m scripts.eval_sft --run <run> --touch-perturb dead_25 --touch-stats assets/touch_stats/<task>/<set>.json --touch-perturb-seed 0 --output-dir <run>/eval_500_dead_25`:
+  the presets are `clean`, `noise_0.1`, `noise_0.3`, `gain_10`, `gain_30`, `dead_10`, `dead_25`, `finger_off`; the episode key is the episode's seed, so every model meets the same failures on the same
+  episode; one condition per output folder (it is in the protocol, a folder never mixes two). A model that would not notice (no taxels, `zeros`, `constant`) is refused.
+- **Training** (`touch_perturb` of the SFT config, `docs/algos/sft.md`): a condition is drawn per (episode, epoch), the same for every step of the episode.
+
+What this does not imitate: a change in the physics of the contact (another pad material, another friction), and a drift inside an episode.
 
 ## 7. Weights, training and loading
 
@@ -181,7 +215,7 @@ Details of the controls:
 Tested on CPU with tiny models (Gemma `dummy` variants, openpi's SigLIP tower): where the tokens are, who attends to them, that the prompt and the
 images are computed without the touch, the alignment of the loss targets after the slots are inserted (pi0-FAST), that the touch changes the loss and the
 samples, that the encoder receives a gradient, the weight-loader merge, the data path of the policy (`plan`, `training_batch`), and the three input
-controls.
+controls, the `constant` control and the alterations of the taxels (`tests/test_touch_alterations.py`).
 
 Not tested: the real checkpoints (nothing was loaded from them with touch on), a real SFT or RL run, the memory and the step time of a model with
 touch on the GPUs, pi0 (the pi0.5 code path covers it, the state token is the only difference) and the effect of any setting on the success rate.
