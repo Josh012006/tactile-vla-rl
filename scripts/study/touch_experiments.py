@@ -1,6 +1,6 @@
 """The touch experiments (docs/studies/touch_experiments.md): the configs, the paths and the commands, from ONE description. CPU, standard library only.
 
-    python -m scripts.study.touch_experiments --list                         # the 72 runs of every task (24 per task: E1 to E3 x 2 models x 3 demonstration types, E4 to E6 x 2 models x teleop)
+    python -m scripts.study.touch_experiments --list                         # the 48 configs (16 per task: E1 x 2 models x 3 demonstration types, E2 to E6 x 2 models x teleop; 144 runs with the 3 seeds)
     python -m scripts.study.touch_experiments --write                        # (re)write configs/experiment/sft/<task>/touch/*.yaml
     python -m scripts.study.touch_experiments --check                        # fail if a file differs from what this script writes (the tests run it)
     python -m scripts.study.touch_experiments --commands stats               # the touch statistics to compute (E4, E5 and the altered evaluations need the teleop ones)
@@ -9,12 +9,12 @@
 
 The design (the table is in the study document):
     E1 taxels_force  real taxels + measured force         teleop, scripted, noisy      compared with the no-touch SFT of the same type
-    E2 taxels        real taxels                            teleop, scripted, noisy      compared with the no-touch SFT of the same type, and with E1
-    E3 force         measured force (wrist force + grip)    teleop, scripted, noisy      compared with the no-touch SFT of the same type, and with E1
+    E2 taxels        real taxels                            teleop                       compared with the no-touch SFT of teleop, and with E1 teleop
+    E3 force         measured force (wrist force + grip)    teleop                       compared with the no-touch SFT of teleop, and with E1 teleop
     E4 constant      a constant instead of the taxels       teleop                       compared with E2 teleop
     E5 robust        real taxels, altered during training   teleop                       compared with E2 teleop (and under altered evaluation)
     E6 shuffled      the taxels of another row of the batch teleop                       compared with E2 teleop
-Per task: 2 models x 3 seeds x (3 + 3 + 3 + 1 + 1 + 1) = 72 runs; this script writes the seed-42 config of each (the other seeds are `--set seed=43` on the command line: `name_for_seed`
+Per task: 2 models x 3 seeds x (3 + 1 + 1 + 1 + 1 + 1) = 48 runs (E1 on the three demonstration types, E2 to E6 on teleop only); this script writes the seed-42 config of each (the other seeds are `--set seed=43` on the command line: `name_for_seed`
 changes the `_seed<N>` suffix of the run name).
 
 The normalisation statistics of a touch run are those of its own demonstrations, the same as the no-touch SFT of the same model and demonstration type: `assets/norm_stats/<task>/<model>_<set>`
@@ -103,12 +103,12 @@ EXPERIMENTS: Dict[str, Experiment] = {e.id: e for e in (
     Experiment("E1", "taxels_force", "full use of touch", True, True, ALL_DEMOS,
                blurb="the 56 taxels AND the measured force (wrist force sensor, 3 values, and gripper effort, 1 value) are given to the action head",
                compared="the no-touch SFT of the same model and demonstration type (the total benefit of touch), and E2 / E3 (which signal brings it)"),
-    Experiment("E2", "taxels", "taxels only", True, False, ALL_DEMOS,
+    Experiment("E2", "taxels", "taxels only", True, False, TELEOP,
                blurb="only the 56 taxels are given to the action head, no force signal",
-               compared="the no-touch SFT of the same model and demonstration type, and E1 (what the force adds to the taxels)"),
-    Experiment("E3", "force", "forces only", False, True, ALL_DEMOS,
+               compared="the no-touch SFT of the same model on teleop, and E1 teleop (what the force adds to the taxels)"),
+    Experiment("E3", "force", "forces only", False, True, TELEOP,
                blurb="only the measured force (wrist force sensor + gripper effort, 4 values) is given to the action head, no taxel",
-               compared="the no-touch SFT of the same model and demonstration type, and E1 (what the taxels add to the force)"),
+               compared="the no-touch SFT of the same model on teleop, and E1 teleop (what the taxels add to the force)"),
     Experiment("E4", "constant", "constant instead of the taxels", True, False, TELEOP, input="constant",
                blurb="the action head has the same touch module as E2 but is given, at every step, a CONSTANT: the mean of each taxel over the demonstrations (after the map sign(x) * log1p(|x|)). "
                      "The signal is there but carries no information; the model and its parameters are E2's",

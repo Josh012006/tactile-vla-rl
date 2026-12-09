@@ -19,19 +19,19 @@ moves), but no result of this study should be read as an effect of the gripper e
 | # | Run | Taxels | Forces | Demos | Runs per task | Compared to |
 |---|---|---|---|---|---|---|
 | E1 | Full usage (`taxels_force`) | real | measured | teleop, scripted, noisy | 3 types × 2 models × 3 seeds = 18 | no-touch SFT of the same type |
-| E2 | Taxels only (`taxels`) | real | no | teleop, scripted, noisy | 18 | no-touch SFT of the same type, E1 |
-| E3 | Forces only (`force`) | no | measured (wrist force; the grip effort is constant, see below) | teleop, scripted, noisy | 18 | no-touch SFT of the same type, E1 |
+| E2 | Taxels only (`taxels`) | real | no | teleop only | 6 | no-touch SFT of teleop, E1 teleop |
+| E3 | Forces only (`force`) | no | measured (wrist force; the grip effort is constant, see below) | teleop only | 6 | no-touch SFT of teleop, E1 teleop |
 | E4 | Constant (`constant`) | constant value (per-channel demonstration mean, after the log map) | no | teleop only | 1 × 2 × 3 = 6 | E2 teleop |
 | E5 | Robust (`robust`) | real, trained with per-episode coherent alterations | no | teleop only | 6 | E2 teleop |
 | E6 | Shuffled (`shuffled`) | taken from another row of the batch | no | teleop only | 6 | E2 teleop |
 
-18 + 18 + 18 + 6 + 6 + 6 = **72 runs per task**, 216 for the three tasks (2 models: pi0.5 with 16-step chunks, pi0-FAST with 10-step chunks; seeds 42, 43, 44; LoRA). 4001 steps took about 10 h on an L40S without touch
+18 + 6 + 6 + 6 + 6 + 6 = **48 runs per task**, 144 for the three tasks (2 models: pi0.5 with 16-step chunks, pi0-FAST with 10-step chunks; seeds 42, 43, 44; LoRA). 4001 steps took about 10 h on an L40S without touch
 (`jobs/job_sft_lora.sh`); the time of a touch run is not measured.
 
 Why these demonstrations.
-- **E1, E2, E3 on the three types.** They say how much touch helps in general and, above all, whether it helps more or less where the demonstrations depend less on the signal (scripted, noisy) than where they depend on it (teleop: a
+- **E1 on the three types.** It says how much touch helps in general and, above all, whether it helps more or less where the demonstrations depend less on the signal (scripted, noisy) than where they depend on it (teleop: a
   human reacts to what the hand feels).
-- **E4, E5, E6 on teleop only.** Teleop is the base where the demonstrations are rich enough and use the contact signal, and where the no-touch model already performs (PegInsert: 54.4 % and 50.3 %, section 5.1 of the first study). The
+- **E2 to E6 on teleop only.** The ablations (which signal: E2, E3) and the controls (E4, E5, E6) are run where the demonstrations use the contact signal, so that a missing benefit is not a missing signal. Teleop is the base where the demonstrations are rich enough and use the contact signal, and where the no-touch model already performs (PegInsert: 54.4 % and 50.3 %, section 5.1 of the first study). The
   comparison with E2 teleop is then clean and free of other effects. E4 and E6 touch the taxels only, and E2 is the taxels-only run, so each one is compared with E2 and not with E1.
 
 What each control is.
@@ -113,8 +113,8 @@ compares the same sensor getting worse. They are a function of the episode's see
 
 Notation: NT = the no-touch SFT of the same model, task and demonstration type; every difference is a success rate in points, computed on the primary outcome per run, per model and pooled over the two models.
 
-**Does touch help, and which signal (E1, E2, E3 against NT).**
-- `E1 − NT`: the total benefit of the touch signals. `E2 − NT` and `E3 − NT`: the benefit of the taxels alone and of the forces alone. `E1 − E2` is what the forces add to the taxels, `E1 − E3` what the taxels add to the forces; whether
+**Does touch help, and which signal (E1, E2, E3 against NT; the signal ablations E2 and E3 on teleop).**
+- `E1 − NT`: the total benefit of the touch signals (on the three types). The ablations are read on teleop: `E1 − NT`, `E2 − NT`, `E3 − NT` on teleop. `E2 − NT` and `E3 − NT`: the benefit of the taxels alone and of the forces alone. `E1 − E2` is what the forces add to the taxels, `E1 − E3` what the taxels add to the forces; whether
   the two single benefits add up to the joint one (`E1 − NT` against `(E2 − NT) + (E3 − NT)`) says whether the signals are redundant (less) or complementary (about equal).
 - A benefit of E3 and none of E2 would say that the information is in the wrist force (the gripper effort is constant) and the taxels bring nothing the model uses, and the reverse.
 - No benefit does not say that touch is useless. It can be that vision already carries the information, that the demonstrations do not act on the signal, that the module (one token from a two-layer network, the same for every run) is too
@@ -156,7 +156,7 @@ learns the behaviours sooner without a better end; one that is equal early and a
   are coherent over an episode, and also what is left out. A model robust to these alterations is not shown to be robust to a real sensor change.
 - The levels of the altered evaluation are inside the range E5 was trained on (up to 0.3, 0.3, 0.25 and a finger off). E5 is not tested outside it, so what is measured is robustness within its training range.
 - The perturbation seed is one (0). The 500 episodes cover many failure patterns, but one draw of them; a second seed is a reason to repeat the most informative conditions, not part of the design.
-- E4, E5 and E6 are teleop only: nothing is said about how the controls behave on scripted and noisy demonstrations.
+- E2 to E6 are teleop only: nothing is said about which signal (taxels or force) matters, or how the controls behave, on scripted and noisy demonstrations; E1 is the only experiment on the three types.
 - One operator for the teleoperated demonstrations; the three seeds of a configuration train on the same 50 demonstrations (the first study's limits apply). One touch module (placement, one token, a two-layer encoder of 256 units): nothing is
   tuned, and a null result is a result for this module.
 - The training length and learning rate are those of the no-touch SFT, chosen on PegInsert; for NutThread and GearMesh they are not measured.
@@ -171,7 +171,7 @@ prints the commands. Nothing it prints is run by it.
 
 | What | Where |
 |---|---|
-| a config | `configs/experiment/sft/<task>/touch/<model>_lora_<demos>_<code>.yaml`, `<code>` ∈ `taxels_force`, `taxels`, `force`, `constant`, `robust`, `shuffled` (24 per task: 18 + 6) |
+| a config | `configs/experiment/sft/<task>/touch/<model>_lora_<demos>_<code>.yaml`, `<code>` ∈ `taxels_force`, `taxels`, `force`, `constant`, `robust`, `shuffled` (16 per task: 6 + 10) |
 | the no-touch run it is compared with | `configs/experiment/sft/<task>/<model>_lora_<demos>.yaml` (same demonstrations, normalisation statistics, task YAML, output root, seed) |
 | a run | `runs/sft/<task>/<task>_<model>_lora_<demos>_<code>_seed<N>/` |
 | nominal evaluation | `<run>/eval_500_traj/` |
@@ -190,7 +190,7 @@ Order of work.
    `sbatch --time=06:00:00 jobs/job_eval_sft.sh --run <run> --n-episodes 500 --seed 42 --output-dir <run>/eval_500_traj --save-trajectories` (21 checkpoints of a pi0-FAST run do not fit in 6 h on GearMesh (about 35 h) or NutThread (about 62 h, estimated), nor do those of pi0.5 on NutThread (about 30 h): use `scripts/watch_eval.sh` with one job per checkpoint and the `--time` of `docs/eval/sft_eval.md` section 6.7, or send the same command again)
    `sbatch --time=06:00:00 jobs/job_eval_sft.sh --run <run> --n-episodes 500 --seed 42 --output-dir <run>/eval_500_dead_25 --steps 3600 3800 4000 --touch-perturb dead_25 --touch-stats assets/touch_stats/<task>/teleop.json --touch-perturb-seed 0`
 
-5. Disk. A run with 21 checkpoints takes about 37 GiB (measured, pi0.5 LoRA on PegInsert and NutThread; pi0-FAST up to 36 GiB), and the three tasks have 270 runs: the scratch quota cannot hold them all. The curves need the
+5. Disk. A run with 21 checkpoints takes about 37 GiB (measured, pi0.5 LoRA on PegInsert and NutThread; pi0-FAST up to 36 GiB), and the three tasks have 198 runs (54 without touch and 144 with): the scratch quota cannot hold them all. The curves need the
    EVALUATION of every checkpoint (`results/<step>.json`, `trajectories/<step>/`), not its weights once it is evaluated. `python -m scripts.study.prune_checkpoints` deletes `checkpoints/<step>/params` only when the nominal evaluation of that
    step is complete (500 episodes), the altered ones too for E1, E2 and E5 on teleop at 3600, 3800 and 4000, and no evaluation holds the checkpoint; `--keep` and `--keep-seed` say which steps stay (the starting points of a later RL are
    picked on the curve, so some steps are kept), `--drop-snapshot` removes the resume snapshot of a finished run. It lists by default and deletes with `--apply`. A pruned checkpoint keeps `meta.json`, `assets/` and a `PRUNED` note; an
@@ -204,7 +204,7 @@ To do before the GearMesh runs of the scripted and noisy sets: collect the demon
 |---|---|
 | Touch in both models, the six switches, the controls `zeros`, `shuffled` | implemented, tested on CPU |
 | `constant` control, touch statistics, alterations of the taxels (training and evaluation) | implemented, tested on CPU; no run made |
-| 72 configs, 24 per task (`scripts/study/touch_experiments.py`) | written, loaded and checked by `tests/test_touch_experiments.py` |
+| 48 configs, 16 per task (`scripts/study/touch_experiments.py`) | written, loaded and checked by `tests/test_touch_experiments.py` |
 | Normalisation statistics | PegInsert and NutThread: 6 each; GearMesh: teleop only |
 | Touch statistics (`assets/touch_stats`) | none computed yet |
 | GearMesh scripted and noisy demonstrations | not collected |

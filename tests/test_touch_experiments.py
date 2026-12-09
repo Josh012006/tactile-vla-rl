@@ -31,19 +31,19 @@ def test_the_design_is_the_agreed_table():
     assert [TE.EXPERIMENTS[e].code for e in TE.EXPERIMENTS] == ["taxels_force", "taxels", "force", "constant", "robust", "shuffled"]
     flags = {e: (x.taxels, x.force, x.input, x.perturbed, x.demos) for e, x in TE.EXPERIMENTS.items()}
     every = ("teleop", "scripted", "noisy")
-    assert flags == {"E1": (True, True, "real", False, every), "E2": (True, False, "real", False, every), "E3": (False, True, "real", False, every),
+    assert flags == {"E1": (True, True, "real", False, every), "E2": (True, False, "real", False, ("teleop",)), "E3": (False, True, "real", False, ("teleop",)),
                      "E4": (True, False, "constant", False, ("teleop",)), "E5": (True, False, "real", True, ("teleop",)), "E6": (True, False, "shuffled", False, ("teleop",))}
 
 
-def test_there_are_24_runs_per_task_of_seed_42_and_72_in_all():
-    assert len(ALL) == len(set(ALL)) == 72
+def test_there_are_16_configs_per_task_of_seed_42_and_48_in_all():
+    assert len(ALL) == len(set(ALL)) == 48
     for task in TE.TASKS:
         mine = [c for c in ALL if c[0] == task]
-        assert len(mine) == 24
-        assert sum(c[3] in ("E1", "E2", "E3") for c in mine) == 18 and sum(c[3] in ("E4", "E5", "E6") for c in mine) == 6          # per task: 3 + 3 + 3 + 1 + 1 + 1 per model and seed
+        assert len(mine) == 16
+        assert sum(c[3] == "E1" for c in mine) == 6 and sum(c[3] in ("E2", "E3", "E4", "E5", "E6") for c in mine) == 10          # per task: 3 + 1 + 1 + 1 + 1 + 1 per model and seed
         assert {c[1] for c in mine} == {"pi05", "pi0_fast"}
-    assert all(d == "teleop" for _, _, d, e in ALL if e in ("E4", "E5", "E6"))
-    assert 3 * len(ALL) == 216 and 3 * 24 * 3 == 216                                                      # three seeds: 72 runs per task, 216 for the three tasks
+    assert all(d == "teleop" for _, _, d, e in ALL if e != "E1")
+    assert 3 * len(ALL) == 144 and 3 * 16 * 3 == 144                                                      # three seeds: 48 runs per task, 144 for the three tasks
 
 
 def test_every_config_is_what_the_script_writes_and_the_files_are_all_there():
@@ -214,7 +214,7 @@ def test_the_evaluation_commands_are_the_nominal_one_for_everybody_and_the_alter
     lines = capsys.readouterr().out.strip().splitlines()
     nominal = [l for l in lines if "--touch-perturb" not in l]
     altered = [l for l in lines if "--touch-perturb " in l]
-    assert len(nominal) == 24 and len(altered) == 3 * 2 * 7 == 42                                                # 24 runs; E1, E2, E5 x 2 models x 7 conditions (clean is the nominal one)
+    assert len(nominal) == 16 and len(altered) == 3 * 2 * 7 == 42                                                # 16 runs; E1, E2, E5 x 2 models x 7 conditions (clean is the nominal one)
     assert all("--n-episodes 500 --seed 42" in l and "--time=" in l for l in lines)
     assert all("--output-dir runs/sft/nut_thread/" in l and "/eval_500_traj" in l and "--save-trajectories" in l for l in nominal)
     for l in altered:
