@@ -13,6 +13,7 @@ section 7 (definitions and constants: src/analysis/properties.py) and writes, in
     sets.csv           one row per task, set and property: value, lower and upper bound
     ranking.csv        one row per task and property: eta squared, means of the three sets
     rank.csv           one row per task: effective rank of the properties
+    noisy_split.csv    the noisy set cut in two (episodes with noise injected, file name ending in _noisy, and the others), next to scripted and teleop
     checks.csv         one row per task and set: files read, share of demos whose last recorded state satisfies the success test, force percentiles
 
 Level A describes. It does not attribute success to a property: with three sets per task, a property is confounded with every other difference between the sets.
@@ -53,7 +54,10 @@ def cell(est):
 def read_success(path):
     """{(task, demos): {model: (mean_pct, n_runs)}} from the cells.csv of scripts/study/runs_table.py, complete configurations only."""
     out = {}
-    if not path or not Path(path).exists():
+    if not path:
+        return out
+    if not Path(path).exists():
+        print(f"[warn] --cells-csv {path} does not exist: no success rate in the tables. Find it with: find reports -name cells.csv")
         return out
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
@@ -65,6 +69,8 @@ def read_success(path):
                 out.setdefault((r["task"], r["demos"]), {})[r["model"]] = (float(r["mean_pct"]), n, inc)
             except (KeyError, ValueError):
                 continue
+    if not out:
+        print(f"[warn] --cells-csv {path} has no usable row (columns task, model, demos, n_runs, mean_pct, n_runs_incomplete): no success rate in the tables.")
     return out
 
 
@@ -93,7 +99,8 @@ def main():
     success = read_success(args.cells_csv)
     names = list(P.PER_DEMO)
 
-    per_demo_rows, set_rows, check_rows, rank_rows, ranking_rows = [], [], [], [], []
+    per_demo_rows, set_rows, check_rows, rank_rows, ranking_rows, split_rows = [], [], [], [], [], []
+    rng_split = np.random.default_rng(args.seed + 1)                       # separate stream: the intervals of the main tables do not depend on the split
     md = [f"# Properties of the demonstration sets (level A)\n",
           f"{args.n_demos or 'all'} first demonstrations of each set; interval = 95 % bootstrap over the demonstrations ({args.n_boot} samples). "
           "The success rate is the mean of the runs of the configuration (primary outcome, checkpoints 2000 to 4000), shown only where the evaluations exist. "
@@ -102,6 +109,7 @@ def main():
 
     for task in args.tasks:
         est, tables, labels = {}, [], []
+        split = None                                                        # the noisy set cut in two: episodes with noise injected (file name ends in _noisy) and the others
         for name in args.sets:
             folder, files, n_found = find_files(args.demos_root, task, name, args.n_demos)
             if not files:
@@ -121,6 +129,10 @@ def main():
             arrays = [d for _, d in demos]
             arr = P.set_arrays(arrays, task)
             est[name] = P.bootstrap(arr, args.n_boot, rng)
+            if name == "noisy":
+                injected = np.array([Path(fname).stem.endswith("_noisy") for fname, _ in demos])
+                print(f"[info] {task} / noisy: {int(injected.sum())} episodes with noise injected (file name ends in _noisy), {int((~injected).sum())} without")
+                split = {"arr": arr, "injected": injected}
             tables.append(arr["table"])
             labels += [name] * len(demos)
             for (fname, _), row in zip(demos, arr["table"]):
@@ -154,6 +166,8 @@ def main():
                 e = eta.get(m, np.nan)
                 md.append(f"| {label} | " + " | ".join(cell(est[s][m]) for s in sets) + f" | {fmt(e) if m in eta else 'n/a (set level)'} |")
         have = [s for s in sets if (task, s) in success]
+        if success and not have:
+            print(f"[warn] {task}: --cells-csv has no row for task '{task}' with demos in {sets}; rows found: {sorted(success)}")
         if have:
             md.append("| **SFT success rate (%)** |" + " |" * (len(sets) + 1))
             models = sorted({m for s in have for m in success[(task, s)]}, key=lambda m: (MODEL_ORDER.index(m) if m in MODEL_ORDER else 9, m))
@@ -163,6 +177,31 @@ def main():
                     v = success.get((task, s), {}).get(model)
                     cells_.append("-" if v is None else f"{v[0]:.1f} ({v[1]} runs{', incomplete' if v[2] else ''})")
                 md.append(f"| {model} | " + " | ".join(cells_) + " | |")
+        if split is not None and "scripted" in est:
+            inj = split["injected"]
+            parts = {}
+            for label, mask in (("noisy, without injection", ~inj), ("noisy, injected", inj)):
+                if mask.sum() >= 3:
+                    sub = {"table": split["arr"]["table"][mask], "bins": split["arr"]["bins"][mask]}
+                    parts[f"{label} (n={int(mask.sum())})"] = P.bootstrap(sub, args.n_boot, rng_split)
+            if len(parts) == 2:
+                cols = {f"scripted (n={len(tables[sets.index('scripted')])})": est["scripted"], **parts}
+                if "teleop" in est:
+                    cols[f"teleop (n={len(tables[sets.index('teleop')])})"] = est["teleop"]
+                md.append(f"\n### {task}: the noisy set cut in two\n")
+                md.append("The median path and the DTW neighbours are those of the whole noisy set; everything else is computed on the episodes of the column only.\n")
+                md.append("| Property | " + " | ".join(cols) + " |")
+                md.append("|---|" + "---|" * len(cols))
+                for group in P.ORDER:
+                    md.append(f"| **{group}** |" + " |" * len(cols))
+                    for m, (g, label) in P.ALL_METRICS.items():
+                        if g == group:
+                            md.append(f"| {label} | " + " | ".join(cell(e[m]) for e in cols.values()) + " |")
+                for col, e in cols.items():
+                    for m, (v, lo, hi) in e.items():
+                        split_rows.append([task, col, m, f"{v:.6g}", f"{lo:.6g}", f"{hi:.6g}"])
+            else:
+                md.append(f"\n### {task}: the noisy set cut in two\n\nNot done: {int(inj.sum())} episodes with noise injected and {int((~inj).sum())} without, at least 3 are needed in each.")
         md.append(f"\nIndependent dimensions among the {len(er['columns'])} per-demonstration properties ({len(table)} demos): "
                   f"{er['n80']} components for 80 % of the variance, {er['n90']} for 90 %, participation ratio {er['participation_ratio']:.2f}"
                   f"{' (3 or fewer: report as a bundle)' if er['n80'] <= 3 else ''}.")
@@ -205,9 +244,10 @@ def main():
     write_csv(out / "sets.csv", ["task", "set", "property", "value", "lo95", "hi95"], set_rows)
     write_csv(out / "ranking.csv", ["task", "property", "group", "eta_squared"] + ["mean_" + s for s in args.sets], ranking_rows)
     write_csv(out / "rank.csv", ["task", "n_demos", "n_properties", "n_components_80", "n_components_90", "participation_ratio"], rank_rows)
+    write_csv(out / "noisy_split.csv", ["task", "column", "property", "value", "lo95", "hi95"], split_rows)
     write_csv(out / "checks.csv", ["task", "set", "n_read", "n_found", "share_final_ok", "median_final_xy_n", "median_final_h", "force_p50", "force_p95", "force_max"], check_rows)
     print("\n".join(md))
-    print(f"\nfiles in {out}: table.md per_demo.csv sets.csv ranking.csv rank.csv checks.csv")
+    print(f"\nfiles in {out}: table.md per_demo.csv sets.csv ranking.csv rank.csv noisy_split.csv checks.csv")
     if not per_demo_rows:
         sys.exit(f"no demonstration found under {args.demos_root}  (try: ls -d {args.demos_root}/Forge*_Robotiq_*)")
 
