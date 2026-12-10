@@ -124,7 +124,8 @@ def test_command_end_to_end(tmp_path, monkeypatch, capsys):
             folder = root / f"{task_folder}_Robotiq_{kind}"
             folder.mkdir(parents=True)
             for i in range(8):
-                save(folder / f"ep_{i:04d}_seed{i}.npz", fake_demo(T=50 + 5 * (kind == "teleop") + i, x0=1 + i % 4, y0=2, z0=20 + i, push=push, noise=0.03, seed=i, force=3.0 * (kind == "teleop")))
+                suffix = "_noisy" if kind == "noisy" and i % 3 == 0 else ""                                 # noise injected in some episodes of the noisy set
+                save(folder / f"ep_{i:04d}_seed{i}{suffix}.npz", fake_demo(T=50 + 5 * (kind == "teleop") + i, x0=1 + i % 4, y0=2, z0=20 + i, push=push, noise=0.03, seed=i, force=3.0 * (kind == "teleop")))
     cells = tmp_path / "cells.csv"
     cells.write_text("task,model,mode,demos,n_runs,seeds,mean_pct,sd_pct,se_pct,ci95_halfwidth_pct,min_pct,max_pct,n_runs_incomplete\n"
                      "peg_insert,pi05,lora,teleop,3,42 43 44,54.4,2.8,1.6,7,51,57,0\n")
@@ -133,6 +134,27 @@ def test_command_end_to_end(tmp_path, monkeypatch, capsys):
     S.main()
     text = (out / "table.md").read_text()
     assert "## peg_insert" in text and "SFT success rate" in text and "54.4" in text and "eta squared" in text
-    for f in ("per_demo.csv", "sets.csv", "ranking.csv", "rank.csv", "checks.csv"):
+    assert "the noisy set cut in two" in text and "noisy, injected (n=3)" in text and "noisy, without injection (n=5)" in text
+    for f in ("per_demo.csv", "sets.csv", "ranking.csv", "rank.csv", "noisy_split.csv", "checks.csv"):
         assert (out / f).exists()
     assert len((out / "per_demo.csv").read_text().strip().splitlines()) == 1 + 24
+
+
+def test_warns_when_cells_csv_is_missing_or_does_not_match(tmp_path, monkeypatch, capsys):
+    from scripts.study import demo_properties as S
+    root = tmp_path / "demos"
+    for kind in ("scripted", "teleop"):
+        folder = root / f"ForgePegInsert_Robotiq_{kind}"
+        folder.mkdir(parents=True)
+        for i in range(5):
+            save(folder / f"ep_{i:04d}_seed{i}.npz", fake_demo(T=50 + i, seed=i, noise=0.03))
+    base = ["demo_properties", "--demos-root", str(root), "--tasks", "peg_insert", "--sets", "scripted", "teleop", "--n-demos", "5", "--n-boot", "20"]
+    monkeypatch.setattr("sys.argv", base + ["--out", str(tmp_path / "a"), "--cells-csv", str(tmp_path / "nope.csv")])
+    S.main()
+    assert "does not exist" in capsys.readouterr().out
+    other = tmp_path / "cells.csv"
+    other.write_text("task,model,mode,demos,n_runs,seeds,mean_pct,sd_pct,se_pct,ci95_halfwidth_pct,min_pct,max_pct,n_runs_incomplete\n"
+                     "gear_mesh,pi05,lora,teleop,3,42 43 44,10,1,1,1,9,11,0\n")
+    monkeypatch.setattr("sys.argv", base + ["--out", str(tmp_path / "b"), "--cells-csv", str(other)])
+    S.main()
+    assert "has no row for task 'peg_insert'" in capsys.readouterr().out
