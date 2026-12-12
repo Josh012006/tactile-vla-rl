@@ -195,3 +195,59 @@ def test_the_command_says_what_it_cannot_do(runs_root, tmp_path):
     with pytest.raises(SystemExit, match="checkpoint 4000 is not complete"):
         PS.main(["--runs-root", str(runs_root), "--anatomy-step", "4000", "--out", str(tmp_path / "o")])
     assert not (tmp_path / "o").exists()                                                     # nothing is created before the inputs are checked
+
+
+# -- touch runs: the colour of the baseline, a pattern of their own ---------------------------------------------------------------------------
+@pytest.fixture
+def touch_root(tmp_path):
+    root = tmp_path / "runs"
+    for demos, base in (("teleop", 300), ("noisy", 150), ("scripted", 120)):
+        for suffix, gain in (("", 0), ("_taxels_force", 20)):
+            for seed, off in ((42, 0), (43, 12), (44, -9)):
+                make_run(root, f"nut_thread_pi05_lora_{demos}{suffix}_seed{seed}", {0: 0, 200: base // 4 + off, 400: base // 2 + off + gain, 800: base + off + gain})
+    return root
+
+
+def test_a_touch_suffix_is_split_from_its_demos_type_the_longest_first():
+    assert PS.split_demos("noisy_taxels_force") == ("noisy", "taxels_force")
+    assert PS.split_demos("teleop_force") == ("teleop", "force")
+    assert PS.split_demos("scripted_taxels") == ("scripted", "taxels")
+    assert PS.split_demos("teleop") == ("teleop", None) and PS.split_demos("force") == ("force", None)
+
+
+def test_a_touch_curve_has_the_colour_of_its_baseline_and_comes_right_after_it(touch_root):
+    runs, _ = PS.find_runs(touch_root, ["*_seed*"])
+    curves = PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])
+    assert PS.colors_for(curves) == {"teleop": "#1F5FBF", "noisy": "#E27415", "scripted": "#525863"}      # no fallback colour for `noisy_taxels_force`
+    (panel, group), = PS.group_panels(curves)
+    assert [c.demos for c in group] == ["teleop", "teleop_taxels_force", "noisy", "noisy_taxels_force", "scripted", "scripted_taxels_force"]
+    assert [c.touch for c in group] == [None, "taxels_force"] * 3 and [c.base_demos for c in group][1] == "teleop"
+
+
+def test_only_the_checkpoints_of_the_grid_are_kept_with_every(touch_root):
+    runs, _ = PS.find_runs(touch_root, ["*_seed*"])
+    curves = PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])
+    thinned = PS.thin(curves, 400)
+    assert all(c.steps == [0, 400, 800] for c in thinned) and len(thinned) == len(curves)
+    c, t = curves[0], thinned[0]
+    assert t.p.shape == (3, 3) and t.mean == pytest.approx(c.mean[[0, 2, 3]]) and t.se == pytest.approx(c.se[[0, 2, 3]])
+    assert PS.thin(curves, 1000)[0].steps == [0]                                                                 # 0 is a multiple of every N
+    assert len(PS.thin(curves, 7)) == len(curves)                                                                # ... so no curve is dropped
+
+
+def test_the_command_draws_touch_and_no_touch_of_a_task_together_and_says_which_is_which(touch_root, tmp_path):
+    out = tmp_path / "touch"
+    assert PS.main(["--runs-root", str(touch_root), "--out", str(out), "--every", "400", "--formats", "png"]) == 0
+    assert (out / "overview.png").stat().st_size > 5000
+    data = json.loads((out / "curves.json").read_text())["configs"]
+    assert data["nut_thread_pi05_lora_noisy_taxels_force"]["touch"] == "taxels_force" and data["nut_thread_pi05_lora_noisy_taxels_force"]["base_demos"] == "noisy"
+    assert data["nut_thread_pi05_lora_noisy"]["touch"] is None and data["nut_thread_pi05_lora_noisy"]["steps"] == [0, 400, 800]
+    handles = PS.touch_handles(PS.build_curves(PS.find_runs(touch_root, ["*_seed*"])[0], [42, 43, 44], "eval_500", N, []))
+    assert [h.get_label() for h in handles] == ["no touch", "E1 taxels + force"]
+    with pytest.raises(SystemExit, match="--every must be at least 1"):
+        PS.main(["--runs-root", str(touch_root), "--out", str(tmp_path / "o"), "--every", "-5"])
+
+
+def test_without_touch_runs_the_legend_has_no_pattern_entries(runs_root):
+    runs, _ = PS.find_runs(runs_root, ["*_seed*"])
+    assert PS.touch_handles(PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])) == []
