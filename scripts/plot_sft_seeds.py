@@ -25,6 +25,8 @@ no-touch baseline (`noisy`) and a pattern of its own: dashed line, square marker
 demos type with and without touch, e.g.
     python -m scripts.plot_sft_seeds --runs-root runs/sft/nut_thread --glob 'nut_thread_pi05_lora_scripted_seed4[234]' 'nut_thread_pi05_lora_scripted_taxels_force_seed4[234]' ... --every 400
 `--every 400` keeps the checkpoints that are a multiple of 400 (the grid of the touch evaluations), so that every curve has its points at the same iterations.
+`--color-by touch` is the other view, for the runs of ONE demos type (teleop): no touch, E1, E2 and E3 on the same panel, one colour per variant as on the slides (no touch grey dashed, E1 blue, E2 teal,
+E3 orange), e.g. --glob 'nut_thread_pi05_lora_teleop_seed4[234]' 'nut_thread_pi05_lora_teleop_taxels_force_seed4[234]' 'nut_thread_pi05_lora_teleop_taxels_seed4[234]' 'nut_thread_pi05_lora_teleop_force_seed4[234]'.
 
 What it writes in --out (the folder is created):
     overview.{png,pdf}         one panel per (task, model), one colour per demos type: the mean with its +-1 SE band (touch runs: same colour, own pattern)
@@ -64,6 +66,9 @@ FALLBACK_COLORS = ["#2A9D8F", "#8E44AD", "#C0392B", "#7F8C8D"]                  
 TOUCH_ORDER = [None, "taxels_force", "taxels", "force"]
 TOUCH_LABEL = {None: "no touch", "taxels_force": "E1 taxels + force", "taxels": "E2 taxels", "force": "E3 force"}
 TOUCH_STYLE = {None: ("-", "o", None), "taxels_force": ("--", "s", "///"), "taxels": ("-.", "^", "\\\\\\"), "force": (":", "D", "xxx")}
+# --color-by touch (the runs of ONE demos type, e.g. teleop, with and without each touch variant): one colour per touch variant, as on the slides; no touch is the dashed grey line.
+TOUCH_COLOR = {None: "#525863", "taxels_force": "#1F5FBF", "taxels": "#2A9D8F", "force": "#E27415"}
+COLOR_BY = ["demos", "touch"]
 SEED_LINESTYLES = ["-", "--", ":", "-."]
 # Student's t, two-sided 95 %, by degrees of freedom; a df between two tabulated ones takes the lower one (the larger t: never too narrow).
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 15: 2.131, 20: 2.086, 30: 2.042}
@@ -244,8 +249,11 @@ def group_panels(curves: Sequence[Curve]) -> List[Tuple[Tuple[str, str], List[Cu
     return [(k, sorted(panels[k], key=lambda c: order_key_demos(c.demos))) for k in sorted(panels, key=order_key_panel)]
 
 
-def colors_for(curves: Sequence[Curve]) -> Dict[str, str]:
-    """demos type (without its touch suffix: a touch run has the colour of its baseline) -> colour: the fixed ones for teleop / noisy / scripted, then the fallbacks in order for any other."""
+def colors_for(curves: Sequence[Curve], color_by: str = "demos") -> Dict[Optional[str], str]:
+    """color_by `demos`: demos type (without its touch suffix: a touch run has the colour of its baseline) -> colour: the fixed ones for teleop / noisy / scripted, then the fallbacks in order for any other.
+    color_by `touch`: touch variant (None, taxels_force, taxels, force) -> its colour, for the variants that the curves have."""
+    if color_by == "touch":
+        return {t: TOUCH_COLOR[t] for t in TOUCH_ORDER if any(c.touch == t for c in curves)}
     colors: Dict[str, str] = {}
     spare = iter(FALLBACK_COLORS)
     for demos in sorted({c.base_demos for c in curves}, key=order_key_demos):
@@ -292,10 +300,26 @@ def style_axis(ax, ylim: float, xlabel: bool, ylabel: bool) -> None:
         ax.set_ylabel("Success rate (%)")
 
 
-def draw_mean(ax, c: Curve, color: str, with_seeds: bool) -> None:
-    """The band, (with_seeds: every seed,) and the mean. A touch run keeps the colour of its baseline and has its own pattern: dashed line, other marker, hatched band."""
+def color_of(c: Curve, colors: Dict[Optional[str], str], color_by: str) -> str:
+    return colors[c.touch] if color_by == "touch" else colors[c.base_demos]
+
+
+def check_color_by_touch(curves: Sequence[Curve]) -> None:
+    """`--color-by touch` gives one colour per touch variant: a panel must then hold ONE curve per variant (the runs of one demos type), else two curves would share a colour."""
+    for panel, group in group_panels(curves):
+        variants = [c.touch for c in group]
+        if len(set(variants)) != len(variants):
+            names = ", ".join(c.name for c in group)
+            raise SystemExit(f"--color-by touch: {panel_title(panel)} has several curves with the same touch variant ({names}); use --glob to keep the runs of one demos type (e.g. teleop)")
+
+
+def draw_mean(ax, c: Curve, color: str, with_seeds: bool, color_by: str = "demos") -> None:
+    """The band, (with_seeds: every seed,) and the mean. color_by `demos`: a touch run keeps the colour of its baseline and has its own pattern (dashed line, other marker, hatched band).
+    color_by `touch`: the colour says the variant; no touch is dashed, the touch variants solid, each with its marker, bands filled."""
     steps = np.array(c.steps)
     linestyle, marker, hatch = TOUCH_STYLE[c.touch]
+    if color_by == "touch":
+        linestyle, hatch = ("--" if c.touch is None else "-"), None
     low, high = 100 * np.maximum(0.0, c.mean - c.se), 100 * np.minimum(1.0, c.mean + c.se)
     if hatch is None:
         ax.fill_between(steps, low, high, color=color, alpha=0.18, linewidth=0)
@@ -328,28 +352,31 @@ def default_title(curves: Sequence[Curve], seeds: Sequence[int], n: int) -> str:
             f"band = ±1 SE across seeds, {n} episodes per checkpoint")
 
 
-def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float]):
-    """One panel per (task, model), at most 3 per row; one coloured curve per demos type: the mean and its band."""
+def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float], color_by: str = "demos"):
+    """One panel per (task, model), at most 3 per row; one coloured curve per demos type (color_by `touch`: per touch variant): the mean and its band."""
     plt = pyplot()
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
     panels = group_panels(curves)
     cols = min(3, len(panels))
     rows = math.ceil(len(panels) / cols)
-    colors = colors_for(curves)
+    colors = colors_for(curves, color_by)
     ylim = y_limit(curves, ymax)
     with rc_context():
         fig, axes = plt.subplots(rows, cols, figsize=(5.4 * cols, 4.3 * rows + 0.9), squeeze=False, sharey=True)
         for k, (panel, group) in enumerate(panels):
             ax = axes[k // cols][k % cols]
             for c in group:
-                draw_mean(ax, c, colors[c.base_demos], with_seeds=False)
+                draw_mean(ax, c, color_of(c, colors, color_by), with_seeds=False, color_by=color_by)
             ax.set_title(panel_title(panel), weight="bold")
             style_axis(ax, ylim, xlabel=(k // cols == rows - 1), ylabel=(k % cols == 0))
         for k in range(len(panels), rows * cols):
             axes[k // cols][k % cols].axis("off")
-        handles = [Line2D([0], [0], color=colors[d], linewidth=2.4, marker="o", markersize=4, label=d) for d in sorted(colors, key=order_key_demos)]
-        handles += touch_handles(curves)
+        if color_by == "touch":
+            handles = [Line2D([0], [0], color=colors[t], linewidth=2.4, linestyle="--" if t is None else "-", marker=TOUCH_STYLE[t][1], markersize=5, label=TOUCH_LABEL[t]) for t in colors]
+        else:
+            handles = [Line2D([0], [0], color=colors[d], linewidth=2.4, marker="o", markersize=4, label=d) for d in sorted(colors, key=order_key_demos)]
+            handles += touch_handles(curves)
         handles.append(Patch(facecolor="#888888", alpha=0.25, label="±1 SE across seeds"))
         fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False, bbox_to_anchor=(0.5, 0.0))
         fig.suptitle(wrapped_title(title), fontsize=TITLE_FONT_SIZE, fontweight="bold", y=0.995)
@@ -357,13 +384,13 @@ def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float]):
     return fig
 
 
-def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float]):
+def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float], color_by: str = "demos"):
     """One panel per configuration (rows = (task, model), columns = demos): every seed, the mean and the band."""
     plt = pyplot()
     from matplotlib.lines import Line2D
     panels = group_panels(curves)
     cols = max(len(g) for _, g in panels)
-    colors = colors_for(curves)
+    colors = colors_for(curves, color_by)
     ylim = y_limit(curves, ymax)
     with rc_context():
         fig, axes = plt.subplots(len(panels), cols, figsize=(4.4 * cols, 3.5 * len(panels) + 0.9), squeeze=False, sharey=True)
@@ -374,7 +401,7 @@ def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float]
                     ax.axis("off")
                     continue
                 c = group[k]
-                draw_mean(ax, c, colors[c.base_demos], with_seeds=True)
+                draw_mean(ax, c, color_of(c, colors, color_by), with_seeds=True, color_by=color_by)
                 ax.set_title(f"{panel_title(panel)} · {c.demos}", weight="bold", fontsize=11)
                 style_axis(ax, ylim, xlabel=(r == len(panels) - 1), ylabel=(k == 0))
         seeds = curves[0].seeds
@@ -386,11 +413,11 @@ def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float]
     return fig
 
 
-def figure_anatomy(c: Curve, step: int):
+def figure_anatomy(c: Curve, step: int, color_by: str = "demos"):
     """How the point of configuration `c` at checkpoint `step` is made: the seeds' success rates, their mean with +-1 SE, and the 95 % interval."""
     plt = pyplot()
     j = c.steps.index(step)
-    color = colors_for([c])[c.base_demos]
+    color = color_of(c, colors_for([c], color_by), color_by)
     values = 100 * c.p[:, j]
     mean, se, ci = 100 * c.mean[j], 100 * c.se[j], 100 * c.ci95[j]
     with rc_context():
@@ -470,6 +497,8 @@ def main(argv=None) -> int:
     ap.add_argument("--eval-subdir", default=DEFAULT_EVAL_SUBDIR, metavar="NAME", help=f"evaluation folder of each run (default {DEFAULT_EVAL_SUBDIR})")
     ap.add_argument("--n-episodes", type=int, default=DEFAULT_N_EPISODES, metavar="N", help=f"episodes per checkpoint (default {DEFAULT_N_EPISODES}): results with fewer are ignored, with more are cut to the first N")
     ap.add_argument("--title", help="title of the figures (small font, wrapped); default: describes the seeds, the band and the number of episodes")
+    ap.add_argument("--color-by", choices=COLOR_BY, default="demos", help="`demos` (default): one colour per demos type, a touch run with the colour of its baseline and its own pattern; "
+                    "`touch`: one colour per touch variant (no touch grey dashed, E1 blue, E2 teal, E3 orange), for the runs of ONE demos type, e.g. teleop")
     ap.add_argument("--every", type=int, metavar="N", help="keep only the checkpoints that are a multiple of N (400: the grid of the touch evaluations; default: all)")
     ap.add_argument("--ymax", type=float, metavar="PERCENT", help="top of the y axis in % (default: the highest value drawn, rounded up to the next 10)")
     ap.add_argument("--anatomy-step", type=int, nargs="+", metavar="STEP", help="also draw how the point of this checkpoint is made, one figure per configuration (anatomy_<config>_<step>)")
@@ -507,6 +536,8 @@ def main(argv=None) -> int:
         print(f"note: {note}")
     if not curves:
         raise SystemExit(f"nothing to plot: no configuration has a checkpoint complete for seeds {seeds} in {args.eval_subdir} with {args.n_episodes} episodes")
+    if args.color_by == "touch":
+        check_color_by_touch(curves)
     anatomy_steps = args.anatomy_step or []
     for c in curves:
         for t in anatomy_steps:
@@ -519,11 +550,11 @@ def main(argv=None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     title = args.title or default_title(curves, seeds, args.n_episodes)
     written: List[Path] = []
-    written += save_figure(figure_overview(curves, title, args.ymax), out_dir, "overview", args.formats)
-    written += save_figure(figure_per_config(curves, title, args.ymax), out_dir, "per_config", args.formats)
+    written += save_figure(figure_overview(curves, title, args.ymax, args.color_by), out_dir, "overview", args.formats)
+    written += save_figure(figure_per_config(curves, title, args.ymax, args.color_by), out_dir, "per_config", args.formats)
     for c in curves:
         for t in anatomy_steps:
-            written += save_figure(figure_anatomy(c, t), out_dir, f"anatomy_{c.name}_{t}", args.formats)
+            written += save_figure(figure_anatomy(c, t, args.color_by), out_dir, f"anatomy_{c.name}_{t}", args.formats)
     (out_dir / "curves.json").write_text(json.dumps(curves_payload(curves, args.eval_subdir, args.n_episodes), indent=2))
     (out_dir / "table.md").write_text(table_markdown(curves))
     written += [out_dir / "curves.json", out_dir / "table.md"]
