@@ -20,8 +20,14 @@ show (scripts.eval_sft) only has the second one. With S = 3 the estimate of s ha
 band from going below the evaluation noise that is always there. A checkpoint is plotted only when EVERY seed has a complete result for it (a seed still being evaluated removes the point,
 it does not make a mean of fewer seeds); a result with more than --n-episodes episodes is cut to its first n (the episodes are a fixed list, so the first n are the same episodes everywhere).
 
+Touch runs. A configuration whose demos end in a touch suffix (`<demos>_taxels_force` = E1, `_taxels` = E2, `_force` = E3, e.g. `peg_insert_pi05_lora_noisy_taxels_force`) is drawn with the colour of its
+no-touch baseline (`noisy`) and a pattern of its own: dashed line, square markers, hatched band (E2: dash-dot, triangles; E3: dotted, diamonds). A panel then shows, for ONE task and model, each
+demos type with and without touch, e.g.
+    python -m scripts.plot_sft_seeds --runs-root runs/sft/nut_thread --glob 'nut_thread_pi05_lora_scripted_seed4[234]' 'nut_thread_pi05_lora_scripted_taxels_force_seed4[234]' ... --every 400
+`--every 400` keeps the checkpoints that are a multiple of 400 (the grid of the touch evaluations), so that every curve has its points at the same iterations.
+
 What it writes in --out (the folder is created):
-    overview.{png,pdf}         one panel per (task, model), one colour per demos type: the mean with its +-1 SE band
+    overview.{png,pdf}         one panel per (task, model), one colour per demos type: the mean with its +-1 SE band (touch runs: same colour, own pattern)
     per_config.{png,pdf}       one panel per configuration: every seed (thin lines), the mean (thick) and the band: what the seeds do
     anatomy_<config>_<step>.{png,pdf}   with --anatomy-step: how one point is made (the seeds, the mean, +-1 SE, the 95 % interval); one file per configuration
     curves.json                every number (per seed, mean, SE, 95 % half-width) per configuration, and the rule above
@@ -54,6 +60,10 @@ MODEL_ORDER = ["pi05", "pi0", "pi0_fast"]
 DEMOS_ORDER = ["teleop", "noisy", "scripted"]
 DEMOS_COLOR = {"teleop": "#1F5FBF", "noisy": "#E27415", "scripted": "#525863"}
 FALLBACK_COLORS = ["#2A9D8F", "#8E44AD", "#C0392B", "#7F8C8D"]                                   # demos types that have no fixed colour
+# touch variant -> (label, line style, marker, hatch of the band); None = no touch. The suffix of the demos in the run name: <demos>_<suffix>.
+TOUCH_ORDER = [None, "taxels_force", "taxels", "force"]
+TOUCH_LABEL = {None: "no touch", "taxels_force": "E1 taxels + force", "taxels": "E2 taxels", "force": "E3 force"}
+TOUCH_STYLE = {None: ("-", "o", None), "taxels_force": ("--", "s", "///"), "taxels": ("-.", "^", "\\\\\\"), "force": (":", "D", "xxx")}
 SEED_LINESTYLES = ["-", "--", ":", "-."]
 # Student's t, two-sided 95 %, by degrees of freedom; a df between two tabulated ones takes the lower one (the larger t: never too narrow).
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 15: 2.131, 20: 2.086, 30: 2.042}
@@ -89,6 +99,14 @@ def split_run_name(name: str) -> Optional[Tuple[str, int]]:
     """`peg_insert_pi05_lora_noisy_seed43` -> (`peg_insert_pi05_lora_noisy`, 43); None when the name does not end in `_seed<N>`."""
     m = RUN_RE.match(name)
     return (m.group("config"), int(m.group("seed"))) if m else None
+
+
+def split_demos(demos: str) -> Tuple[str, Optional[str]]:
+    """`noisy_taxels_force` -> (`noisy`, `taxels_force`); `teleop` -> (`teleop`, None). The longest suffix wins (`taxels_force` before `force`)."""
+    for touch in sorted((t for t in TOUCH_ORDER if t), key=len, reverse=True):
+        if demos.endswith("_" + touch) and len(demos) > len(touch) + 1:
+            return demos[:-len(touch) - 1], touch
+    return demos, None
 
 
 def parse_config(name: str) -> dict:
@@ -152,6 +170,16 @@ class Curve:
     def label(self) -> str:
         return self.demos
 
+    @property
+    def base_demos(self) -> str:
+        """The demos type without its touch suffix: `noisy` for `noisy_taxels_force`."""
+        return split_demos(self.demos)[0]
+
+    @property
+    def touch(self) -> Optional[str]:
+        """`taxels_force` (E1), `taxels` (E2), `force` (E3) or None for a run without touch."""
+        return split_demos(self.demos)[1]
+
 
 def build_curves(runs: Dict[str, Dict[int, Path]], seeds: Sequence[int], eval_subdir: str, n_episodes: int, notes: List[str]) -> List[Curve]:
     """One Curve per configuration that has every seed of `seeds` and at least one checkpoint complete for all of them. `notes` collects what was left out and why.
@@ -185,13 +213,27 @@ def build_curves(runs: Dict[str, Dict[int, Path]], seeds: Sequence[int], eval_su
     return curves
 
 
+def thin(curves: Sequence[Curve], every: int) -> List[Curve]:
+    """The curves restricted to the checkpoints that are a multiple of `every` (400: the grid of the touch evaluations), so that all of them have their points at the same iterations.
+    A curve left with no checkpoint is dropped."""
+    out: List[Curve] = []
+    for c in curves:
+        keep = [j for j, t in enumerate(c.steps) if t % every == 0]
+        if not keep:
+            continue
+        out.append(Curve(c.name, c.task, c.model, c.demos, c.seeds, [c.steps[j] for j in keep], c.p[:, keep], c.mean[keep], c.se[keep], c.ci95[keep], c.n))
+    return out
+
+
 def order_key_panel(panel: Tuple[str, str]) -> Tuple[str, int, str]:
     task, model = panel
     return (task, MODEL_ORDER.index(model) if model in MODEL_ORDER else len(MODEL_ORDER), model)
 
 
-def order_key_demos(demos: str) -> Tuple[int, str]:
-    return (DEMOS_ORDER.index(demos) if demos in DEMOS_ORDER else len(DEMOS_ORDER), demos)
+def order_key_demos(demos: str) -> Tuple[int, str, int]:
+    """teleop, noisy, scripted, the others; within a demos type: no touch, then E1, E2, E3."""
+    base, touch = split_demos(demos)
+    return (DEMOS_ORDER.index(base) if base in DEMOS_ORDER else len(DEMOS_ORDER), base, TOUCH_ORDER.index(touch))
 
 
 def group_panels(curves: Sequence[Curve]) -> List[Tuple[Tuple[str, str], List[Curve]]]:
@@ -203,10 +245,10 @@ def group_panels(curves: Sequence[Curve]) -> List[Tuple[Tuple[str, str], List[Cu
 
 
 def colors_for(curves: Sequence[Curve]) -> Dict[str, str]:
-    """demos type -> colour: the fixed ones for teleop / noisy / scripted, then the fallbacks in order for any other."""
+    """demos type (without its touch suffix: a touch run has the colour of its baseline) -> colour: the fixed ones for teleop / noisy / scripted, then the fallbacks in order for any other."""
     colors: Dict[str, str] = {}
     spare = iter(FALLBACK_COLORS)
-    for demos in sorted({c.demos for c in curves}, key=order_key_demos):
+    for demos in sorted({c.base_demos for c in curves}, key=order_key_demos):
         colors[demos] = DEMOS_COLOR.get(demos) or next(spare, "#000000")
     return colors
 
@@ -251,12 +293,32 @@ def style_axis(ax, ylim: float, xlabel: bool, ylabel: bool) -> None:
 
 
 def draw_mean(ax, c: Curve, color: str, with_seeds: bool) -> None:
+    """The band, (with_seeds: every seed,) and the mean. A touch run keeps the colour of its baseline and has its own pattern: dashed line, other marker, hatched band."""
     steps = np.array(c.steps)
-    ax.fill_between(steps, 100 * np.maximum(0.0, c.mean - c.se), 100 * np.minimum(1.0, c.mean + c.se), color=color, alpha=0.18, linewidth=0)
+    linestyle, marker, hatch = TOUCH_STYLE[c.touch]
+    low, high = 100 * np.maximum(0.0, c.mean - c.se), 100 * np.minimum(1.0, c.mean + c.se)
+    if hatch is None:
+        ax.fill_between(steps, low, high, color=color, alpha=0.18, linewidth=0)
+    else:
+        ax.fill_between(steps, low, high, facecolor="none", edgecolor=color, hatch=hatch, alpha=0.45, linewidth=0)
     if with_seeds:
         for i, row in enumerate(c.p):
             ax.plot(steps, 100 * row, color=color, linewidth=1.0, alpha=0.65, linestyle=SEED_LINESTYLES[i % len(SEED_LINESTYLES)])
-    ax.plot(steps, 100 * c.mean, color=color, linewidth=2.4, marker="o", markersize=3.5, solid_capstyle="round")
+        linestyle = "-"                                                                    # the seeds already use the line styles: the mean of a configuration stays solid
+    ax.plot(steps, 100 * c.mean, color=color, linewidth=2.4, linestyle=linestyle, marker=marker, markersize=4.5 if marker != "o" else 3.5, solid_capstyle="round")
+
+
+def touch_handles(curves: Sequence[Curve]) -> list:
+    """Legend entries for the patterns that are drawn (no touch / E1 / E2 / E3), empty when no run has touch: then the colours say everything."""
+    from matplotlib.lines import Line2D
+    present = [t for t in TOUCH_ORDER if any(c.touch == t for c in curves)]
+    if not any(t for t in present):
+        return []
+    handles = []
+    for t in present:
+        linestyle, marker, _ = TOUCH_STYLE[t]
+        handles.append(Line2D([0], [0], color="#444444", linewidth=2.4, linestyle=linestyle, marker=marker, markersize=5, label=TOUCH_LABEL[t]))
+    return handles
 
 
 def default_title(curves: Sequence[Curve], seeds: Sequence[int], n: int) -> str:
@@ -281,12 +343,13 @@ def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float]):
         for k, (panel, group) in enumerate(panels):
             ax = axes[k // cols][k % cols]
             for c in group:
-                draw_mean(ax, c, colors[c.demos], with_seeds=False)
+                draw_mean(ax, c, colors[c.base_demos], with_seeds=False)
             ax.set_title(panel_title(panel), weight="bold")
             style_axis(ax, ylim, xlabel=(k // cols == rows - 1), ylabel=(k % cols == 0))
         for k in range(len(panels), rows * cols):
             axes[k // cols][k % cols].axis("off")
         handles = [Line2D([0], [0], color=colors[d], linewidth=2.4, marker="o", markersize=4, label=d) for d in sorted(colors, key=order_key_demos)]
+        handles += touch_handles(curves)
         handles.append(Patch(facecolor="#888888", alpha=0.25, label="±1 SE across seeds"))
         fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False, bbox_to_anchor=(0.5, 0.0))
         fig.suptitle(wrapped_title(title), fontsize=TITLE_FONT_SIZE, fontweight="bold", y=0.995)
@@ -311,7 +374,7 @@ def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float]
                     ax.axis("off")
                     continue
                 c = group[k]
-                draw_mean(ax, c, colors[c.demos], with_seeds=True)
+                draw_mean(ax, c, colors[c.base_demos], with_seeds=True)
                 ax.set_title(f"{panel_title(panel)} · {c.demos}", weight="bold", fontsize=11)
                 style_axis(ax, ylim, xlabel=(r == len(panels) - 1), ylabel=(k == 0))
         seeds = curves[0].seeds
@@ -327,7 +390,7 @@ def figure_anatomy(c: Curve, step: int):
     """How the point of configuration `c` at checkpoint `step` is made: the seeds' success rates, their mean with +-1 SE, and the 95 % interval."""
     plt = pyplot()
     j = c.steps.index(step)
-    color = colors_for([c])[c.demos]
+    color = colors_for([c])[c.base_demos]
     values = 100 * c.p[:, j]
     mean, se, ci = 100 * c.mean[j], 100 * c.se[j], 100 * c.ci95[j]
     with rc_context():
@@ -370,7 +433,7 @@ def save_figure(fig, out_dir: Path, stem: str, formats: Sequence[str]) -> List[P
 # -- the numbers on disk ----------------------------------------------------------------------------------------------------------------------
 def curves_payload(curves: Sequence[Curve], eval_subdir: str, n: int) -> dict:
     return {"rule": RULE, "eval_subdir": eval_subdir, "n_episodes": n,
-            "configs": {c.name: {"task": c.task, "model": c.model, "demos": c.demos, "seeds": c.seeds, "steps": c.steps,
+            "configs": {c.name: {"task": c.task, "model": c.model, "demos": c.demos, "base_demos": c.base_demos, "touch": c.touch, "seeds": c.seeds, "steps": c.steps,
                                  "success_rate_by_seed": {str(s): [float(x) for x in c.p[i]] for i, s in enumerate(c.seeds)},
                                  "mean": [float(x) for x in c.mean], "se": [float(x) for x in c.se], "ci95_half_width": [float(x) for x in c.ci95]}
                         for c in curves}}
@@ -407,6 +470,7 @@ def main(argv=None) -> int:
     ap.add_argument("--eval-subdir", default=DEFAULT_EVAL_SUBDIR, metavar="NAME", help=f"evaluation folder of each run (default {DEFAULT_EVAL_SUBDIR})")
     ap.add_argument("--n-episodes", type=int, default=DEFAULT_N_EPISODES, metavar="N", help=f"episodes per checkpoint (default {DEFAULT_N_EPISODES}): results with fewer are ignored, with more are cut to the first N")
     ap.add_argument("--title", help="title of the figures (small font, wrapped); default: describes the seeds, the band and the number of episodes")
+    ap.add_argument("--every", type=int, metavar="N", help="keep only the checkpoints that are a multiple of N (400: the grid of the touch evaluations; default: all)")
     ap.add_argument("--ymax", type=float, metavar="PERCENT", help="top of the y axis in % (default: the highest value drawn, rounded up to the next 10)")
     ap.add_argument("--anatomy-step", type=int, nargs="+", metavar="STEP", help="also draw how the point of this checkpoint is made, one figure per configuration (anatomy_<config>_<step>)")
     ap.add_argument("--formats", nargs="+", default=["png", "pdf"], metavar="EXT", help="image formats (default: png pdf)")
@@ -435,6 +499,10 @@ def main(argv=None) -> int:
         curves = build_curves(runs, seeds, args.eval_subdir, args.n_episodes, notes)
     except ValueError as e:
         raise SystemExit(str(e))
+    if args.every and curves:
+        if args.every < 1:
+            raise SystemExit("--every must be at least 1")
+        curves = thin(curves, args.every)
     for note in notes:
         print(f"note: {note}")
     if not curves:
