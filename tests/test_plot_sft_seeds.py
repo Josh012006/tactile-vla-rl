@@ -251,3 +251,38 @@ def test_the_command_draws_touch_and_no_touch_of_a_task_together_and_says_which_
 def test_without_touch_runs_the_legend_has_no_pattern_entries(runs_root):
     runs, _ = PS.find_runs(runs_root, ["*_seed*"])
     assert PS.touch_handles(PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])) == []
+
+
+# -- --color-by touch: one demos type (teleop) with no touch, E1, E2 and E3 on the same panel -----------------------------------------------
+@pytest.fixture
+def teleop_touch_root(tmp_path):
+    root = tmp_path / "runs"
+    for suffix, gain in (("", 0), ("_taxels_force", 20), ("_taxels", 30), ("_force", -10)):
+        for seed, off in ((42, 0), (43, 12), (44, -9)):
+            make_run(root, f"gear_mesh_pi05_lora_teleop{suffix}_seed{seed}", {0: 0, 400: 150 + off + gain, 800: 300 + off + gain})
+    return root
+
+
+def test_one_colour_per_touch_variant_with_the_colours_of_the_slides(teleop_touch_root):
+    runs, _ = PS.find_runs(teleop_touch_root, ["*_seed*"])
+    curves = PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])
+    assert PS.colors_for(curves, "touch") == {None: "#525863", "taxels_force": "#1F5FBF", "taxels": "#2A9D8F", "force": "#E27415"}
+    (panel, group), = PS.group_panels(curves)
+    assert [c.touch for c in group] == [None, "taxels_force", "taxels", "force"]
+    assert [PS.color_of(c, PS.colors_for(curves, "touch"), "touch") for c in group] == ["#525863", "#1F5FBF", "#2A9D8F", "#E27415"]
+    assert PS.colors_for(curves[:1]) == {"teleop": "#1F5FBF"}                                    # the default view is unchanged
+
+
+def test_the_command_draws_the_four_variants_of_teleop_together(teleop_touch_root, tmp_path):
+    out = tmp_path / "o"
+    assert PS.main(["--runs-root", str(teleop_touch_root), "--out", str(out), "--color-by", "touch", "--anatomy-step", "800", "--formats", "png"]) == 0
+    names = {p.name for p in out.iterdir()}
+    assert {"overview.png", "per_config.png", "curves.json", "table.md", "anatomy_gear_mesh_pi05_lora_teleop_force_800.png"} <= names
+    assert (out / "overview.png").stat().st_size > 5000
+    assert set(json.loads((out / "curves.json").read_text())["configs"]) == {f"gear_mesh_pi05_lora_teleop{s}" for s in ("", "_taxels_force", "_taxels", "_force")}
+
+
+def test_color_by_touch_refuses_curves_that_would_share_a_colour(touch_root, tmp_path):
+    with pytest.raises(SystemExit, match="several curves with the same touch variant"):
+        PS.main(["--runs-root", str(touch_root), "--out", str(tmp_path / "o"), "--color-by", "touch"])            # teleop, noisy and scripted, each without touch
+    assert not (tmp_path / "o").exists()
