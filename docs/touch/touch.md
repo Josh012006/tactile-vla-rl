@@ -134,9 +134,10 @@ and the YAML is refused with a message that says so (both when it is read and wh
 convolutions handle without a special case. The parameters are `touch_encoder/{conv_0, conv_1, hidden, out}/{kernel, bias}`: trained with the LoRA, absent from the base checkpoints, initialised by the model
 (`TOUCH_PARAM_REGEX` already matches them), saved with the checkpoints. The evaluation of a run reads the model settings from the run's `config.json` (`encoder: cnn` included), so it rebuilds the same encoder without a flag; a resume refuses a model YAML that differs from the saved one.
 
-To ask for it: `action_head.encoder: cnn` in the experiment's `model_set` (or `--model-set action_head.encoder=cnn`), with the touch switches of E1 or E2. The six configs
-`configs/experiment/sft/<task>/touch_cnn/<model>_lora_teleop_cnn_taxels_force.yaml` are E1 on teleop with this encoder and nothing else changed (run names `<task>_<model>_lora_teleop_cnn_taxels_force_seed<N>`):
-the comparison with E1 teleop (MLP) isolates the encoder. Their folder is not the one of the 48 configs of the study (`touch/`, written by `scripts/study/touch_experiments.py`), which keep the MLP.
+To ask for it: `action_head.encoder: cnn` in the experiment's `model_set` (or `--model-set action_head.encoder=cnn`), with the touch switches of E1 or E2. The 24 configs
+`configs/experiment/sft/<task>/touch_cnn/<model>_lora_<demos>_cnn_<code>.yaml` are E1 (`taxels_force`; teleop, scripted, noisy) and E2 (`taxels`; teleop) with this encoder and nothing else changed
+(run names `<task>_<model>_lora_<demos>_cnn_<code>_seed<N>`, 3 tasks x 2 models x 4 variants x 3 seeds = 72 runs): the comparison with the same experiment and the MLP isolates the encoder.
+E3 (the force alone) has no taxels to convolve, so it has no CNN version and keeps its MLP runs. Their folder is not the one of the 48 configs of the study (`touch/`, written by `scripts/study/touch_experiments.py`), which keep the MLP.
 
 The **output layer starts at zero** (weights and bias): at initialisation the touch tokens are zero vectors, and the first updates grow them from
 there. This does not make the model identical to the baseline at the start: the extra tokens still take part in the attention (a zero vector is
