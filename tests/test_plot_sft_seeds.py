@@ -286,3 +286,95 @@ def test_color_by_touch_refuses_curves_that_would_share_a_colour(touch_root, tmp
     with pytest.raises(SystemExit, match="several curves with the same touch variant"):
         PS.main(["--runs-root", str(touch_root), "--out", str(tmp_path / "o"), "--color-by", "touch"])            # teleop, noisy and scripted, each without touch
     assert not (tmp_path / "o").exists()
+
+
+# -- base, MLP and CNN: `<demos>_cnn_<touch>` is the CNN encoder -----------------------------------------------------------------------------
+@pytest.fixture
+def encoder_root(tmp_path):
+    root = tmp_path / "runs"
+    for model in ("pi05", "pi0_fast"):
+        for demos in ("teleop", "noisy"):
+            for suffix, gain in (("", 0), ("_taxels_force", 20), ("_cnn_taxels_force", 40)):
+                if demos == "noisy" and suffix == "_cnn_taxels_force" and model == "pi0_fast":
+                    continue                                                                       # a CNN run that does not exist yet
+                for seed, off in ((42, 0), (43, 12), (44, -9)):
+                    make_run(root, f"gear_mesh_{model}_lora_{demos}{suffix}_seed{seed}", {0: 0, 400: 150 + off + gain, 800: 300 + off + gain})
+    for seed, off in ((42, 0), (43, 12), (44, -9)):
+        make_run(root, f"gear_mesh_pi05_lora_teleop_taxels_seed{seed}", {0: 0, 400: 150 + off + 5, 800: 300 + off + 5})
+        make_run(root, f"gear_mesh_pi05_lora_teleop_cnn_taxels_seed{seed}", {0: 0, 400: 150 + off + 7, 800: 300 + off + 7})
+    return root
+
+
+def test_the_cnn_mark_is_an_encoder_not_a_demos_type_and_the_mlp_is_the_default():
+    assert PS.split_variant("teleop") == ("teleop", None, None)
+    assert PS.split_variant("teleop_taxels_force") == ("teleop", "mlp", "taxels_force")
+    assert PS.split_variant("teleop_cnn_taxels_force") == ("teleop", "cnn", "taxels_force")
+    assert PS.split_variant("noisy_cnn_taxels") == ("noisy", "cnn", "taxels")
+    assert PS.split_demos("teleop_cnn_taxels_force") == ("teleop", "taxels_force")                      # the demos type and the touch code, whatever the encoder
+    assert PS.split_variant("cnn_taxels") == ("cnn", "mlp", "taxels")                                  # `cnn` alone is a demos type name, not the encoder mark
+    assert PS.split_variant("cnn") == ("cnn", None, None)
+
+
+def test_a_cnn_curve_knows_its_encoder_demos_and_touch_code(encoder_root):
+    runs, _ = PS.find_runs(encoder_root, ["gear_mesh_pi05_lora_teleop*_seed*"])
+    curves = {c.name: c for c in PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])}
+    c = curves["gear_mesh_pi05_lora_teleop_cnn_taxels_force"]
+    assert (c.base_demos, c.encoder, c.touch) == ("teleop", "cnn", "taxels_force")
+    assert curves["gear_mesh_pi05_lora_teleop_taxels_force"].encoder == "mlp" and curves["gear_mesh_pi05_lora_teleop"].encoder is None
+
+
+def test_one_colour_per_encoder_and_one_panel_per_demos_type_with_its_base_mlp_and_cnn(encoder_root):
+    runs, _ = PS.find_runs(encoder_root, ["*_seed*"])
+    curves = PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])
+    assert PS.colors_for(curves, "encoder") == {None: "#525863", "mlp": "#1F5FBF", "cnn": "#D1495B"}
+    panels = PS.group_panels(curves, "encoder")
+    assert [PS.panel_title(p) for p, _ in panels] == ["gear mesh pi0.5 · teleop", "gear mesh pi0.5 · noisy", "gear mesh pi0-FAST · teleop", "gear mesh pi0-FAST · noisy"]
+    first = panels[0][1]
+    assert [(c.encoder, c.touch) for c in first] == [(None, None), ("mlp", "taxels_force"), ("cnn", "taxels_force"), ("mlp", "taxels"), ("cnn", "taxels")]
+    assert [(c.encoder, c.touch) for c in panels[3][1]] == [(None, None), ("mlp", "taxels_force")]            # the CNN run that does not exist is simply absent
+    assert [PS.color_of(c, PS.colors_for(curves, "encoder"), "encoder") for c in first[:3]] == ["#525863", "#1F5FBF", "#D1495B"]
+    assert [PS.panel_title(p) for p, _ in PS.group_panels(curves)] == ["gear mesh pi0.5", "gear mesh pi0-FAST"]  # the other views keep one panel per (task, model)
+
+
+def test_the_command_draws_base_mlp_and_cnn_together_and_each_separately(encoder_root, tmp_path):
+    together, only_cnn, only_mlp = tmp_path / "all", tmp_path / "cnn", tmp_path / "mlp"
+    for out, globs in ((together, ["*_teleop_seed*", "*_teleop_taxels_force_seed*", "*_teleop_cnn_taxels_force_seed*"]),
+                       (only_cnn, ["*_teleop_seed*", "*_teleop_cnn_taxels_force_seed*"]),
+                       (only_mlp, ["*_teleop_seed*", "*_teleop_taxels_force_seed*"])):
+        assert PS.main(["--runs-root", str(encoder_root), "--out", str(out), "--color-by", "encoder", "--glob", *globs, "--every", "400", "--formats", "png"]) == 0
+        assert (out / "overview.png").stat().st_size > 5000 and (out / "per_config.png").stat().st_size > 5000
+    data = json.loads((together / "curves.json").read_text())["configs"]
+    assert {k: v["encoder"] for k, v in data.items() if k.startswith("gear_mesh_pi05")} == {"gear_mesh_pi05_lora_teleop": None, "gear_mesh_pi05_lora_teleop_taxels_force": "mlp",
+                                                                                           "gear_mesh_pi05_lora_teleop_cnn_taxels_force": "cnn"}
+    assert data["gear_mesh_pi05_lora_teleop_cnn_taxels_force"]["base_demos"] == "teleop" and data["gear_mesh_pi05_lora_teleop_cnn_taxels_force"]["steps"] == [0, 400, 800]
+    assert not any("cnn" in k for k in json.loads((only_mlp / "curves.json").read_text())["configs"])
+    assert not any(k.endswith("_taxels_force") and "cnn" not in k for k in json.loads((only_cnn / "curves.json").read_text())["configs"])
+    table = (together / "table.md").read_text().splitlines()[0]
+    assert "teleop_cnn_taxels_force" in table and "teleop_taxels_force" in table
+
+
+def test_the_encoder_view_tells_e1_and_e2_by_the_pattern_and_says_so_in_the_legend(encoder_root):
+    runs, _ = PS.find_runs(encoder_root, ["gear_mesh_pi05_lora_teleop*_seed*"])
+    curves = PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])
+    colors = PS.colors_for(curves, "encoder")
+    assert [h.get_label() for h in PS.encoder_handles(curves, colors)] == ["no touch (base)", "MLP", "CNN", "E1 taxels + force", "E2 taxels"]
+    only_e1 = [c for c in curves if c.touch in (None, "taxels_force")]
+    assert [h.get_label() for h in PS.encoder_handles(only_e1, PS.colors_for(only_e1, "encoder"))] == ["no touch (base)", "MLP", "CNN"]       # one code: no pattern entries
+
+
+def test_the_default_views_refuse_an_mlp_and_a_cnn_that_look_alike_and_point_to_the_encoder_view(encoder_root, tmp_path):
+    """(In the encoder view a duplicate (encoder, touch code) cannot happen: run names are unique and the panel is one demos type.)"""
+    with pytest.raises(SystemExit, match="--color-by encoder"):
+        PS.main(["--runs-root", str(encoder_root), "--out", str(tmp_path / "o"), "--glob", "gear_mesh_pi05_lora_teleop*_taxels_force_seed*"])
+    with pytest.raises(SystemExit, match="--color-by encoder"):
+        PS.main(["--runs-root", str(encoder_root), "--out", str(tmp_path / "o"), "--color-by", "touch", "--glob", "gear_mesh_pi05_lora_teleop*_taxels_force_seed*"])
+    assert not (tmp_path / "o").exists()
+
+
+def test_the_default_view_with_a_cnn_only_labels_its_pattern_cnn_and_keeps_the_baseline_colour(encoder_root, tmp_path):
+    runs, _ = PS.find_runs(encoder_root, ["gear_mesh_pi05_lora_teleop_seed*", "gear_mesh_pi05_lora_teleop_cnn_taxels_force_seed*"])
+    curves = PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])
+    assert PS.colors_for(curves) == {"teleop": "#1F5FBF"}                                           # `teleop_cnn` is not a demos type of its own
+    assert [h.get_label() for h in PS.touch_handles(curves)] == ["no touch", "E1 taxels + force (CNN)"]
+    assert PS.main(["--runs-root", str(encoder_root), "--out", str(tmp_path / "o"), "--glob", "gear_mesh_pi05_lora_teleop_seed*", "gear_mesh_pi05_lora_teleop_cnn_taxels_force_seed*",
+                    "--formats", "png"]) == 0

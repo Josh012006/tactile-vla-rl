@@ -28,8 +28,17 @@ demos type with and without touch, e.g.
 `--color-by touch` is the other view, for the runs of ONE demos type (teleop): no touch, E1, E2 and E3 on the same panel, one colour per variant as on the slides (no touch grey dashed, E1 blue, E2 teal,
 E3 orange), e.g. --glob 'nut_thread_pi05_lora_teleop_seed4[234]' 'nut_thread_pi05_lora_teleop_taxels_force_seed4[234]' 'nut_thread_pi05_lora_teleop_taxels_seed4[234]' 'nut_thread_pi05_lora_teleop_force_seed4[234]'.
 
+CNN runs. `<demos>_cnn_<touch>` (e.g. `nut_thread_pi05_lora_teleop_cnn_taxels_force`, scripts/study configs `touch_cnn/`) is the touch run with the CNN encoder; `<demos>_<touch>` is the MLP (the default encoder), `<demos>` has
+no touch. `--color-by encoder` compares them: one panel per (task, model, demos type) holding up to three curves, one colour per encoder (no touch = base grey, MLP blue, CNN red), the touch code (E1/E2/E3) as the
+pattern. The SAME command draws them separately or all together, by what the globs select:
+    base + MLP + CNN (E1) of every demos type:  --color-by encoder --glob '*_lora_teleop_seed4[234]' '*_lora_teleop_taxels_force_seed4[234]' '*_lora_teleop_cnn_taxels_force_seed4[234]' ... --every 400
+    base + MLP only / base + CNN only:          the same command without the other glob
+    MLP and CNN E1 and E2 (patterns tell E1/E2): add '*_lora_teleop_taxels_seed4[234]' '*_lora_teleop_cnn_taxels_seed4[234]'
+The default view (`--color-by demos`) and `--color-by touch` do not tell the MLP from the CNN: they refuse a panel that holds both for the same demos type and touch code (and say to use `--color-by encoder`);
+a panel with the CNN only has its touch pattern labelled "(CNN)" in the legend.
+
 What it writes in --out (the folder is created):
-    overview.{png,pdf}         one panel per (task, model), one colour per demos type: the mean with its +-1 SE band (touch runs: same colour, own pattern)
+    overview.{png,pdf}         one panel per (task, model) (--color-by encoder: per (task, model, demos type)), one colour per demos type: the mean with its +-1 SE band (touch runs: same colour, own pattern)
     per_config.{png,pdf}       one panel per configuration: every seed (thin lines), the mean (thick) and the band: what the seeds do
     anatomy_<config>_<step>.{png,pdf}   with --anatomy-step: how one point is made (the seeds, the mean, +-1 SE, the 95 % interval); one file per configuration
     curves.json                every number (per seed, mean, SE, 95 % half-width) per configuration, and the rule above
@@ -68,7 +77,13 @@ TOUCH_LABEL = {None: "no touch", "taxels_force": "E1 taxels + force", "taxels": 
 TOUCH_STYLE = {None: ("-", "o", None), "taxels_force": ("--", "s", "///"), "taxels": ("-.", "^", "\\\\\\"), "force": (":", "D", "xxx")}
 # --color-by touch (the runs of ONE demos type, e.g. teleop, with and without each touch variant): one colour per touch variant, as on the slides; no touch is the dashed grey line.
 TOUCH_COLOR = {None: "#525863", "taxels_force": "#1F5FBF", "taxels": "#2A9D8F", "force": "#E27415"}
-COLOR_BY = ["demos", "touch"]
+# --color-by encoder (the runs of ONE demos type: no touch = "base", touch with the MLP encoder, touch with the CNN encoder): one colour per encoder, the touch code stays a pattern.
+# A run name carries the encoder before the touch code: `<demos>_cnn_<touch>` is the CNN, `<demos>_<touch>` the MLP (the default encoder), `<demos>` has no touch.
+ENCODER_ORDER = [None, "mlp", "cnn"]
+ENCODER_LABEL = {None: "no touch (base)", "mlp": "MLP", "cnn": "CNN"}
+ENCODER_COLOR = {None: "#525863", "mlp": "#1F5FBF", "cnn": "#D1495B"}
+CNN_MARK = "cnn"                                                                                  # `<demos>_cnn_<touch>`
+COLOR_BY = ["demos", "touch", "encoder"]
 SEED_LINESTYLES = ["-", "--", ":", "-."]
 # Student's t, two-sided 95 %, by degrees of freedom; a df between two tabulated ones takes the lower one (the larger t: never too narrow).
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 15: 2.131, 20: 2.086, 30: 2.042}
@@ -106,12 +121,22 @@ def split_run_name(name: str) -> Optional[Tuple[str, int]]:
     return (m.group("config"), int(m.group("seed"))) if m else None
 
 
-def split_demos(demos: str) -> Tuple[str, Optional[str]]:
-    """`noisy_taxels_force` -> (`noisy`, `taxels_force`); `teleop` -> (`teleop`, None). The longest suffix wins (`taxels_force` before `force`)."""
+def split_variant(demos: str) -> Tuple[str, Optional[str], Optional[str]]:
+    """`noisy_taxels_force` -> (`noisy`, `mlp`, `taxels_force`); `teleop_cnn_taxels` -> (`teleop`, `cnn`, `taxels`); `teleop` -> (`teleop`, None, None).
+    The longest touch suffix wins (`taxels_force` before `force`); the `cnn` mark before it is the encoder, no mark means the MLP, the default encoder."""
     for touch in sorted((t for t in TOUCH_ORDER if t), key=len, reverse=True):
         if demos.endswith("_" + touch) and len(demos) > len(touch) + 1:
-            return demos[:-len(touch) - 1], touch
-    return demos, None
+            base = demos[:-len(touch) - 1]
+            if base.endswith("_" + CNN_MARK) and len(base) > len(CNN_MARK) + 1:
+                return base[:-len(CNN_MARK) - 1], "cnn", touch
+            return base, "mlp", touch
+    return demos, None, None
+
+
+def split_demos(demos: str) -> Tuple[str, Optional[str]]:
+    """`noisy_taxels_force` -> (`noisy`, `taxels_force`); `teleop_cnn_taxels_force` -> (`teleop`, `taxels_force`); `teleop` -> (`teleop`, None): the demos type and the touch code, whatever the encoder."""
+    base, _, touch = split_variant(demos)
+    return base, touch
 
 
 def parse_config(name: str) -> dict:
@@ -185,6 +210,11 @@ class Curve:
         """`taxels_force` (E1), `taxels` (E2), `force` (E3) or None for a run without touch."""
         return split_demos(self.demos)[1]
 
+    @property
+    def encoder(self) -> Optional[str]:
+        """`mlp` or `cnn` for a touch run (`<demos>_cnn_<touch>` is the CNN), None for a run without touch (the base)."""
+        return split_variant(self.demos)[1]
+
 
 def build_curves(runs: Dict[str, Dict[int, Path]], seeds: Sequence[int], eval_subdir: str, n_episodes: int, notes: List[str]) -> List[Curve]:
     """One Curve per configuration that has every seed of `seeds` and at least one checkpoint complete for all of them. `notes` collects what was left out and why.
@@ -230,30 +260,40 @@ def thin(curves: Sequence[Curve], every: int) -> List[Curve]:
     return out
 
 
-def order_key_panel(panel: Tuple[str, str]) -> Tuple[str, int, str]:
-    task, model = panel
-    return (task, MODEL_ORDER.index(model) if model in MODEL_ORDER else len(MODEL_ORDER), model)
+def order_key_panel(panel: Tuple[str, ...]) -> Tuple[str, int, str, int, str]:
+    """(task, model) or (task, model, demos) -> sort key: task, model (pi0.5, pi0, pi0-FAST), demos (teleop, noisy, scripted, the others)."""
+    task, model = panel[0], panel[1]
+    demos = panel[2] if len(panel) > 2 else ""
+    return (task, MODEL_ORDER.index(model) if model in MODEL_ORDER else len(MODEL_ORDER), model, DEMOS_ORDER.index(demos) if demos in DEMOS_ORDER else len(DEMOS_ORDER), demos)
 
 
-def order_key_demos(demos: str) -> Tuple[int, str, int]:
-    """teleop, noisy, scripted, the others; within a demos type: no touch, then E1, E2, E3."""
-    base, touch = split_demos(demos)
-    return (DEMOS_ORDER.index(base) if base in DEMOS_ORDER else len(DEMOS_ORDER), base, TOUCH_ORDER.index(touch))
+def order_key_demos(demos: str) -> Tuple[int, str, int, int]:
+    """teleop, noisy, scripted, the others; within a demos type: no touch, then E1, E2, E3, and for one touch code the MLP before the CNN."""
+    base, encoder, touch = split_variant(demos)
+    return (DEMOS_ORDER.index(base) if base in DEMOS_ORDER else len(DEMOS_ORDER), base, TOUCH_ORDER.index(touch), ENCODER_ORDER.index(encoder))
 
 
-def group_panels(curves: Sequence[Curve]) -> List[Tuple[Tuple[str, str], List[Curve]]]:
+def panel_of(c: Curve, color_by: str = "demos") -> Tuple[str, ...]:
+    """The panel of a curve: (task, model); with `--color-by encoder` one panel per (task, model, demos type), each with its base, MLP and CNN curves."""
+    return (c.task, c.model, c.base_demos) if color_by == "encoder" else c.panel
+
+
+def group_panels(curves: Sequence[Curve], color_by: str = "demos") -> List[Tuple[Tuple[str, ...], List[Curve]]]:
     """[(panel, curves)] with the panels and the curves in the order of the figures (models pi0.5 then pi0-FAST; demos teleop, noisy, scripted, the others after)."""
-    panels: Dict[Tuple[str, str], List[Curve]] = {}
+    panels: Dict[Tuple[str, ...], List[Curve]] = {}
     for c in curves:
-        panels.setdefault(c.panel, []).append(c)
+        panels.setdefault(panel_of(c, color_by), []).append(c)
     return [(k, sorted(panels[k], key=lambda c: order_key_demos(c.demos))) for k in sorted(panels, key=order_key_panel)]
 
 
 def colors_for(curves: Sequence[Curve], color_by: str = "demos") -> Dict[Optional[str], str]:
     """color_by `demos`: demos type (without its touch suffix: a touch run has the colour of its baseline) -> colour: the fixed ones for teleop / noisy / scripted, then the fallbacks in order for any other.
-    color_by `touch`: touch variant (None, taxels_force, taxels, force) -> its colour, for the variants that the curves have."""
+    color_by `touch`: touch variant (None, taxels_force, taxels, force) -> its colour, for the variants that the curves have.
+    color_by `encoder`: encoder (None = base, mlp, cnn) -> its colour, for the encoders that the curves have."""
     if color_by == "touch":
         return {t: TOUCH_COLOR[t] for t in TOUCH_ORDER if any(c.touch == t for c in curves)}
+    if color_by == "encoder":
+        return {e: ENCODER_COLOR[e] for e in ENCODER_ORDER if any(c.encoder == e for c in curves)}
     colors: Dict[str, str] = {}
     spare = iter(FALLBACK_COLORS)
     for demos in sorted({c.base_demos for c in curves}, key=order_key_demos):
@@ -261,9 +301,11 @@ def colors_for(curves: Sequence[Curve], color_by: str = "demos") -> Dict[Optiona
     return colors
 
 
-def panel_title(panel: Tuple[str, str]) -> str:
-    task, model = panel
-    return " ".join(x for x in (task.replace("_", " "), MODEL_LABEL.get(model, model)) if x) or "all runs"
+def panel_title(panel: Tuple[str, ...]) -> str:
+    task, model = panel[0], panel[1]
+    demos = panel[2] if len(panel) > 2 else ""
+    title = " ".join(x for x in (task.replace("_", " "), MODEL_LABEL.get(model, model)) if x) or "all runs"
+    return f"{title} · {demos}" if demos else title
 
 
 def pct(x: float) -> str:
@@ -301,7 +343,11 @@ def style_axis(ax, ylim: float, xlabel: bool, ylabel: bool) -> None:
 
 
 def color_of(c: Curve, colors: Dict[Optional[str], str], color_by: str) -> str:
-    return colors[c.touch] if color_by == "touch" else colors[c.base_demos]
+    if color_by == "touch":
+        return colors[c.touch]
+    if color_by == "encoder":
+        return colors[c.encoder]
+    return colors[c.base_demos]
 
 
 def check_color_by_touch(curves: Sequence[Curve]) -> None:
@@ -310,16 +356,39 @@ def check_color_by_touch(curves: Sequence[Curve]) -> None:
         variants = [c.touch for c in group]
         if len(set(variants)) != len(variants):
             names = ", ".join(c.name for c in group)
-            raise SystemExit(f"--color-by touch: {panel_title(panel)} has several curves with the same touch variant ({names}); use --glob to keep the runs of one demos type (e.g. teleop)")
+            raise SystemExit(f"--color-by touch: {panel_title(panel)} has several curves with the same touch variant ({names}); use --glob to keep the runs of one demos type (e.g. teleop), "
+                             "or --color-by encoder to compare no touch, MLP and CNN")
+
+
+def check_color_by_encoder(curves: Sequence[Curve]) -> None:
+    """`--color-by encoder` gives one colour per encoder (base, MLP, CNN) and one panel per (task, model, demos type): a panel must hold ONE curve per (encoder, touch code)."""
+    for panel, group in group_panels(curves, "encoder"):
+        variants = [(c.encoder, c.touch) for c in group]
+        if len(set(variants)) != len(variants):
+            names = ", ".join(c.name for c in group)
+            raise SystemExit(f"--color-by encoder: {panel_title(panel)} has several curves with the same encoder and touch code ({names}); use --glob to keep one of each")
+
+
+def check_color_by_demos(curves: Sequence[Curve]) -> None:
+    """The default view tells the demos type by the colour and the touch code by the pattern, not the encoder: the MLP and the CNN version of one (demos, touch code) in a panel would look alike."""
+    for panel, group in group_panels(curves):
+        variants = [(c.base_demos, c.touch) for c in group]
+        if len(set(variants)) != len(variants):
+            names = ", ".join(c.name for c in group)
+            raise SystemExit(f"{panel_title(panel)} has an MLP and a CNN curve for the same demos type and touch code ({names}), which the default colours cannot tell apart; "
+                             "use --color-by encoder (no touch, MLP and CNN on the same panel), or --glob to keep one encoder")
 
 
 def draw_mean(ax, c: Curve, color: str, with_seeds: bool, color_by: str = "demos") -> None:
     """The band, (with_seeds: every seed,) and the mean. color_by `demos`: a touch run keeps the colour of its baseline and has its own pattern (dashed line, other marker, hatched band).
-    color_by `touch`: the colour says the variant; no touch is dashed, the touch variants solid, each with its marker, bands filled."""
+    color_by `touch`: the colour says the variant; no touch is dashed, the touch variants solid, each with its marker, bands filled.
+    color_by `encoder`: the colour says the encoder (base, MLP, CNN), the touch code keeps its line style and marker, bands filled."""
     steps = np.array(c.steps)
     linestyle, marker, hatch = TOUCH_STYLE[c.touch]
     if color_by == "touch":
         linestyle, hatch = ("--" if c.touch is None else "-"), None
+    elif color_by == "encoder":
+        hatch = None                                                                       # the colour already says the encoder: filled bands, the touch code stays line style + marker
     low, high = 100 * np.maximum(0.0, c.mean - c.se), 100 * np.minimum(1.0, c.mean + c.se)
     if hatch is None:
         ax.fill_between(steps, low, high, color=color, alpha=0.18, linewidth=0)
@@ -341,7 +410,22 @@ def touch_handles(curves: Sequence[Curve]) -> list:
     handles = []
     for t in present:
         linestyle, marker, _ = TOUCH_STYLE[t]
-        handles.append(Line2D([0], [0], color="#444444", linewidth=2.4, linestyle=linestyle, marker=marker, markersize=5, label=TOUCH_LABEL[t]))
+        label = TOUCH_LABEL[t]
+        if t and all(c.encoder == "cnn" for c in curves if c.touch == t):
+            label += " (CNN)"                                                                      # the runs of this code are all CNN: say so
+        handles.append(Line2D([0], [0], color="#444444", linewidth=2.4, linestyle=linestyle, marker=marker, markersize=5, label=label))
+    return handles
+
+
+def encoder_handles(curves: Sequence[Curve], colors: Dict[Optional[str], str]) -> list:
+    """`--color-by encoder` legend: one entry per encoder (colour), then the touch codes (pattern) when the panels hold more than one of them."""
+    from matplotlib.lines import Line2D
+    handles = [Line2D([0], [0], color=colors[e], linewidth=2.4, linestyle="-" if e is None else "--", marker="o" if e is None else "s", markersize=4.5, label=ENCODER_LABEL[e]) for e in colors]
+    codes = [t for t in TOUCH_ORDER if t and any(c.touch == t for c in curves)]
+    if len(codes) > 1:
+        for t in codes:
+            linestyle, marker, _ = TOUCH_STYLE[t]
+            handles.append(Line2D([0], [0], color="#444444", linewidth=2.4, linestyle=linestyle, marker=marker, markersize=5, label=TOUCH_LABEL[t]))
     return handles
 
 
@@ -357,7 +441,7 @@ def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float], 
     plt = pyplot()
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
-    panels = group_panels(curves)
+    panels = group_panels(curves, color_by)
     cols = min(3, len(panels))
     rows = math.ceil(len(panels) / cols)
     colors = colors_for(curves, color_by)
@@ -374,6 +458,8 @@ def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float], 
             axes[k // cols][k % cols].axis("off")
         if color_by == "touch":
             handles = [Line2D([0], [0], color=colors[t], linewidth=2.4, linestyle="--" if t is None else "-", marker=TOUCH_STYLE[t][1], markersize=5, label=TOUCH_LABEL[t]) for t in colors]
+        elif color_by == "encoder":
+            handles = encoder_handles(curves, colors)
         else:
             handles = [Line2D([0], [0], color=colors[d], linewidth=2.4, marker="o", markersize=4, label=d) for d in sorted(colors, key=order_key_demos)]
             handles += touch_handles(curves)
@@ -388,7 +474,7 @@ def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float]
     """One panel per configuration (rows = (task, model), columns = demos): every seed, the mean and the band."""
     plt = pyplot()
     from matplotlib.lines import Line2D
-    panels = group_panels(curves)
+    panels = group_panels(curves, color_by)
     cols = max(len(g) for _, g in panels)
     colors = colors_for(curves, color_by)
     ylim = y_limit(curves, ymax)
@@ -402,7 +488,7 @@ def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float]
                     continue
                 c = group[k]
                 draw_mean(ax, c, color_of(c, colors, color_by), with_seeds=True, color_by=color_by)
-                ax.set_title(f"{panel_title(panel)} · {c.demos}", weight="bold", fontsize=11)
+                ax.set_title(f"{panel_title(panel[:2])} · {c.demos}", weight="bold", fontsize=11)
                 style_axis(ax, ylim, xlabel=(r == len(panels) - 1), ylabel=(k == 0))
         seeds = curves[0].seeds
         handles = [Line2D([0], [0], color="#444444", linewidth=1.0, alpha=0.7, linestyle=SEED_LINESTYLES[i % len(SEED_LINESTYLES)], label=f"seed {s}") for i, s in enumerate(seeds)]
@@ -460,7 +546,7 @@ def save_figure(fig, out_dir: Path, stem: str, formats: Sequence[str]) -> List[P
 # -- the numbers on disk ----------------------------------------------------------------------------------------------------------------------
 def curves_payload(curves: Sequence[Curve], eval_subdir: str, n: int) -> dict:
     return {"rule": RULE, "eval_subdir": eval_subdir, "n_episodes": n,
-            "configs": {c.name: {"task": c.task, "model": c.model, "demos": c.demos, "base_demos": c.base_demos, "touch": c.touch, "seeds": c.seeds, "steps": c.steps,
+            "configs": {c.name: {"task": c.task, "model": c.model, "demos": c.demos, "base_demos": c.base_demos, "encoder": c.encoder, "touch": c.touch, "seeds": c.seeds, "steps": c.steps,
                                  "success_rate_by_seed": {str(s): [float(x) for x in c.p[i]] for i, s in enumerate(c.seeds)},
                                  "mean": [float(x) for x in c.mean], "se": [float(x) for x in c.se], "ci95_half_width": [float(x) for x in c.ci95]}
                         for c in curves}}
@@ -498,7 +584,8 @@ def main(argv=None) -> int:
     ap.add_argument("--n-episodes", type=int, default=DEFAULT_N_EPISODES, metavar="N", help=f"episodes per checkpoint (default {DEFAULT_N_EPISODES}): results with fewer are ignored, with more are cut to the first N")
     ap.add_argument("--title", help="title of the figures (small font, wrapped); default: describes the seeds, the band and the number of episodes")
     ap.add_argument("--color-by", choices=COLOR_BY, default="demos", help="`demos` (default): one colour per demos type, a touch run with the colour of its baseline and its own pattern; "
-                    "`touch`: one colour per touch variant (no touch grey dashed, E1 blue, E2 teal, E3 orange), for the runs of ONE demos type, e.g. teleop")
+                    "`touch`: one colour per touch variant (no touch grey dashed, E1 blue, E2 teal, E3 orange), for the runs of ONE demos type, e.g. teleop; "
+                    "`encoder`: one colour per encoder (no touch grey, MLP blue, CNN red), one panel per (task, model, demos type) with its base, MLP and CNN curves, the touch code as a pattern")
     ap.add_argument("--every", type=int, metavar="N", help="keep only the checkpoints that are a multiple of N (400: the grid of the touch evaluations; default: all)")
     ap.add_argument("--ymax", type=float, metavar="PERCENT", help="top of the y axis in % (default: the highest value drawn, rounded up to the next 10)")
     ap.add_argument("--anatomy-step", type=int, nargs="+", metavar="STEP", help="also draw how the point of this checkpoint is made, one figure per configuration (anatomy_<config>_<step>)")
@@ -538,6 +625,10 @@ def main(argv=None) -> int:
         raise SystemExit(f"nothing to plot: no configuration has a checkpoint complete for seeds {seeds} in {args.eval_subdir} with {args.n_episodes} episodes")
     if args.color_by == "touch":
         check_color_by_touch(curves)
+    elif args.color_by == "encoder":
+        check_color_by_encoder(curves)
+    else:
+        check_color_by_demos(curves)
     anatomy_steps = args.anatomy_step or []
     for c in curves:
         for t in anatomy_steps:

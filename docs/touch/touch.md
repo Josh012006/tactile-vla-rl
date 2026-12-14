@@ -139,6 +139,11 @@ To ask for it: `action_head.encoder: cnn` in the experiment's `model_set` (or `-
 (run names `<task>_<model>_lora_<demos>_cnn_<code>_seed<N>`, 3 tasks x 2 models x 4 variants x 3 seeds = 72 runs): the comparison with the same experiment and the MLP isolates the encoder.
 E3 (the force alone) has no taxels to convolve, so it has no CNN version and keeps its MLP runs. Their folder is not the one of the 48 configs of the study (`touch/`, written by `scripts/study/touch_experiments.py`), which keep the MLP.
 
+**Curves: base, MLP and CNN.** In `scripts/plot_sft_seeds.py` the run `<demos>_cnn_<code>` is the CNN, `<demos>_<code>` the MLP and `<demos>` the base (no touch). `--color-by encoder` draws them on the same panel
+(one panel per task, model and demos type; no touch grey, MLP blue, CNN red; E1/E2 as line style and marker). The same command gives each comparison separately by what its `--glob` keeps, e.g.
+`--color-by encoder --every 400 --runs-root runs/sft/gear_mesh --glob '*_pi05_lora_teleop_seed4[234]' '*_pi05_lora_teleop_taxels_force_seed4[234]' '*_pi05_lora_teleop_cnn_taxels_force_seed4[234]'` for all three,
+without the MLP glob for base and CNN, without the CNN glob for base and MLP. The default view and `--color-by touch` refuse a panel that holds an MLP and a CNN of the same demos type and code (they would look alike).
+
 The **output layer starts at zero** (weights and bias): at initialisation the touch tokens are zero vectors, and the first updates grow them from
 there. This does not make the model identical to the baseline at the start: the extra tokens still take part in the attention (a zero vector is
 not removed from the softmax). The `input: zeros` control (section 6) is what separates "extra tokens and parameters" from "the information".
