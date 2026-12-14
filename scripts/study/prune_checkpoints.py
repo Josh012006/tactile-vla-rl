@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from scripts.study import touch_experiments as TE  # noqa: E402
 
-RUN_NAME = re.compile(r"^(?P<task>peg_insert|nut_thread|gear_mesh)_(?P<model>pi05|pi0_fast)_lora_(?P<demos>teleop|scripted|noisy)(?:_(?P<code>taxels_force|taxels|force|constant|robust|shuffled))?_seed(?P<seed>\d+)$")
+RUN_NAME = re.compile(r"^(?P<task>peg_insert|nut_thread|gear_mesh)_(?P<model>pi05|pi0_fast)_lora_(?P<demos>teleop|scripted|noisy)(?:_(?P<code>(?:cnn_)?(?:taxels_force|taxels)|force|constant|robust|shuffled))?_seed(?P<seed>\d+)$")
 GIB = 1024 ** 3
 
 
@@ -51,7 +51,7 @@ def altered_conditions(info) -> Tuple[str, ...]:
     """The altered conditions a run is evaluated with (the nominal one is the `--eval-subdir`): E1, E2 and E5 on the teleop demonstrations."""
     if info is None or info["demos"] != "teleop" or info["code"] is None:
         return ()
-    exp = next((e for e, x in TE.EXPERIMENTS.items() if x.code == info["code"]), None)
+    exp = next((e for e, x in TE.EXPERIMENTS.items() if x.code == info["code"]), None)          # the CNN runs (`cnn_taxels_force`, `cnn_taxels`, configs/experiment/sft/<task>/touch_cnn/) are no experiment of the study: no altered evaluation
     return tuple(c for c in TE.CONDITIONS if c != "clean") if exp in TE.PERTURBED_EXPERIMENTS else ()
 
 

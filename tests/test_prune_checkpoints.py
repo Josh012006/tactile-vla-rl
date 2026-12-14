@@ -177,3 +177,12 @@ def test_the_run_names_the_study_writes_are_the_ones_it_recognises():
     for task, model, demos in [("peg_insert", "pi05", "teleop"), ("gear_mesh", "pi0_fast", "noisy")]:
         info = PR.parse_run(TE.baseline_run_name(task, model, demos, 44))
         assert info and info["code"] is None and PR.altered_conditions(info) == ()
+
+
+def test_the_cnn_runs_are_recognised_and_have_no_altered_evaluations():
+    for task, model, demos, code in [("peg_insert", "pi05", "teleop", "cnn_taxels_force"), ("nut_thread", "pi0_fast", "scripted", "cnn_taxels_force"),
+                                     ("gear_mesh", "pi05", "noisy", "cnn_taxels_force"), ("gear_mesh", "pi0_fast", "teleop", "cnn_taxels")]:
+        info = PR.parse_run(f"{task}_{model}_lora_{demos}_{code}_seed43")
+        assert info and (info["task"], info["model"], info["demos"], info["code"], info["seed"]) == (task, model, demos, code, "43")
+        assert PR.altered_conditions(info) == ()
+    assert PR.parse_run("peg_insert_pi05_lora_teleop_cnn_force_seed42") is None            # E3 has no CNN version

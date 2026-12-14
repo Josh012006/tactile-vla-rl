@@ -241,7 +241,7 @@ Full description: `docs/touch/touch.md`. For this model:
   encoder's tokens; the next-token targets and the loss mask are shifted with them, so the loss is the same cross entropy on the same targets. At
   inference the slots go right after the last token of the prompt, and the decoding is unchanged.
 - The sequence is `num_tokens` longer (limit `max_token_len`, 180, of which at most 62 are used on our demonstrations).
-- The encoder (`touch_encoder/...`, 0.54 M for the taxels and the force with one token) is trained with the LoRA and is not in the checkpoint: the model
+- The encoder (`touch_encoder/...`, 0.54 M for the taxels and the force with one token with the default `mlp`; `encoder: cnn` over the taxels: 0.76 M, docs/touch/touch.md section 5) is trained with the LoRA and is not in the checkpoint: the model
   is loaded with `load: weight_loader`.
 - The `vlm` block accepts the same switches but has no injection: asking for touch there stops with an explicit error.
 

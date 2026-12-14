@@ -172,6 +172,7 @@ prints the commands. Nothing it prints is run by it.
 | What | Where |
 |---|---|
 | a config | `configs/experiment/sft/<task>/touch/<model>_lora_<demos>_<code>.yaml`, `<code>` ∈ `taxels_force`, `taxels`, `force`, `constant`, `robust`, `shuffled` (16 per task: 6 + 10) |
+| a CNN-encoder config (E1 on teleop, scripted, noisy and E2 on teleop; `encoder: cnn`, nothing else changed) | `configs/experiment/sft/<task>/touch_cnn/<model>_lora_<demos>_cnn_<code>.yaml`, `<code>` ∈ `taxels_force`, `taxels` (8 per task, 24 in all; not written by the script: docs/touch/touch.md section 5). E3 has no taxels, so no CNN version |
 | the no-touch run it is compared with | `configs/experiment/sft/<task>/<model>_lora_<demos>.yaml` (same demonstrations, normalisation statistics, task YAML, output root, seed) |
 | a run | `runs/sft/<task>/<task>_<model>_lora_<demos>_<code>_seed<N>/` |
 | nominal evaluation | `<run>/eval_500_traj/` |
@@ -205,6 +206,7 @@ To do before the GearMesh runs of the scripted and noisy sets: collect the demon
 | Touch in both models, the six switches, the controls `zeros`, `shuffled` | implemented, tested on CPU |
 | `constant` control, touch statistics, alterations of the taxels (training and evaluation) | implemented, tested on CPU; no run made |
 | 48 configs, 16 per task (`scripts/study/touch_experiments.py`) | written, loaded and checked by `tests/test_touch_experiments.py` |
+| 24 configs with the CNN encoder (E1 x 3 demonstration types, E2 teleop; 72 runs with 3 seeds) | written, loaded and checked by `tests/test_touch_cnn_configs.py`; no run made |
 | Normalisation statistics | PegInsert and NutThread: 6 each; GearMesh: teleop only |
 | Touch statistics (`assets/touch_stats`) | none computed yet |
 | GearMesh scripted and noisy demonstrations | not collected |
