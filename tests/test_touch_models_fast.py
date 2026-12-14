@@ -30,6 +30,11 @@ def injection(encoder="mlp"):
     return TokenInjection("action_head", TouchSpec(use_force=True, force_signals=("wrist_force",)), InjectionSettings(encoder, 8, N_TOKENS))
 
 
+def cnn_injection():
+    """The taxels and the wrist force (3 + 56 = 59 values) through the cnn encoder: two convolutions of 4 and 6 channels."""
+    return TokenInjection("action_head", TouchSpec(use_tactile=True, use_force=True, force_signals=("wrist_force",)), InjectionSettings("cnn", 8, N_TOKENS, (4, 6), 3))
+
+
 def awake(model, kernels, scale):
     """The model with random values where `kernels(path)` says so (the token embeddings and the encoder's output layer start at zero: their effect would be invisible)."""
     graphdef, state = nnx.split(model)
@@ -70,7 +75,30 @@ def fast():
         jax.clear_caches()
 
 
-def tokens_of(cfg, valid, first_action):
+@pytest.fixture
+def fast_cnn():
+    """The same tiny pi0-FAST with the cnn encoder (function scope: it is built, used by one test and freed)."""
+    import openpi.models.gemma_fast as gemma_fast
+    real = gemma_fast.get_config
+
+    def get_config(variant):
+        if variant == "dummy":
+            return ml_collections.ConfigDict({"variant": "gemma_2b", "width": 32, "depth": 2, "mlp_dim": 64, "num_heads": 2, "num_kv_heads": 1, "head_dim": 16,
+                                              "norm_eps": 1e-6, "vocab_size": 257_152, "scan": True, "remat_policy": "nothing_saveable", "lora_configs": {}})
+        return real(variant)
+
+    gemma_fast.get_config = get_config
+    try:
+        base = pi0_fast.Pi0FASTConfig(paligemma_variant="dummy", action_dim=8, action_horizon=H, max_token_len=12)
+        cfg = tm.touch_config(base, cnn_injection())
+        yield cfg, cfg.create(jax.random.key(0))
+    finally:
+        gemma_fast.get_config = real
+        gc.collect()
+        jax.clear_caches()
+
+
+def tokens_of(cfg, valid, first_action, touch_dim=TOUCH_DIM):
     """A pi0-FAST observation whose row r has `valid[r]` valid tokens, the causal (action) part starting at `first_action[r]` (None: no action tokens yet, inference)."""
     obs = cfg.fake_obs(len(valid))
     length = cfg.max_token_len
@@ -84,7 +112,7 @@ def tokens_of(cfg, valid, first_action):
             ar[r, a:v] = 1
             loss[r, a:v] = True
     obs = dataclasses.replace(obs, tokenized_prompt=jnp.asarray(ids), tokenized_prompt_mask=jnp.asarray(mask), token_ar_mask=jnp.asarray(ar), token_loss_mask=jnp.asarray(loss))
-    return tm.TouchObservation.like(obs, jnp.ones((len(valid), TOUCH_DIM), jnp.float32))
+    return tm.TouchObservation.like(obs, jnp.ones((len(valid), touch_dim), jnp.float32))
 
 
 def test_pi0_fast_slots_go_between_the_prompt_and_the_action_tokens_row_by_row(fast):
@@ -167,3 +195,28 @@ def test_pi0_fast_the_prompt_part_of_the_computation_does_not_depend_on_touch(fa
     first_slot = start + 5
     assert np.allclose(a[:, :first_slot], b[:, :first_slot], atol=1e-6)
     assert np.abs(a[:, first_slot:] - b[:, first_slot:]).max() > 1e-6
+
+
+def test_pi0_fast_with_the_cnn_encoder_starts_as_without_touch_and_then_reads_the_taxels(fast_cnn):
+    cfg, model = fast_cnn
+    assert (cfg.touch_encoder, cfg.touch_dim, cfg.touch_force_dim, cfg.touch_cnn_channels) == ("cnn", 59, 3, (4, 6))
+    obs = tokens_of(cfg, valid=[9, 7], first_action=[5, 4], touch_dim=59)
+    obs = dataclasses.replace(obs, touch=jax.random.normal(jax.random.key(3), (B, 59)))
+    act = cfg.fake_act(B)
+    assert not np.asarray(model.touch_encoder(obs.touch)).any()                                         # tokens of zeros at the start
+    model = awake(model, lambda path: path[:1] == ("touch_encoder",) and path[-1] == "kernel" or path[-1] == "input_embedding", 0.5)          # the encoder's layers and the embeddings awake
+    key = jax.random.key(1)
+    loss = model.compute_loss(key, obs, act)
+    other = dataclasses.replace(obs, touch=obs.touch * 3.0)
+    assert loss.shape == (B,) and bool(jnp.isfinite(loss).all()) and float(jnp.abs(model.compute_loss(key, other, act) - loss).max()) > 1e-6
+    grads = encoder_grads(model, lambda m: jnp.mean(m.compute_loss(key, obs, act)))
+    flat = {"/".join(map(str, k)): np.asarray(v) for k, v in tu.flatten_dict(grads.to_pure_dict()).items()}
+    assert all(np.abs(flat[f"touch_encoder/{layer}/kernel"]).max() > 0 for layer in ("conv_0", "conv_1", "hidden", "out"))
+    ext = tm.extend_with_touch_slots(obs, N_TOKENS)
+    embeddings, _, _ = model.embed_inputs(ext)
+    slot, expected = np.asarray(ext.touch_slot), np.asarray(model.touch_encoder(obs.touch))
+    text = np.asarray(embeddings)[:, -slot.shape[1]:]
+    for r in range(2):
+        assert np.allclose(text[r][slot[r]], expected[r], rtol=2e-2, atol=2e-2)                             # the slots hold the cnn's tokens
+    inference = tokens_of(cfg, valid=[5, 5], first_action=[None, None], touch_dim=59)
+    assert model.sample_actions(jax.random.key(2), inference, max_decoding_steps=4).shape == (B, 4)

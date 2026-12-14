@@ -6,8 +6,8 @@ subclass of its config (`touch_config`), and the one function of the fork that w
 
 What is added, for a component `action_head` with touch switched on (src/touch/injection):
 
-    encoder   `TouchEncoder`: the touch vector (B, touch_dim) -> `num_tokens` tokens of the width of the model that reads them, by one linear map
-              or by linear -> swish -> linear. The output layer starts at zero (tokens of zeros at the start), the parameters live under
+    encoder   `TouchEncoder` (src/models/touch_encoder.py): the touch vector (B, touch_dim) -> `num_tokens` tokens of the width of the model that reads them, by one
+              linear map, by linear -> swish -> linear, or by a small CNN over the taxels (`encoder: cnn`). The output layer starts at zero (tokens of zeros at the start), the parameters live under
               `touch_encoder/...` in the model: trained with everything openpi leaves trainable (its freeze filter only freezes `.*llm.*`), absent
               from the base checkpoints (`touch_weight_loader`, `src/models/loading.py`).
 
@@ -37,6 +37,8 @@ from openpi.models import pi0 as _pi0
 from openpi.models import pi0_config as _pi0_config
 from openpi.models import pi0_fast as _pi0_fast
 from openpi.shared import array_typing as at
+
+from src.models.touch_encoder import DEFAULT_CNN_CHANNELS, DEFAULT_CNN_KERNEL, TouchEncoder  # noqa: F401  (TouchEncoder is re-exported: tm.TouchEncoder)
 
 ArrayT = _model.ArrayT
 TOUCH_PARAM_REGEX = ".*(lora|touch).*"       # parameters a base checkpoint does not hold and the model initialises itself: the LoRA ones and the touch encoder's
@@ -83,25 +85,7 @@ def install_touch_preprocess() -> None:
 install_touch_preprocess()
 
 
-# -- the encoder ---------------------------------------------------------------------------------------------------------------------
-class TouchEncoder(nnx.Module):
-    """touch vector (B, in_dim) -> (B, num_tokens, width). `encoder`: "linear" (one map) or "mlp" (linear -> swish -> linear, like openpi's own time MLP).
-    The output layer is initialised to zero (weights and bias)."""
-
-    def __init__(self, in_dim: int, width: int, *, encoder: str, hidden: int, num_tokens: int, rngs: nnx.Rngs):
-        if encoder not in ("linear", "mlp"):
-            raise ValueError(f"encoder must be 'linear' or 'mlp', got {encoder!r}")
-        zeros = nnx.initializers.zeros_init()
-        self.num_tokens, self.width = num_tokens, width
-        self.hidden = nnx.Linear(in_dim, hidden, rngs=rngs) if encoder == "mlp" else None
-        self.out = nnx.Linear(hidden if encoder == "mlp" else in_dim, num_tokens * width, kernel_init=zeros, bias_init=zeros, rngs=rngs)
-
-    def __call__(self, touch):
-        x = touch.astype(jnp.float32)
-        if self.hidden is not None:
-            x = nnx.swish(self.hidden(x))
-        y = self.out(x)
-        return y.reshape(*y.shape[:-1], self.num_tokens, self.width)
+# -- the encoder: src/models/touch_encoder.py (imported above; the class needs jax and flax only) -------------------------------------------------
 
 
 def _require_touch(observation) -> None:
@@ -117,6 +101,9 @@ class TouchPi0Config(_pi0_config.Pi0Config):
     touch_encoder: str = "mlp"
     touch_hidden: int = 256
     touch_num_tokens: int = 1
+    touch_force_dim: int = 0                                   # cnn only: the entries of the touch vector before the taxels
+    touch_cnn_channels: tuple = DEFAULT_CNN_CHANNELS           # cnn only
+    touch_cnn_kernel: int = DEFAULT_CNN_KERNEL                 # cnn only
 
     @override
     def create(self, rng: at.KeyArrayLike) -> "TouchPi0":
@@ -134,7 +121,8 @@ class TouchPi0(_pi0.Pi0):
     def __init__(self, config: TouchPi0Config, rngs: nnx.Rngs):
         super().__init__(config, rngs)
         self.touch_encoder = TouchEncoder(config.touch_dim, self.action_in_proj.out_features, encoder=config.touch_encoder,
-                                          hidden=config.touch_hidden, num_tokens=config.touch_num_tokens, rngs=rngs)
+                                          hidden=config.touch_hidden, num_tokens=config.touch_num_tokens, rngs=rngs,
+                                          force_dim=config.touch_force_dim, cnn_channels=config.touch_cnn_channels, cnn_kernel=config.touch_cnn_kernel)
 
     @override
     def embed_suffix(self, obs, noisy_actions, timestep):
@@ -155,6 +143,9 @@ class TouchPi0FASTConfig(_pi0_fast.Pi0FASTConfig):
     touch_encoder: str = "mlp"
     touch_hidden: int = 256
     touch_num_tokens: int = 1
+    touch_force_dim: int = 0                                   # cnn only: the entries of the touch vector before the taxels
+    touch_cnn_channels: tuple = DEFAULT_CNN_CHANNELS           # cnn only
+    touch_cnn_kernel: int = DEFAULT_CNN_KERNEL                 # cnn only
 
     @override
     def create(self, rng: at.KeyArrayLike) -> "TouchPi0FAST":
@@ -198,7 +189,8 @@ class TouchPi0FAST(_pi0_fast.Pi0FAST):
         import openpi.models.gemma_fast as _gemma
         self.touch_num_tokens = config.touch_num_tokens
         self.touch_encoder = TouchEncoder(config.touch_dim, _gemma.get_config(config.paligemma_variant).width, encoder=config.touch_encoder,
-                                          hidden=config.touch_hidden, num_tokens=config.touch_num_tokens, rngs=rngs)
+                                          hidden=config.touch_hidden, num_tokens=config.touch_num_tokens, rngs=rngs,
+                                          force_dim=config.touch_force_dim, cnn_channels=config.touch_cnn_channels, cnn_kernel=config.touch_cnn_kernel)
 
     def _extended(self, observation):
         _require_touch(observation)
@@ -232,7 +224,8 @@ def touch_config(model_cfg, injection):
     """`model_cfg` (openpi's Pi0Config / Pi0FASTConfig) as the touch config of the same model, with the encoder of `injection` (src/touch/injection TokenInjection)."""
     fields = {f.name: getattr(model_cfg, f.name) for f in dataclasses.fields(model_cfg) if f.init}
     s = injection.settings
-    touch = dict(touch_dim=injection.in_dim, touch_encoder=s.encoder, touch_hidden=s.hidden, touch_num_tokens=s.num_tokens)
+    touch = dict(touch_dim=injection.in_dim, touch_encoder=s.encoder, touch_hidden=s.hidden, touch_num_tokens=s.num_tokens,
+                 touch_force_dim=injection.force_dim, touch_cnn_channels=tuple(s.cnn_channels), touch_cnn_kernel=s.cnn_kernel)
     if isinstance(model_cfg, _pi0_fast.Pi0FASTConfig):
         return TouchPi0FASTConfig(**fields, **touch)
     if isinstance(model_cfg, _pi0_config.Pi0Config):

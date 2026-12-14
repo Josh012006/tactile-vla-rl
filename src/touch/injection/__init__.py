@@ -11,9 +11,13 @@ it is decided here. One injection is written, the one for `action_head`:
                   Nothing before that point (images, prompt) can attend to them. docs/touch/touch.md gives the reasons and the mechanics.
 
     The encoder (YAML keys of the component block):
-        encoder     "mlp" (default) | "linear"     one linear map, or linear -> swish -> linear
-        hidden      256                            width of the hidden layer of the "mlp"
-        num_tokens  1                              how many tokens the encoder writes
+        encoder       "mlp" (default) | "linear" | "cnn"   linear -> swish -> linear, one linear map, or a small CNN over the taxels (needs use_tactile)
+        hidden        256                          width of the hidden layer of the "mlp" and of the "cnn"
+        num_tokens    1                            how many tokens the encoder writes
+        cnn_channels  [16, 32]                     "cnn" only: the output channels of its convolutions, one entry per layer
+        cnn_kernel    3                            "cnn" only: the (square) kernel of its convolutions, "same" padding
+    The "cnn" reads the 56 taxels as a 7 x 4 image with one channel per finger, adds the force part to the flattened features and ends like the "mlp"
+    (src/models/touch_encoder.py). The default stays "mlp": a YAML without these keys builds the encoder every earlier run was trained with.
     Its output layer starts at zero: at initialisation the tokens are zero vectors and the first updates grow them from there.
 
 `vlm` has no injection (touch tokens in front of the images and the prompt, read by the whole model, are not written): a model that asks for touch on
@@ -25,13 +29,14 @@ src/models/openpi_policy.py).
 from __future__ import annotations
 
 import dataclasses
-from typing import Callable, Dict, Mapping, Optional
+from typing import Callable, Dict, Mapping, Optional, Sequence, Tuple
 
-from src.touch.features import TouchSpec
+from src.touch.features import TACTILE_DIM, TACTILE_SHAPE, TouchSpec
 
-ENCODERS = ("mlp", "linear")
-FIELDS = ("encoder", "hidden", "num_tokens")           # the keys of a component's YAML block that describe the injection
+ENCODERS = ("mlp", "linear", "cnn")
+FIELDS = ("encoder", "hidden", "num_tokens", "cnn_channels", "cnn_kernel")           # the keys of a component's YAML block that describe the injection
 DEFAULT_ENCODER, DEFAULT_HIDDEN, DEFAULT_NUM_TOKENS = "mlp", 256, 1
+DEFAULT_CNN_CHANNELS, DEFAULT_CNN_KERNEL = (16, 32), 3                                # src/models/touch_encoder.py has the same defaults (checked by the tests)
 
 
 def _positive(value, where: str) -> int:
@@ -40,26 +45,40 @@ def _positive(value, where: str) -> int:
     return value
 
 
+def _channels(value) -> Tuple[int, ...]:
+    """`cnn_channels` as a tuple: a non-empty list of positive integers."""
+    if isinstance(value, str) or not isinstance(value, Sequence) or len(value) == 0:
+        raise ValueError(f"cnn_channels must be a non-empty list of positive integers, got {value!r}")
+    return tuple(_positive(c, "cnn_channels") for c in value)
+
+
 @dataclasses.dataclass(frozen=True)
 class InjectionSettings:
-    """How a component's touch vector becomes tokens: the three keys above."""
+    """How a component's touch vector becomes tokens: the keys above. The two `cnn_*` keys describe the "cnn" encoder and are refused with another one."""
 
     encoder: str = DEFAULT_ENCODER
     hidden: int = DEFAULT_HIDDEN
     num_tokens: int = DEFAULT_NUM_TOKENS
+    cnn_channels: Tuple[int, ...] = DEFAULT_CNN_CHANNELS
+    cnn_kernel: int = DEFAULT_CNN_KERNEL
 
     def __post_init__(self):
         if self.encoder not in ENCODERS:
             raise ValueError(f"encoder must be one of {ENCODERS}, got {self.encoder!r}")
         _positive(self.hidden, "hidden")
         _positive(self.num_tokens, "num_tokens")
+        object.__setattr__(self, "cnn_channels", _channels(self.cnn_channels))
+        _positive(self.cnn_kernel, "cnn_kernel")
+        if self.encoder != "cnn" and (self.cnn_channels != DEFAULT_CNN_CHANNELS or self.cnn_kernel != DEFAULT_CNN_KERNEL):
+            raise ValueError(f"cnn_channels / cnn_kernel have no effect unless encoder is cnn (it is {self.encoder!r}): remove them or set encoder: cnn")
 
     @classmethod
     def from_mapping(cls, block: Optional[Mapping], where: str) -> "InjectionSettings":
         block = block or {}
         try:
             return cls(encoder=block.get("encoder", DEFAULT_ENCODER), hidden=block.get("hidden", DEFAULT_HIDDEN),
-                       num_tokens=block.get("num_tokens", DEFAULT_NUM_TOKENS))
+                       num_tokens=block.get("num_tokens", DEFAULT_NUM_TOKENS), cnn_channels=block.get("cnn_channels", DEFAULT_CNN_CHANNELS),
+                       cnn_kernel=block.get("cnn_kernel", DEFAULT_CNN_KERNEL))
         except ValueError as error:
             raise ValueError(f"{where}.{error}") from None
 
@@ -81,22 +100,43 @@ class TokenInjection:
     def in_dim(self) -> int:
         return self.spec.dim
 
+    @property
+    def force_dim(self) -> int:
+        """The entries of the vector before the taxels (the force part: 4 measured, 7 proxy, 0 without force); the taxels are the TACTILE_DIM last ones when they are on."""
+        return self.in_dim - (TACTILE_DIM if self.spec.use_tactile else 0)
+
     def n_params(self, width: int) -> int:
         """Parameters of the encoder for tokens of `width` (the width of the model that reads them), weights and biases."""
         s = self.settings
         out = s.num_tokens * width
         if s.encoder == "linear":
             return self.in_dim * out + out
-        return self.in_dim * s.hidden + s.hidden + s.hidden * out + out
+        features = self.in_dim
+        conv = 0
+        if s.encoder == "cnn":
+            previous = TACTILE_SHAPE[0]
+            for c in s.cnn_channels:
+                conv += s.cnn_kernel * s.cnn_kernel * previous * c + c
+                previous = c
+            features = TACTILE_SHAPE[1] * TACTILE_SHAPE[2] * previous + self.force_dim
+        return conv + features * s.hidden + s.hidden + s.hidden * out + out
 
     def describe(self) -> str:
         s = self.settings
-        shape = "linear" if s.encoder == "linear" else f"mlp (hidden {s.hidden})"
+        if s.encoder == "linear":
+            shape = "linear"
+        elif s.encoder == "cnn":
+            shape = f"cnn (taxels as a 7x4 image, {s.cnn_kernel}x{s.cnn_kernel} convolutions of {'-'.join(str(c) for c in s.cnn_channels)} channels, then mlp of hidden {s.hidden})"
+        else:
+            shape = f"mlp (hidden {s.hidden})"
         return f"{self.component}: {self.spec.describe()} -> {shape} -> {s.num_tokens} token(s) at the start of the action decoding"
 
 
 def build_action_head(spec: TouchSpec, settings: Optional[InjectionSettings] = None) -> TokenInjection:
-    return TokenInjection("action_head", spec, settings or InjectionSettings())
+    settings = settings or InjectionSettings()
+    if settings.encoder == "cnn" and not spec.use_tactile:
+        raise ValueError(f"action_head.encoder: cnn convolves the taxels and {spec.describe()} has none: set use_tactile: true, or use encoder: mlp / linear")
+    return TokenInjection("action_head", spec, settings)
 
 
 INJECTIONS: Dict[str, Callable[..., TokenInjection]] = {"action_head": build_action_head}          # component name -> factory(spec, settings)

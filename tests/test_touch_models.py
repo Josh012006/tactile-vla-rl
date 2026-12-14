@@ -3,6 +3,7 @@ are in another file: one process does not hold both models in memory). What is c
 are where the loader and the optimiser expect them, and that an observation without touch goes through openpi's code exactly as before."""
 import dataclasses
 import gc
+import re
 
 import pytest
 
@@ -28,6 +29,11 @@ B, H, TOUCH_DIM, N_TOKENS = 2, 4, 3, 2                    # the touch vector: th
 
 def injection(encoder="mlp"):
     return TokenInjection("action_head", TouchSpec(use_force=True, force_signals=("wrist_force",)), InjectionSettings(encoder, 8, N_TOKENS))
+
+
+def cnn_injection():
+    """The taxels and the wrist force (3 + 56 = 59 values) through the cnn encoder: two convolutions of 4 and 6 channels."""
+    return TokenInjection("action_head", TouchSpec(use_tactile=True, use_force=True, force_signals=("wrist_force",)), InjectionSettings("cnn", 8, N_TOKENS, (4, 6), 3))
 
 
 def awake(model, kernels=lambda path: False, scale=0.1):
@@ -87,6 +93,24 @@ def test_the_parameters_of_the_encoder_are_under_touch_encoder_and_the_output_la
     assert linear.touch_encoder.hidden is None and linear.touch_encoder(jnp.ones((B, TOUCH_DIM))).shape == (B, N_TOKENS, 64)
 
 
+def test_the_cnn_config_carries_the_layout_and_the_default_stays_the_mlp():
+    base = pi0_config.Pi0Config(pi05=True, paligemma_variant="dummy", action_expert_variant="dummy", action_horizon=H, action_dim=8)
+    cfg = tm.touch_config(base, cnn_injection())
+    assert (cfg.touch_encoder, cfg.touch_dim, cfg.touch_force_dim, cfg.touch_cnn_channels, cfg.touch_cnn_kernel) == ("cnn", 59, 3, (4, 6), 3)
+    default = tm.touch_config(base, injection())
+    assert (default.touch_encoder, default.touch_cnn_channels, default.touch_cnn_kernel) == ("mlp", (16, 32), 3)
+    assert tm.touch_config(base, injection("linear")).touch_encoder == "linear"
+    model = nnx.eval_shape(cfg.create, jax.random.key(0))                                             # shapes only: the SigLIP tower is not allocated
+    flat = tu.flatten_dict(nnx.state(model, nnx.Param).to_pure_dict())
+    mine = {"/".join(map(str, k)): v for k, v in flat.items() if k[0] == "touch_encoder"}
+    assert set(mine) == {f"touch_encoder/{layer}/{p}" for layer in ("conv_0", "conv_1", "hidden", "out") for p in ("kernel", "bias")}
+    assert mine["touch_encoder/conv_0/kernel"].shape == (3, 3, 2, 4) and mine["touch_encoder/hidden/kernel"].shape == (7 * 4 * 6 + 3, 8)
+    assert sum(int(np.prod(v.shape)) for v in mine.values()) == cnn_injection().n_params(64)
+    trainable = nnx.state(model, nnx.All(nnx.Param, nnx.Not(dataclasses.replace(cfg, paligemma_variant="gemma_2b_lora", action_expert_variant="gemma_300m_lora").get_freeze_filter())))
+    assert {"touch_encoder/conv_0/kernel", "touch_encoder/out/kernel"} <= {"/".join(map(str, k)) for k in tu.flatten_dict(trainable.to_pure_dict())}      # the freeze filter leaves the convolutions trainable
+    assert re.fullmatch(tm.TOUCH_PARAM_REGEX, "touch_encoder/conv_0/kernel")                                            # and the base checkpoint's loader initialises them itself
+
+
 def test_the_freeze_filter_of_openpi_leaves_the_encoder_trainable():
     base = pi0_config.Pi0Config(pi05=True, paligemma_variant="gemma_2b_lora", action_expert_variant="gemma_300m_lora", action_horizon=H, action_dim=8)
     cfg = tm.touch_config(base, injection())
@@ -130,6 +154,26 @@ def test_pi05_without_the_touch_vector_stops_with_a_clear_message(pi05):
     plain = _model.Observation(**{f.name: getattr(obs, f.name) for f in dataclasses.fields(_model.Observation)})
     with pytest.raises(ValueError, match="no touch vector"):
         model.compute_loss(jax.random.key(0), plain, act)
+
+
+def test_pi05_with_the_cnn_encoder_starts_as_without_touch_and_then_reads_the_taxels():
+    base = pi0_config.Pi0Config(pi05=True, paligemma_variant="dummy", action_expert_variant="dummy", action_horizon=H, action_dim=8)
+    cfg = tm.touch_config(base, cnn_injection())
+    model = cfg.create(jax.random.key(0))
+    obs, act = cfg.fake_obs(B), cfg.fake_act(B)
+    taxels = jax.random.normal(jax.random.key(3), (B, 59))
+    key = jax.random.key(1)
+    seen = [tm.TouchObservation.like(obs, t) for t in (taxels, taxels * 3.0)]
+    assert not np.asarray(model.touch_encoder(taxels)).any()                                              # tokens of zeros: the model starts as the no-touch one
+    awake_model = awake(model, lambda path: path[-1] == "kernel" and (any("norm_1" in str(p) for p in path) or path[0] == "touch_encoder"), 0.3)      # every layer of the encoder and pi0.5's adaptive norms awake (both start at zero)
+    l1, l2 = (awake_model.compute_loss(key, o, act) for o in seen)
+    assert l1.shape == (B, H) and bool(jnp.isfinite(l1).all()) and float(jnp.abs(l1 - l2).max()) > 1e-5       # the taxels reach the action tokens
+    grads = encoder_grads(awake_model, lambda m: jnp.mean(m.compute_loss(key, seen[0], act)))
+    flat = {"/".join(map(str, k)): np.asarray(v) for k, v in tu.flatten_dict(grads.to_pure_dict()).items()}
+    assert all(np.abs(flat[f"touch_encoder/{layer}/kernel"]).max() > 0 for layer in ("conv_0", "conv_1", "hidden", "out"))
+    del model, awake_model, grads
+    gc.collect()
+    jax.clear_caches()
 
 
 # -- the observation and openpi's preprocessing ----------------------------------------------------------------------------------------

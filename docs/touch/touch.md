@@ -4,9 +4,9 @@ This sheet describes how the touch signals of the environment reach the two mode
 for the experiment. It states facts and decisions; which experiments to run is not decided here.
 
 Code: `src/touch/features.py` (the signals and the vector), `src/touch/injection/` (where and how touch enters), `src/models/touch_models.py` (the
-models), `src/models/settings.py` (the YAML blocks), `src/models/openpi_policy.py` and `src/models/loading.py` (data path and weights).
+models), `src/models/touch_encoder.py` (the encoder: `linear`, `mlp`, `cnn`), `src/models/settings.py` (the YAML blocks), `src/models/openpi_policy.py` and `src/models/loading.py` (data path and weights).
 Tests: `tests/test_touch_features.py`, `tests/test_model_settings.py`, `tests/test_openpi_policy.py`, `tests/test_touch_models.py`,
-`tests/test_touch_models_fast.py`.
+`tests/test_touch_models_fast.py`, `tests/test_touch_encoder.py`, `tests/test_touch_cnn_configs.py`.
 
 ## 1. In short
 
@@ -53,9 +53,11 @@ Written in the block of the component, in `configs/model/<model>.yaml`, or given
 | `force_signals` | list of `wrist_force`, `grip_effort` | both | which measured force signals (needs `use_force` and `measured`); the order of the list does not matter |
 | `input` | `real` / `zeros` / `shuffled` / `constant` | `real` | a control, section 6 |
 | `touch_stats` | path of a touch statistics file | none | only with `input: constant` (section 6b) |
-| `encoder` | `mlp` / `linear` | `mlp` | how the vector becomes tokens |
-| `hidden` | integer | 256 | width of the hidden layer of the `mlp` |
+| `encoder` | `mlp` / `linear` / `cnn` | `mlp` | how the vector becomes tokens (section 5); `cnn` needs `use_tactile: true` |
+| `hidden` | integer | 256 | width of the hidden layer of the `mlp` and of the `cnn` |
 | `num_tokens` | integer | 1 | how many tokens the encoder writes |
+| `cnn_channels` | list of integers | `[16, 32]` | only with `encoder: cnn`: the output channels of its convolutions, one entry per layer |
+| `cnn_kernel` | integer | 3 | only with `encoder: cnn`: the (square) kernel of its convolutions |
 
 Combinations that make no sense are refused when the YAML is read (a `force_signals` list without `use_force`, an `input` control with no signal
 switched on, an unknown encoder, ...).
@@ -119,6 +121,23 @@ and `Action:`**, where the causal part begins:
 `encoder: mlp` is linear -> swish -> linear (the shape of openpi's own time MLP); `linear` is a single linear map. The output has `num_tokens` x
 (width of the model) values, cut into `num_tokens` tokens. The width is 1024 for the action expert of pi0.5 / pi0 and 2048 for the Gemma of pi0-FAST.
 
+**`encoder: cnn`** (`src/models/touch_encoder.py`) keeps the MLP as it was (it stays the default, and a YAML without the new keys builds the encoder every earlier run was trained with) and
+puts a small convolutional network in front of it, on the taxels. It reads the layout of the touch vector (section 2: `[force | taxels]`, the taxels being the last 56 values):
+
+    taxels (56) -> (2 fingers, 7, 4) -> image (7, 4, 2), one channel per finger
+                -> [conv 3x3, "same" padding, swish] x 2 (16 then 32 channels; `cnn_channels`, `cnn_kernel`) -> flatten (7 x 4 x 32 = 896)
+    + the force part (the 4 measured values, unchanged; nothing when the taxels are alone) -> linear (hidden) -> swish -> linear (num_tokens x width, starts at zero)
+
+A convolution sees a zone and its neighbours on the pad, and the two fingers at the same place, with the same weights everywhere: it is the structure the 56 values have and the MLP ignores.
+No pooling (28 zones) and no normalisation layer; the input is the vector as before (`sign(x) * log1p(|x|)`, section 2). It needs the taxels: with `use_force` alone (E3) there is no image,
+and the YAML is refused with a message that says so (both when it is read and when the model is built). The 40 taxels that are constant in PegInsert and GearMesh are zero images there, which the
+convolutions handle without a special case. The parameters are `touch_encoder/{conv_0, conv_1, hidden, out}/{kernel, bias}`: trained with the LoRA, absent from the base checkpoints, initialised by the model
+(`TOUCH_PARAM_REGEX` already matches them), saved with the checkpoints. The evaluation of a run reads the model settings from the run's `config.json` (`encoder: cnn` included), so it rebuilds the same encoder without a flag; a resume refuses a model YAML that differs from the saved one.
+
+To ask for it: `action_head.encoder: cnn` in the experiment's `model_set` (or `--model-set action_head.encoder=cnn`), with the touch switches of E1 or E2. The six configs
+`configs/experiment/sft/<task>/touch_cnn/<model>_lora_teleop_cnn_taxels_force.yaml` are E1 on teleop with this encoder and nothing else changed (run names `<task>_<model>_lora_teleop_cnn_taxels_force_seed<N>`):
+the comparison with E1 teleop (MLP) isolates the encoder. Their folder is not the one of the 48 configs of the study (`touch/`, written by `scripts/study/touch_experiments.py`), which keep the MLP.
+
 The **output layer starts at zero** (weights and bias): at initialisation the touch tokens are zero vectors, and the first updates grow them from
 there. This does not make the model identical to the baseline at the start: the extra tokens still take part in the attention (a zero vector is
 not removed from the softmax). The `input: zeros` control (section 6) is what separates "extra tokens and parameters" from "the information".
@@ -130,6 +149,7 @@ Parameters added (weights and biases), for 1 token:
 | force, 4 values | 0.26 M (pi0.5), 0.53 M (pi0-FAST) | 5 k, 10 k |
 | taxels, 56 values | 0.28 M, 0.54 M | 58 k, 117 k |
 | taxels + force, 60 values | 0.28 M, 0.54 M | 62 k, 125 k |
+| taxels + force, 60 values, `cnn` (channels 16, 32, hidden 256) | 0.50 M, 0.76 M | |
 
 (`TokenInjection.n_params(width)` gives the exact number for any setting.) Compared with the 3.4 G parameters of pi0.5, this is below 0.01 %.
 
@@ -146,7 +166,7 @@ What the switches allow to compare. Each comparison keeps the rest of the model 
 | `input: zeros` vs `real` | the **information** of the signals from the **capacity** (the same tokens and parameters, trained and evaluated, with a vector of zeros of the same size) |
 | `input: shuffled` vs `real` | whether the model uses the **link** between the signals and the demonstration, rather than their statistics: each training row gets the vector of another row of its batch (the previous one; the first row takes the last's), so the values keep their distribution and lose their link to the row |
 | `input: constant` vs `real` | the **information** of the signals, with a signal that is there: every row is given the same vector, the mean of each channel over the demonstrations (section 6b). Unlike `zeros`, it is a plausible reading of the sensor, not an extreme one |
-| `num_tokens`, `encoder`, `hidden` | the size of the interface between the touch vector and the model |
+| `num_tokens`, `encoder`, `hidden`, `cnn_channels` | the size and the shape of the interface between the touch vector and the model (`encoder: cnn` against `mlp`: whether the layout of the taxels helps) |
 
 Details of the controls:
 

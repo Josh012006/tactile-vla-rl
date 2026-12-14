@@ -159,10 +159,33 @@ def test_the_action_head_injection_describes_itself_and_counts_its_parameters():
     assert "2 token(s)" in injection.describe()
 
 
-@pytest.mark.parametrize("kwargs", [{"encoder": "cnn"}, {"hidden": 0}, {"num_tokens": 0}, {"hidden": True}, {"num_tokens": 1.5}])
+@pytest.mark.parametrize("kwargs", [{"encoder": "transformer"}, {"hidden": 0}, {"num_tokens": 0}, {"hidden": True}, {"num_tokens": 1.5},
+                                    {"encoder": "cnn", "cnn_channels": []}, {"encoder": "cnn", "cnn_channels": [16, 0]}, {"encoder": "cnn", "cnn_channels": "16"},
+                                    {"encoder": "cnn", "cnn_channels": [16.0]}, {"encoder": "cnn", "cnn_kernel": 0}, {"encoder": "cnn", "cnn_kernel": True},
+                                    {"cnn_kernel": 5}, {"encoder": "linear", "cnn_channels": [8]}])           # the last two: cnn keys without the cnn encoder
 def test_injection_settings_are_validated(kwargs):
     with pytest.raises(ValueError):
         InjectionSettings(**kwargs)
+
+
+def test_the_cnn_encoder_has_defaults_and_counts_its_parameters():
+    cnn = InjectionSettings(encoder="cnn")
+    assert (cnn.cnn_channels, cnn.cnn_kernel) == ((16, 32), 3)
+    assert InjectionSettings.from_mapping({"encoder": "cnn", "cnn_channels": [4, 8], "cnn_kernel": 1}, "action_head") == InjectionSettings("cnn", 256, 1, (4, 8), 1)
+    assert InjectionSettings() == InjectionSettings("mlp", 256, 1)                 # without the new keys: the encoder every earlier run was trained with
+    injection = build_injection("action_head", TouchSpec(use_tactile=True, use_force=True), InjectionSettings("cnn", 8, 2, (4, 6), 3))
+    assert injection.in_dim == 60 and injection.force_dim == 4
+    convs = (3 * 3 * 2 * 4 + 4) + (3 * 3 * 4 * 6 + 6)
+    features = 7 * 4 * 6 + 4
+    assert injection.n_params(16) == convs + features * 8 + 8 + 8 * 32 + 32
+    taxels = build_injection("action_head", TouchSpec(use_tactile=True), InjectionSettings("cnn", 8, 1, (4,), 3))
+    assert taxels.force_dim == 0 and taxels.n_params(16) == (3 * 3 * 2 * 4 + 4) + (7 * 4 * 4) * 8 + 8 + 8 * 16 + 16
+    assert "cnn" in injection.describe() and "mlp" in build_injection("action_head", TouchSpec(use_force=True)).describe()
+
+
+def test_the_cnn_encoder_needs_the_taxels():
+    with pytest.raises(ValueError, match="use_tactile"):
+        build_injection("action_head", TouchSpec(use_force=True), InjectionSettings(encoder="cnn"))
 
 
 def test_force_signals_select_the_force_part_in_a_fixed_order():

@@ -129,6 +129,8 @@ def _parse_block(model_cfg: Mapping, name: str, family: Optional[str]) -> Compon
             extra = f": the family {family!r} has no action expert, so this block carries touch keys only (its LoRA is the `vlm` block's)"
         raise ValueError(f"{name}: unknown keys {sorted(unknown)} (expected {list(allowed)}){extra}")
     touch, injection = TouchSpec.from_mapping(block, name), InjectionSettings.from_mapping(block, name)
+    if injection.encoder == "cnn" and touch.enabled and not touch.use_tactile:
+        raise ValueError(f"{name}.encoder: cnn convolves the taxels and this block has none ({touch.describe()}): set use_tactile: true, or use encoder: mlp / linear")
     if allowed == BLOCK_FIELDS:
         use_lora = block.get("use_lora", True)
         if not isinstance(use_lora, bool):

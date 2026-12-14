@@ -55,7 +55,10 @@ def test_each_component_has_its_own_keys():
     {"family": "pi05", "action_head": {"use_force": True, "force_mode": "guess"}},
     {"family": "pi0_fast", "action_head": {"lora_rank": 32}},                 # pi0-FAST has no action expert: its action_head block carries touch keys only
     {"family": "pi0_fast", "action_head": {"use_lora": False}},
-    {"family": "pi05", "action_head": {"encoder": "cnn"}},
+    {"family": "pi05", "action_head": {"encoder": "transformer"}},
+    {"family": "pi05", "action_head": {"use_force": True, "encoder": "cnn"}},       # a cnn convolves the taxels: the force alone has none
+    {"family": "pi05", "action_head": {"use_tactile": True, "cnn_kernel": 5}},        # cnn keys without encoder: cnn
+    {"family": "pi05", "action_head": {"use_tactile": True, "encoder": "cnn", "cnn_channels": []}},
     {"family": "pi05", "action_head": {"num_tokens": 0}},
     {"family": "pi05", "action_head": {"use_force": True, "force_signals": ["torque"]}},
     {"family": "pi05", "action_head": {"input": "zeros"}},                    # a control without a signal on
@@ -76,6 +79,15 @@ def test_pi0_fast_touch_goes_in_its_action_head_block_without_lora_keys():
 def test_injection_settings_are_parsed_per_component():
     s = parse_model_settings({"family": "pi05", "action_head": {"use_tactile": True, "encoder": "linear", "hidden": 64, "num_tokens": 3}})
     assert s.action_head.injection == InjectionSettings("linear", 64, 3) and s.vlm.injection == InjectionSettings()
+
+
+def test_the_cnn_encoder_is_parsed_and_the_default_stays_the_mlp():
+    s = parse_model_settings({"family": "pi05", "action_head": {"use_tactile": True, "use_force": True, "encoder": "cnn", "cnn_channels": [8, 16, 16], "cnn_kernel": 3}})
+    assert s.action_head.injection == InjectionSettings("cnn", 256, 1, (8, 16, 16), 3) and s.vlm.injection == InjectionSettings()
+    assert parse_model_settings({"family": "pi05", "action_head": {"use_tactile": True}}).action_head.injection == InjectionSettings("mlp", 256, 1)
+    assert parse_model_settings({"family": "pi05", "action_head": {"encoder": "cnn"}}).active_touch == {}              # touch off: nothing to convolve, nothing built, nothing refused
+    fast = parse_model_settings({"family": "pi0_fast", "action_head": {"use_tactile": True, "encoder": "cnn"}})
+    assert fast.action_head.injection.encoder == "cnn" and not fast.action_head.has_weights
 
 
 def test_the_force_proxy_is_parsed_like_the_measured_force():
