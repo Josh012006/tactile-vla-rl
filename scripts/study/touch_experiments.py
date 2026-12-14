@@ -231,8 +231,6 @@ def render(task: str, model: str, demos: str, exp: str) -> str:
                 else "the standard deviation of each taxel that scales the noise of the alterations")
         lines += [f"# Needs {stats}: {what}. Write it first (no GPU, no model):",
                   f"#   {stats_command(task, demos)}"]
-    if d.key != "teleop" and task == "gear_mesh":
-        lines.append(f"# GearMesh {demos} demonstrations and their normalisation statistics ({norm_stats_dir(task)}/{asset}) are NOT PRODUCED YET: the paths are final, the files come with the demonstrations (docs/demos/demos.md).")
     lines += [
         "# NOT MEASURED YET with touch: the time of a run (without touch: 4001 steps, about 10 h on an L40S).",
         "#",

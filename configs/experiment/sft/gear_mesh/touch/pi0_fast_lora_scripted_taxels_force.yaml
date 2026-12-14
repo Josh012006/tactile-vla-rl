@@ -5,7 +5,6 @@
 # (tokens between the prompt and `Action:`, docs/touch/touch.md); the model is configs/model/pi0_fast.yaml, loaded with `load: weight_loader` (the touch encoder is new).
 # Normalisation statistics: those of THIS run's demonstrations over 10-step chunks (assets/norm_stats/gear_mesh/pi0_fast_scripted), the file the no-touch run uses: a touch run does not change the
 # normalisation of the actions (docs/algos/sft.md, section 2b). The checkpoints carry them; an evaluation or an RL run that loads one must use the same `norm_stats` block (model_set below).
-# GearMesh scripted demonstrations and their normalisation statistics (assets/norm_stats/gear_mesh/pi0_fast_scripted) are NOT PRODUCED YET: the paths are final, the files come with the demonstrations (docs/demos/demos.md).
 # NOT MEASURED YET with touch: the time of a run (without touch: 4001 steps, about 10 h on an L40S).
 #
 #   sbatch --time=12:00:00 jobs/job_sft_lora.sh --experiment configs/experiment/sft/gear_mesh/touch/pi0_fast_lora_scripted_taxels_force.yaml                   [--set seed=43 | --set seed=44 for the other seeds]

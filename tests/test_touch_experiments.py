@@ -16,8 +16,6 @@ from src.touch import perturb as PT
 from src.touch import stats as ST
 from test_sft_demos import write_demo
 
-# What is not produced yet: the GearMesh scripted and noisy demonstrations, hence their normalisation statistics (the no-touch configs of these sets name the same missing files).
-PENDING_NORM_STATS = {("gear_mesh", "scripted"), ("gear_mesh", "noisy")}
 ALL = list(TE.cells())
 
 
@@ -113,13 +111,10 @@ def test_a_touch_run_normalises_like_the_no_touch_run_it_is_compared_with(task, 
 
 
 @pytest.mark.parametrize("task,model,demos", sorted({(t, m, d) for t, m, d, _ in ALL}))
-def test_the_normalisation_statistics_are_in_place_or_announced_as_not_produced_yet(task, model, demos):
+def test_the_normalisation_statistics_are_in_place(task, model, demos):
     file = ROOT / "assets" / "norm_stats" / task / f"{model}_{demos}" / "norm_stats.json"
-    if (task, demos) in PENDING_NORM_STATS:
-        text = (ROOT / TE.config_path(task, model, demos, "E1")).read_text()
-        assert "NOT PRODUCED YET" in text and str(file.relative_to(ROOT).parent) in text
-    else:
-        assert file.is_file(), f"{file}: the touch runs of {task} on {demos} need it (the no-touch run does too)"
+    assert file.is_file(), f"{file}: the touch runs of {task} on {demos} need it (the no-touch run does too)"
+    assert "NOT PRODUCED YET" not in (ROOT / TE.config_path(task, model, demos, "E1")).read_text()
 
 
 def test_the_demonstration_folders_follow_the_names_of_the_no_touch_runs_and_the_tasks_have_their_env_yaml():
@@ -188,10 +183,12 @@ def test_a_dry_run_of_every_experiment_reads_the_demonstrations_and_checks_the_f
         assert "gets a constant" in out
     if e.perturbed:
         assert "the taxels are altered during the training" in out
-    if e.input == "constant" or e.perturbed:                                                          # the repository's own statistics do not exist yet: the command stops and says what to run
+    if e.input == "constant" or e.perturbed:                                                          # a touch statistics file that does not exist: the command stops and says what to run
+        missing = tmp_path / "no_such_touch_stats.json"                                              # (the repository's own files exist now, so the missing one is made explicit)
+        gone = ["--model-set", f"action_head.touch_stats={missing}"] if e.input == "constant" else ["--set", f"touch_perturb={{stats: {missing}}}"]
         with pytest.raises(SystemExit, match="touch statistics not found.*compute_touch_stats"):
             cli.main(["--experiment", file, "--demos", str(folder), "--dry-run", "--set", "steps=20", "--set", "batch_size=4", "--set", "micro_batch_size=2", "--set", "num_demos=0",
-                      "--model-set", f"norm_stats.dir={tmp_path / 'norms'}"])
+                      "--model-set", f"norm_stats.dir={tmp_path / 'norms'}", *gone])
 
 
 # -- the commands ------------------------------------------------------------------------------------------------------------------------

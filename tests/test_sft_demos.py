@@ -148,6 +148,7 @@ def test_the_sft_config_refuses_what_it_does_not_know_and_what_does_not_fit():
 
 
 def test_row_batches_cover_the_data_without_repeating_inside_an_epoch_and_drop_the_tail():
+    pytest.importorskip("torch")                                    # row_batches replays the torch DataLoader of openpi
     from src.algos.sft import row_batches
     batches = list(row_batches(n_rows=10, batch_size=4, steps=5, seed=0))
     assert len(batches) == 5 and all(len(b) == 4 and len(set(b)) == 4 for b in batches)
@@ -173,6 +174,7 @@ def test_prefetch_gives_the_items_in_order_and_raises_the_error_of_its_thread():
 
 
 def test_row_batches_can_skip_the_batches_a_resumed_run_already_did():
+    pytest.importorskip("torch")                                    # row_batches replays the torch DataLoader of openpi
     from src.algos.sft import row_batches
     full = [b.tolist() for b in row_batches(10, 4, 7, seed=3)]
     assert [b.tolist() for b in row_batches(10, 4, 7, seed=3, skip=3)] == full[3:]
