@@ -663,9 +663,12 @@ def _run(policy, train_set: DemoSet, val_set: Optional[DemoSet], cfg: SFTConfig,
         prep_s.append(time.monotonic() - t_prep)
         return out
 
-    def due(it: int, interval: int) -> bool:
-        """openpi's rule for what happens every `interval` steps (checkpoints): `step % interval == 0 and step > start_step`, and at the last step."""
-        return (it % interval == 0 and it > start_step) or it == cfg.steps - 1
+    def due(it: int, interval: int, from_start: bool = False) -> bool:
+        """openpi's rule for what happens every `interval` steps: `step % interval == 0 and step > start_step`, and at the last step.
+        `from_start` (the checkpoints): the step the run starts from counts too when it is a resume (but never step 0 of a new run). A snapshot taken before the update `S` holds the state
+        BEFORE it, so the checkpoint of step `S` (after that update) was not written by the attempt that made the snapshot, or only if it got there: with `step > start_step` a resume from a
+        snapshot at a multiple of `save_interval` never wrote it, and the checkpoint stayed missing (or cut, when the first attempt died while writing it: it is written again here)."""
+        return (it % interval == 0 and it > (0 if from_start else start_step)) or it == cfg.steps - 1
 
     feed = prefetch((timed_batch(rows, step) for step, rows in enumerate(row_batches(len(train_set), cfg.batch_size, cfg.steps, cfg.seed, skip=start_step), start=start_step)),
                     cfg.prefetch)
@@ -711,7 +714,7 @@ def _run(policy, train_set: DemoSet, val_set: Optional[DemoSet], cfg: SFTConfig,
             losses, grad_norms, t_window = [], [], now
         if due(it, cfg.eval_interval):
             evaluate(it)
-        if due(it, cfg.save_interval):
+        if due(it, cfg.save_interval, from_start=True):
             checkpoints.append(checkpoint(it))
         if cfg.resume_interval and ((it + 1) % cfg.resume_interval == 0 or it == cfg.steps - 1):
             snapshot(it + 1)

@@ -213,7 +213,7 @@ def test_the_log_of_a_resume_continues_the_numbering(resumed):
     resume = [line for line in lines if line["event"] == "resume"]
     assert len(resume) == 1 and resume[0]["from_step"] == 2 and resume[0]["target_steps"] == 4
     assert [line["step"] for line in lines if line["event"] == "train"] == [0, 2]                     # log every 2 steps from 0 (openpi logs the step 0 alone)
-    assert sorted(p.name for p in (run_dir / "checkpoints").iterdir()) == ["1", "3"]                  # the first part's last step (1); then step 2 is not > the step the resume started at, and 3 is the last
+    assert sorted(p.name for p in (run_dir / "checkpoints").iterdir()) == ["1", "2", "3"]             # the first part's last step (1); the resume starts AT step 2 and writes its checkpoint (the first part stopped before it); 3 is the last
     assert sft.find_resume(run_dir)[1]["step"] == 4
 
 

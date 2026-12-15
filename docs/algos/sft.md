@@ -339,7 +339,7 @@ resumes from the last periodic snapshot.
 
 **Same run**: the batch of step `s` comes from a permutation seeded by `seed` (the batches already done are skipped, not prepared) and its noise from `fold_in(key(seed), s)`, so a resumed run
 trains on what an uninterrupted one would have. The test compares the parameters and the optimiser state after 4 steps done in one go and as 2 + 2: equal (up to 1e-5, the GPU kernels are not
-bit-reproducible). The checkpoints of the steps already passed are kept; those the resume repeats are written again.
+bit-reproducible). The checkpoints of the steps already passed are kept; those the resume repeats are written again (one cut by the failure included). The checkpoint of the step the resume STARTS at is written by the resume when that step is a multiple of `save_interval`: a snapshot holds the state before the update of step `S`, the checkpoint of `S` is the state after it, so the attempt that made the snapshot had not written it (before the fix of 2026-12-15 `step > start_step` skipped it, and a run cut between the snapshot and that checkpoint kept the step missing). Step 0 of a new run has no checkpoint.
 
 **What may change on resume**: `steps` (only with a constant learning rate, `lr = lr_end`, since a decay depends on the total), `log_interval`, `eval_interval`, `eval_samples`, `save_interval`,
 `resume_interval`, `prefetch`. **What may not**: the demonstrations (and their number), `batch_size`, `micro_batch_size`, the optimiser and its rates, `seed`, the prompt, the model YAML: the
