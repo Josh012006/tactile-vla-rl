@@ -39,4 +39,5 @@ diagnosing/
 
 # NVIDIA assets (copied by hand) and generated USD
 third_party/robotiq/
+third_party/whiteboard/
 .venv-isaaclab/

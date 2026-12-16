@@ -79,6 +79,14 @@ def build_env(cfg: dict, device: str = "cuda:0"):
                                     log=lambda m: print(f"[env_server] {m}", flush=True))
     apply_to_env_cfg(env_cfg, profile, usd_path, cfg)
 
+    # Whiteboard wiping (YAML block `whiteboard:`, src/envs/isaaclab/whiteboard_env.py): the peg and the socket become an eraser and a board.
+    wb_block = cfg.get("whiteboard")
+    wb_params = None
+    if wb_block is not None:
+        from .whiteboard_env import apply_whiteboard_cfg, whiteboard_params
+        wb_params = whiteboard_params(wb_block)
+        apply_whiteboard_cfg(env_cfg, wb_params, log=lambda m: print(f"[env_server] {m}", flush=True))
+
     # reset_grip_open_width (m per finger; None = FORGE's own 1.25 x peg radius). See the task YAML.
     open_width = cfg.get("reset_grip_open_width")
     if open_width is not None:
@@ -127,9 +135,13 @@ def build_env(cfg: dict, device: str = "cuda:0"):
     # Episodes are ended by the server, never by Isaac Lab (see NATIVE_TIMEOUT_DISABLED_S).
     env_cfg.episode_length_s = NATIVE_TIMEOUT_DISABLED_S
 
-    env = ForgeEnvJointPosPi05(
-        cfg=env_cfg, render_mode=None, gripper_can_open=cfg.get("gripper_can_open", True), robot_profile=profile,
-        camera_size=int(cfg.get("camera_size", CAMERA_SIZE)))
+    env_kwargs = dict(cfg=env_cfg, render_mode=None, gripper_can_open=cfg.get("gripper_can_open", True), robot_profile=profile,
+                      camera_size=int(cfg.get("camera_size", CAMERA_SIZE)))
+    if wb_params is not None:
+        from .whiteboard_env import WhiteboardEnv
+        env = WhiteboardEnv(whiteboard=wb_params, **env_kwargs)
+    else:
+        env = ForgeEnvJointPosPi05(**env_kwargs)
     if cfg.get("print_materials") or friction:      # what PhysX really holds once FORGE has set the frictions
         for name, asset in (("held asset", env._held_asset), ("fixed asset", env._fixed_asset), ("robot", env._robot)):
             m = material_summary(asset.root_physx_view.get_material_properties().cpu().numpy())
@@ -316,6 +328,14 @@ class ForgeSim:
             return {"pos": env.fingertip_midpoint_pos.cpu().numpy(), "quat": env.fingertip_midpoint_quat.cpu().numpy()}
         if kind == "vram":
             return self._vram()
+        if kind == "erased_fraction":             # whiteboard task only: (N,) share of the writing erased so far, and the normal force of the last control step (N)
+            if not hasattr(env, "erased_fraction"):
+                raise ValueError("erased_fraction: this server does not run the whiteboard task")
+            return {"erased_fraction": env.erased_fraction(), "normal_force": env.last_normal_force.detach().cpu().numpy() if env.last_normal_force is not None else None}
+        if kind == "ink_image":                   # whiteboard task only: (N, rows, cols) uint8, 255 clean / 30 ink, row 0 = bottom of the board
+            if not hasattr(env, "ink"):
+                raise ValueError("ink_image: this server does not run the whiteboard task")
+            return env.ink.image()
         if kind == "state_dump":                  # what the simulation and the env hold, per environment (see _state_dump)
             return self._state_dump()
         if kind == "trace_next_reset":            # the NEXT reset records the physical state after every physics step it takes
