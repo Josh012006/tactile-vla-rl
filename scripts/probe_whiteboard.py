@@ -78,7 +78,7 @@ def main():
     summary["geometry"] = {"board_pos": board.tolist(), "eraser_pos": eraser.tolist(), "fingertip_pos": tip.tolist(), "finger_width_m": width.tolist(),
                            "ink_cells": env.ink.initial_cells.tolist(), "tactile_sum_N": obs[P.TACTILE].sum(axis=(1, 2, 3)).tolist() if P.TACTILE in obs else None}
     print(f"[probe] board {board.round(4).tolist()}  eraser {eraser.round(4).tolist()}  fingertip {tip.round(4).tolist()}  finger width {width.round(4).tolist()}", flush=True)
-    ok("board stays where the ink mesh was drawn", np.abs(board - init).max() < 1e-3, f"(max offset {np.abs(board - init).max() * 1000:.2f} mm)")
+    ok("board is where the ink mesh was drawn", np.abs(board - init).max() < 1e-3, f"(max offset {np.abs(board - init).max() * 1000:.2f} mm)")
     clearance = eraser[:, 2] - (board[:, 2] + thickness)
     ok("the pad starts above the board", (clearance > 0.005).all(), f"(clearance {np.round(clearance * 1000, 1).tolist()} mm)")
     ok("the eraser is in the gripper", (np.abs(eraser[:, :2] - tip[:, :2]).max() < 0.03) and (width < 0.035).all(), f"(xy distance to the fingertip {np.abs(eraser[:, :2] - tip[:, :2]).max() * 1000:.1f} mm)")
@@ -117,6 +117,8 @@ def main():
             half_y = (0.03 * np.abs(np.sin(yaw)) + 0.015 * np.abs(np.cos(yaw))).max()          # widest footprint across the rows, over the environments
             path = densify(boustrophedon(box, row_pitch(half_y, 0.25), margin=0.03), 0.006)
             print(f"[probe] sweep: {len(path)} control steps, rows {row_pitch(half_y, 0.25) * 1000:.0f} mm apart (eraser yaw {np.degrees(yaw).round(0).tolist()} deg)", flush=True)
+            Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_start_env0.png")
+            snaps = {len(path) // 4: "3_sweep_25", len(path) // 2: "3_sweep_50", 3 * len(path) // 4: "3_sweep_75"}
             fractions, forces = [], []
             for k, wp in enumerate(path):
                 pos, _ = env._eraser_pose_in_board()
@@ -132,8 +134,8 @@ def main():
                 forces.append(np_(env.last_normal_force).copy())
                 if k % 25 == 0:
                     print(f"[probe]   step {k:4d}  erased {np.round(fractions[-1], 3).tolist()}  force {np.round(forces[-1], 1).tolist()} N", flush=True)
-                if k in (len(path) // 2,):
-                    save(sim, "3_sweep_half")
+                if k in snaps:
+                    save(sim, snaps[k])
             save(sim, "3_sweep_end")
             Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_env0.png")
             final = fractions[-1]
@@ -141,6 +143,7 @@ def main():
                                 "max_force_N": np.max(forces, axis=0).tolist()}
             ok("the sweep erases most of the writing", (final > 0.8).all(), f"(erased {np.round(final, 3).tolist()}; if low: yaw, pressure or min_force)")
             ok("the erased fraction never decreases", all((b >= a - 1e-9).all() for a, b in zip(fractions[:-1], fractions[1:])))
+            ok("the board did not move during the sweep", np.abs(np_(env._fixed_asset.data.root_pos_w - env.scene.env_origins) - board).max() < 0.001)
             ok("the pressure stays reasonable", np.max(forces) < 60.0, f"(max {np.max(forces):.1f} N)")
     (out / "summary.json").write_text(json.dumps({"checks": checks, **summary}, indent=1))
     print(f"[probe] summary and images in {out}  ({sum(checks.values())}/{len(checks)} checks OK)", flush=True)

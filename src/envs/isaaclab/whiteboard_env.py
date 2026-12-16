@@ -41,6 +41,17 @@ def apply_whiteboard_cfg(env_cfg, params: dict, log=print):
     for asset, mass in ((task.held_asset, float(params["eraser_mass"])), (task.fixed_asset, float(params["board_mass"]))):
         if getattr(asset.spawn, "mass_props", None) is not None:           # FORGE read the *_asset_cfg.mass when its class was defined: set the spawn's copy too
             asset.spawn.mass_props.mass = mass
+    # The board must NOT move. FORGE's FixedAsset is a dynamic body (gravity on, 0.05 kg, no fixed root): its own USD keeps it in place, ours did not (first probe,
+    # 16 Dec: the board fell 25 mm during the first control step, then to the table, and no force ever reached the eraser). Fixed root + no gravity.
+    import isaaclab.sim as sim_utils
+    spawn = task.fixed_asset.spawn
+    props = spawn.articulation_props if getattr(spawn, "articulation_props", None) is not None else sim_utils.ArticulationRootPropertiesCfg()
+    props.fix_root_link = True
+    spawn.articulation_props = props
+    if getattr(spawn, "rigid_props", None) is not None:
+        spawn.rigid_props.disable_gravity = True
+    x, y, _ = task.fixed_asset.init_state.pos
+    task.fixed_asset.init_state.pos = (x, y, float(params["board_z"]))
     noise = float(params["board_pos_noise"])
     task.fixed_asset_init_pos_noise = [noise, noise, 0.0]
     for name in ("fixed_asset_init_orn_deg", "fixed_asset_init_orn_range_deg"):

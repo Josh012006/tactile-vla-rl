@@ -108,6 +108,7 @@ whiteboard:
   min_force: 5.0                         # N: normal force from which the eraser rubs  -- PROVISIONAL
   success_erased_fraction: 0.90          # share of the writing to erase  -- PROVISIONAL, TO DEFINE (with the other conditions of success)
   hand_init_height: 0.07                 # m, fingertip above the board's top face at reset (the pad starts about 3 cm above it)
+  board_z: -0.003                        # m, bottom face of the board (where it rested on the table when it was left free)
   board_pos_noise: 0.0                   # m, xy noise of the board at each reset (FORGE's own for the socket is large)
   render_ink: true                       # false: the cameras see a blank board (debug only)
 
