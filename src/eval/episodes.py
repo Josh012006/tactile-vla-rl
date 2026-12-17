@@ -132,7 +132,8 @@ class TrajectoryHash:
 
 def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_seed: int, batch: int, replan: int, max_steps: int,
               on_episode: Callable[[dict], None], stop: Optional[threading.Event] = None, pad_to: Optional[int] = None,
-              videos: Optional[Mapping[int, Path]] = None, fps: int = 15, trajectory_dir: Optional[Path] = None, touch_perturber=None) -> dict:
+              videos: Optional[Mapping[int, Path]] = None, fps: int = 15, trajectory_dir: Optional[Path] = None, touch_perturber=None,
+              whiteboard: bool = False, boards: Optional[Mapping[int, Path]] = None) -> dict:
     """One batch: the real reset of round `batch` of `master_seed` in every environment of `env` (a VectorEnvClient with K environments), then the episodes in `episodes` -- {environment index:
     (episode index, episode seed)} -- played together, the other environments held. `on_episode(record)` is called with the record of each episode the moment it ends (the JSONL line,
     minus what the caller adds). The policy's noise for the k-th chunk of an episode is `plan_seed(its seed, k)` (see the top of the file) and the model is called with `pad_to` rows
@@ -141,7 +142,10 @@ def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_se
     `trajectory_dir`: the folder where the step-by-step record of every episode is written, as `trajectory_name(episode)`, before its record is reported (`write_trajectory`); the record
     then names the file in `trajectory`. None (default): nothing is recorded and nothing changes.
     `touch_perturber` (src/touch/perturb.py `TactilePerturber`): the policy is given taxels altered the way that perturber says, per episode: the pads that are dead, the gains and the noise level
-    of an episode are a function of the episode's seed alone, so every model sees the same sensor failures on the same episode. None (default): the taxels as the server sends them."""
+    of an episode are a function of the episode's seed alone, so every model sees the same sensor failures on the same episode. None (default): the taxels as the server sends them.
+    `whiteboard` (the whiteboard task, whose server has the debug ops `erased_fraction` and `ink_image`): the share of the writing erased is read on the step each episode ends and recorded in
+    its record as `erased_fraction` (0 to 1; the record's `success` is that share reaching the task's `success_erased_fraction`). `boards`: {environment index: path} of the episodes whose board
+    is drawn (src/eval/board.py: the writing at the start and at the end, side by side, one PNG); the record then names the file in `board`. Both off by default: the records are what they were."""
     k = env.num_envs
     bad = [e for e in episodes if not 0 <= int(e) < k]
     if not episodes or bad:
@@ -150,13 +154,32 @@ def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_se
     hashers = {int(e): TrajectoryHash(int(e)) for e in episodes}
     finished = np.zeros(k, bool)
     films: Dict[int, list] = {int(e): [] for e in (videos or {}) if int(e) in hashers}
+    drawn = {int(e): Path(p) for e, p in (boards or {}).items() if whiteboard and int(e) in hashers}      # the boards to draw: environment -> file
+    starts: Dict[int, np.ndarray] = {}                                                                     # their writing at the start (after the reset)
     if pad_to is None:
         pad_to = k
     t0 = time.monotonic()
 
+    def board_images() -> np.ndarray:
+        return np.concatenate([np.asarray(g, dtype=np.uint8) for g in env.debug("ink_image")], axis=0)      # (K, rows, cols), one answer per server
+
+    def end_probe(ended):
+        """Read the board on the step the episodes of `ended` end: the share erased, and the picture when it is to be drawn."""
+        fractions = np.concatenate([np.asarray(r["erased_fraction"], dtype=np.float64).reshape(-1) for r in env.debug("erased_fraction")])
+        out = {int(e): {"erased_fraction": float(fractions[e])} for e in ended if e in hashers}
+        wanted = [int(e) for e in ended if int(e) in drawn]
+        if wanted:
+            images = board_images()
+            for e in wanted:
+                out[e]["board_end"] = np.array(images[e])
+        return out
+
     def on_step(t, res, n_plans):
         if stop is not None and stop.is_set():
             raise EvalAborted(f"batch {batch} stopped at step {t}")
+        if t == 0 and drawn:
+            images = board_images()
+            starts.update({e: np.array(images[e]) for e in drawn})
         for e, h in hashers.items():
             if not finished[e]:
                 h.update(res.obs)
@@ -180,6 +203,12 @@ def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_se
                   "progress": {key: v for key, v in summ["progress"].items() if key != "success"}, "wall_s": round(time.monotonic() - t0, 2),
                   "decode": summ.get("decode"), "video": None, "trajectory": None,
                   "start_grasp_mm": summ.get("start_grasp_mm"), "start_valid": summ.get("start_valid")}      # GearMesh: where the gear was held at the start, and whether that start is valid (None: not known)
+        if whiteboard:
+            record["erased_fraction"] = summ.get("erased_fraction")
+            record["board"] = None
+            if e in drawn and "board_end" in summ and e in starts:
+                from src.eval import board
+                record["board"] = board.write_board(drawn[e], starts[e], summ["board_end"], summ.get("erased_fraction"), bool(summ["success"]), f"episode {int(episode)}")
         if trajectory_dir is not None:
             name = trajectory_name(episode)
             write_trajectory(Path(trajectory_dir) / name, summ["series"],
@@ -197,7 +226,8 @@ def run_batch(env, policy, episodes: Mapping[int, Tuple[int, int]], *, master_se
     out = run_rollout(env, policy, steps=max_steps, replan=replan, seed=int(master_seed), round_id=int(batch), active=active,
                       row_seeds=lambda e, j: plan_seed(seeds.get(e, 0), j), pad_to=pad_to, on_step=on_step, on_env_done=on_env_done,
                       record_series=trajectory_dir is not None,
-                      obs_filter=touch_perturber.episode_filter(seeds) if touch_perturber is not None else None)
+                      obs_filter=touch_perturber.episode_filter(seeds) if touch_perturber is not None else None,
+                      **({"end_probe": end_probe} if whiteboard else {}))
     if not out["all_done"]:
         missing = sorted(set(hashers) - set(done_records))
         raise RuntimeError(f"episodes {[episodes[e][0] for e in missing]} (batch {batch}) did not end within {max_steps} steps: is the server's max_steps_per_episode larger than the protocol's?")
@@ -305,14 +335,19 @@ def summarize(label: str, step: int, records: Mapping[int, dict], seeds: Sequenc
     valid = [r for r in checked if r["start_valid"]]
     starts = {"n_start_checked": len(checked), "n_invalid_starts": len(checked) - len(valid), "n_success_valid_starts": sum(bool(r["success"]) for r in valid),
               "success_rate_valid_starts": (sum(bool(r["success"]) for r in valid) / len(valid)) if valid else None}
-    return {"label": label, "step": int(step), "n_episodes": n, "n_success": k, "success_rate": p, "success_se": math.sqrt(p * (1 - p) / n), **starts,
+    # Whiteboard: the share of the writing erased when each episode ended (0 to 1). The mean over the episodes and its standard error go in the summary only when the records have it.
+    wiped = [float(r["erased_fraction"]) for r in recs if r.get("erased_fraction") is not None]
+    erased = ({"erased_fraction_mean": float(np.mean(wiped)), "erased_fraction_se": float(np.std(wiped, ddof=1) / math.sqrt(len(wiped))) if len(wiped) > 1 else None,
+               "erased_fraction_median": float(np.median(wiped)), "erased_fraction_n": len(wiped)} if wiped else {})
+    return {"label": label, "step": int(step), "n_episodes": n, "n_success": k, "success_rate": p, "success_se": math.sqrt(p * (1 - p) / n), **starts, **erased,
             "wilson95": list(wilson95(k, n)), "successes": successes, "seeds": [int(s) for s in seeds],
             "steps_mean": float(np.mean([r["steps"] for r in recs])), "steps_mean_success": float(np.mean(won)) if won else None,
             "attempts": attempts, "single_attempt": len(attempts) == 1, "gpus": sorted({str(r.get("gpu", "unknown")) for r in recs}),
             "wall_s_total": round(wall_total(recs), 1), "eval_sha": shas,
             "decode_chunks": sum(d["chunks"] for d in decode) if decode else None, "decode_failed": sum(d["failed"] for d in decode) if decode else None,
             "episodes": [{"episode": r["episode"], "seed": r["seed"], "success": r["success"], "steps": r["steps"], "start_sha": r["start_sha"],
-                          "traj_sha": r["traj_sha"], "attempt": r.get("attempt", 1), "start_valid": r.get("start_valid"), "start_grasp_mm": r.get("start_grasp_mm")} for r in recs]}
+                          "traj_sha": r["traj_sha"], "attempt": r.get("attempt", 1), "start_valid": r.get("start_valid"), "start_grasp_mm": r.get("start_grasp_mm"),
+                          **({"erased_fraction": r["erased_fraction"]} if r.get("erased_fraction") is not None else {})} for r in recs]}
 
 
 # -- the protocol: what may not change between two runs on the same output folder ---------------------------------------------------------

@@ -54,7 +54,8 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
                 on_step: Optional[Callable[[int, object, List[int]], None]] = None, *, round_id: int = 0, active: Optional[Sequence[bool]] = None,
                 row_seeds: Optional[Callable[[int, int], int]] = None, pad_to: Optional[int] = None,
                 on_env_done: Optional[Callable[[int, dict], None]] = None, record_series: bool = False,
-                obs_filter: Optional[Callable[[dict, Sequence[int]], dict]] = None) -> dict:
+                obs_filter: Optional[Callable[[dict, Sequence[int]], dict]] = None,
+                end_probe: Optional[Callable[[List[int]], dict]] = None) -> dict:
     """One round (one episode per environment) driven by `policy` (src/models/interface.py: one batched call for the environments that
     need a new chunk). `env` is a VectorEnvClient. A chunk is executed `replan` steps, then the model is called again from the new
     observation. Stops at `steps` steps or when every episode has ended. auto_reset is off: nothing starts by itself.
@@ -71,7 +72,10 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
     `record_series`: every playing environment's readings and actions at every step (`series_arrays`) go in its entry as `series`. Off by default: the entries are then what they always were.
     `obs_filter(obs, steps_done)`: what stands between the environment and the policy (the alterations of the taxels, src/touch/perturb.py `EpisodeFilter`): the observation the policy is
     given is its result, `steps_done[e]` being the steps environment e has taken. What is recorded (the series, the progress, the videos) is what the environment sent. None (default): the
-    policy sees the observation as the server sent it."""
+    policy sees the observation as the server sent it.
+    `end_probe(ended)`: called right after the step in which the episodes of the environments `ended` (a list) end, before their summaries are made: it reads what the server holds at that
+    moment (the whiteboard task: the share of the writing erased, the picture of the board) and returns {environment: dict}; each dict is added to that environment's summary. None (default):
+    nothing is read and the summaries are what they always were."""
     n, prompt = env.num_envs, env.spec.prompt
     semantics = policy.info.output_semantics
     replan = max(1, min(int(replan), policy.info.action_horizon))
@@ -92,6 +96,7 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
     decoded = [[0, 0] for _ in range(n)]       # pi0-FAST: [chunks, chunks that could not be decoded] per environment
     progress = [[{"t": 0, **progress_sample(res.obs, e)}] for e in range(n)]
     finished: dict = {}                        # env -> its summary, taken on the step its episode ended (the flags of `res` only say what happened on the LAST step)
+    probed: dict = {}                          # env -> what `end_probe` read on the step its episode ended
     rec_rows: List[List[dict]] = [[] for _ in range(n)]       # record_series: readings before each action, then the last ones
     rec_actions: List[List[np.ndarray]] = [[] for _ in range(n)]
     rec_plans: List[List[int]] = [[] for _ in range(n)]
@@ -107,6 +112,8 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
         if start is not None:
             out["start_grasp_mm"] = float(start["start_grasp_mm"][e])
             out["start_valid"] = bool(start["start_valid"][e])
+        if e in probed:
+            out.update(probed[e])
         if record_series:
             out["series"] = series_arrays(rec_rows[e], rec_actions[e], rec_plans[e])
         return out
@@ -166,6 +173,8 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
         t += 1
         if on_step:
             on_step(t, res, n_plans)
+        if newly and end_probe is not None:
+            probed.update(end_probe(list(newly)))
         for e in newly:
             finished[e] = summary(e)
             if on_env_done:

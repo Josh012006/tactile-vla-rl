@@ -220,8 +220,10 @@ class Sweep:
                  attempt: int, gpu: str, stop: Optional[threading.Event] = None, on_complete: Optional[Callable[[Job, dict], None]] = None,
                  video_dir: Optional[Path] = None, fps: int = 15, ready_timeout_s: float = 1800.0, connect_timeout_s: float = 120.0, grace_s: float = 90.0,
                  say: Callable[[str], None] = print, master_seed: int = E.DEFAULT_SEED, envs_per_server: int = 1, video_episodes: int = 5,
-                 trajectory_dir: Optional[Path] = None, touch_perturber=None):
+                 trajectory_dir: Optional[Path] = None, touch_perturber=None, whiteboard: bool = False, board_dir: Optional[Path] = None, board_episodes: int = 5):
         self.touch_perturber = touch_perturber                                              # src/touch/perturb.py: altered taxels for the policy (None: as the server sends them)
+        # Whiteboard task: the share of the writing erased is recorded for every episode (`whiteboard`); the board of the first `board_episodes` episodes of each batch is drawn in `board_dir`/<label>/ (None: not drawn).
+        self.whiteboard, self.board_dir, self.board_episodes = bool(whiteboard), (Path(board_dir) if board_dir else None), max(0, int(board_episodes))
         self.output_dir, self.jobs, self.seeds = Path(output_dir), list(jobs), list(seeds)
         self.replan, self.max_steps, self.workers = int(replan), int(max_steps), max(1, int(workers))
         self.policy_factory, self.prepare, self.server_factory = policy_factory, prepare, server_factory
@@ -304,16 +306,20 @@ class Sweep:
                     log.append(record)
                     done[i] = record
                     counted = [r for n, r in done.items() if n < len(self.seeds)]
-                    self.say(f"[{job.label}] episode {i} (env {record['env']}, seed {self.seeds[i]}): {'SUCCESS' if record['success'] else 'failure'} in {record['steps']} steps, "
+                    wiped = f" ({100 * record['erased_fraction']:.0f} % erased)" if record.get("erased_fraction") is not None else ""            # whiteboard
+                    self.say(f"[{job.label}] episode {i} (env {record['env']}, seed {self.seeds[i]}): {'SUCCESS' if record['success'] else 'failure'}{wiped} in {record['steps']} steps, "
                              f"{record['wall_s']:.0f} s into its batch; {len(counted)}/{len(self.seeds)} done, {sum(bool(r['success']) for r in counted)} successes")
 
                 films = {i % k: self.video_dir / job.label / f"ep_{i:04d}_seed{self.seeds[i]}.mp4" for i in episodes[:self.video_episodes]} if self.video_dir else None
+                boards = ({i % k: self.board_dir / job.label / f"ep_{i:04d}_seed{self.seeds[i]}.png" for i in episodes[:self.board_episodes]}
+                          if self.whiteboard and self.board_dir else None)
                 self.say(f"[{job.label}] batch {b}: {len(episodes)} episodes in {k} environments")
                 try:
                     info = E.run_batch(env, policy, {i % k: (i, self.seeds[i]) for i in episodes}, master_seed=self.master_seed, batch=b, replan=self.replan,
                                        max_steps=self.max_steps, on_episode=on_episode, stop=self.stop, videos=films, fps=self.fps,
                                        trajectory_dir=self.trajectory_dir / job.label if self.trajectory_dir else None,
-                                       **({"touch_perturber": self.touch_perturber} if self.touch_perturber is not None else {}))
+                                       **({"touch_perturber": self.touch_perturber} if self.touch_perturber is not None else {}),
+                                       **({"whiteboard": True, "boards": boards} if self.whiteboard else {}))
                 except E.EvalAborted:
                     break
                 dec = info.get("decode")

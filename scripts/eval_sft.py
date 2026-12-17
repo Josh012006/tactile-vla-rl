@@ -43,6 +43,11 @@ gripper_effort (T+1,) and tactile (T+1, 2, 7, 4); actions (T, 8), plan_index (T,
 policy saw BEFORE action t, the last row is the state after the last action: rows 0..T-1 line up with `actions` the way the demonstration files do (docs/demos/demos.md), under the same names. No
 image. It changes no episode and no result (not part of the protocol): the same folder can be evaluated with and without it, but an episode played without it has no file.
 
+Whiteboard task (a task YAML with a `whiteboard:` block, configs/task/whiteboard_wipe.yaml). The share of the writing erased when each episode ends is recorded in its line of results/<step>.jsonl as `erased_fraction`
+(0 to 1; `success` is that share reaching the task's `success_erased_fraction`), and results/<step>.json gets its mean, standard error and median (`erased_fraction_mean`, `_se`, `_median`) and the share of each
+episode; the table printed at the end has a column for the mean. `--save-boards` draws the board of the first --board-episodes episodes of each checkpoint (the writing at the start and at the end, side by side)
+in <output-dir>/boards/<step>/ep_<episode>_seed<seed>.png, and names the file in `board`. Nothing changes for the other tasks, and neither option is part of the protocol.
+
 Altered taxels (docs/studies/touch_experiments.md). `--touch-perturb NAME --touch-stats assets/touch_stats/<task>/<set>.json` gives the policy taxels altered the way a worn or different
 sensor would read them (src/touch/perturb.py: noise_0.1, noise_0.3, gain_10, gain_30, dead_10, dead_25, finger_off; clean = none), per episode: the dead pads and the gains of an episode are fixed for
 the whole episode and are a function of the episode's seed and `--touch-perturb-seed` alone, so every model is evaluated against the same sensor failures on the same episodes. The condition, the statistics
@@ -51,7 +56,7 @@ the policy was given. A model that does not read the taxels as they are (no taxe
 
 Output (--output-dir, default <run>/eval): eval_protocol.json (what the results were made with, and one entry per attempt), episode_seeds.json, results/<step>.jsonl and .json,
 locks/ (the locks above), eval.lock (held shared by every evaluation, see acquire_step_locks), logs/server_<step>.log, videos/<step>/ with --save-videos, trajectories/<step>/ with
---save-trajectories; curve.json / curve.png / curve.pdf in --curve-dir (default: the output folder).
+--save-trajectories, boards/<step>/ with --save-boards (whiteboard); curve.json / curve.png / curve.pdf in --curve-dir (default: the output folder).
 """
 from __future__ import annotations
 
@@ -375,11 +380,13 @@ def print_table(results_dir: Path) -> None:
     entries = load_entries(results_dir)
     if not entries:
         return
-    print(f"\n{'step':>6} {'success':>9} {'SE':>6} {'Wilson 95 %':>16} {'episodes':>9} {'invalid starts':>15}  attempts  eval_sha")
+    wb = any("erased_fraction_mean" in e for e in entries)                  # whiteboard: one more column, the mean share of the writing erased when the episodes ended
+    print(f"\n{'step':>6} {'success':>9} {'SE':>6} {'Wilson 95 %':>16} {'episodes':>9} {'invalid starts':>15}" + (f" {'erased (mean)':>14}" if wb else "") + "  attempts  eval_sha")
     for e in entries:
         lo, hi = e["wilson95"]
         invalid = f"{e['n_invalid_starts']}/{e['n_start_checked']}" if e.get("n_start_checked") else "-"          # GearMesh: starts where the gear is held too high; "-": not checked
-        print(f"{e['step']:>6} {100 * e['success_rate']:>8.1f}% {100 * e['success_se']:>5.1f}% {f'[{100 * lo:.0f}, {100 * hi:.0f}]':>16} {e['n_episodes']:>9} {invalid:>15}  "
+        erased = f" {100 * e['erased_fraction_mean']:>13.1f}%" if "erased_fraction_mean" in e else (f" {'-':>14}" if wb else "")
+        print(f"{e['step']:>6} {100 * e['success_rate']:>8.1f}% {100 * e['success_se']:>5.1f}% {f'[{100 * lo:.0f}, {100 * hi:.0f}]':>16} {e['n_episodes']:>9} {invalid:>15}{erased}  "
               f"{'1' if e['single_attempt'] else 'several':>8}  {e['eval_sha']}")
 
 
@@ -403,6 +410,8 @@ def main(argv=None) -> int:
     ap.add_argument("--save-videos", action="store_true", help="videos of the first --video-episodes episodes of each checkpoint in <output-dir>/videos/<step>/")
     ap.add_argument("--video-episodes", type=int, default=5, help="how many episodes of a checkpoint are filmed with --save-videos (default 5)")
     ap.add_argument("--video-dir", metavar="DIR", help="parent folder of the videos (implies --save-videos)")
+    ap.add_argument("--save-boards", action="store_true", help="whiteboard task: a picture of the board (the writing at the start and at the end) of the first --board-episodes episodes of each checkpoint in <output-dir>/boards/<step>/")
+    ap.add_argument("--board-episodes", type=int, default=5, help="how many episodes of a checkpoint get a picture of the board with --save-boards (default 5)")
     ap.add_argument("--save-trajectories", action="store_true", help="the step-by-step readings and actions of every episode in <output-dir>/trajectories/<step>/ep_<episode>.npz (no image; see the module's docstring)")
     ap.add_argument("--title", help="title of the plot (small font, wrapped); default: 'Eval success rate vs. checkpoint — <run name>'")
     ap.add_argument("--plot-only", action="store_true", help="only rebuild curve.json / .png / .pdf from the results on disk")
@@ -544,7 +553,8 @@ def main(argv=None) -> int:
                   server_factory=make_server_factory(task_config, args.env_set, output_dir / "logs", num_envs=args.envs_per_server),
                   attempt=attempt, gpu=gpu, stop=stop, on_complete=on_complete, video_dir=video_dir, ready_timeout_s=args.ready_timeout, say=say,
                   master_seed=args.seed, envs_per_server=args.envs_per_server, video_episodes=args.video_episodes,
-                  trajectory_dir=output_dir / E.TRAJECTORY_DIR if args.save_trajectories else None, touch_perturber=perturber)
+                  trajectory_dir=output_dir / E.TRAJECTORY_DIR if args.save_trajectories else None, touch_perturber=perturber,
+                  whiteboard="whiteboard" in task, board_dir=output_dir / "boards" if args.save_boards else None, board_episodes=args.board_episodes)
     result = sweep.run()
     try:
         write_curve_locked(results_dir, curve_dir, output_dir, title, run_dir.name)
