@@ -38,6 +38,10 @@ def test_assets_are_single_rigid_bodies_with_the_documented_frames(usds):
         r = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_]).ComputeWorldBound(prim).ComputeAlignedRange()
         return np.array(r.GetMin()), np.array(r.GetMax())
 
+    stage = Usd.Stage.Open(str(board))
+    joint = UsdPhysics.FixedJoint(stage.GetPrimAtPath("/board/world_joint"))
+    assert joint and not joint.GetBody0Rel().GetTargets() and [str(t) for t in joint.GetBody1Rel().GetTargets()] == ["/board"]      # fixed to the world
+    assert stage.GetDefaultPrim().HasAPI(UsdPhysics.ArticulationRootAPI)                                                          # and the root stays on the board itself
     lo, hi = bbox(board)
     assert np.allclose(lo, [-0.30, -0.20, 0.0], atol=1e-6) and np.allclose(hi, [0.30, 0.20, 0.02], atol=1e-6)      # origin: centre of the bottom face
     lo, hi = bbox(eraser)

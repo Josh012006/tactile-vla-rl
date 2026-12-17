@@ -21,7 +21,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUILD_DIR = REPO_ROOT / "third_party" / "whiteboard" / "_build"
-BUILDER_VERSION = 1
+BUILDER_VERSION = 2
 
 PAD_SIZE = (0.06, 0.03, 0.015)          # m, the footprint is what rubs the ink: keep it equal to `eraser_half_size` * 2 of the ink model
 HANDLE_SIZE = (0.025, 0.025, 0.05)      # m, 25 mm: the fingers close on it (FORGE's `held_asset_cfg.diameter` is set to the first value)
@@ -62,6 +62,13 @@ def build_board_usd(path: Path, board_size=(0.60, 0.40), thickness=0.02, mass=5.
     stage = _new_stage(path)
     _root(stage, "board", mass)
     _box(stage, "/board/slab", (board_size[0], board_size[1], thickness), (0.0, 0.0, thickness / 2.0), (0.96, 0.96, 0.96))
+    # Fixed to the world: body0 is left empty (= the world), body1 is the board. The articulation root stays on the board's own prim (no move to a parent).
+    joint = UsdPhysics.FixedJoint.Define(stage, "/board/world_joint")
+    joint.CreateBody1Rel().SetTargets([Sdf.Path("/board")])
+    joint.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 0.0))
+    joint.CreateLocalRot0Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+    joint.CreateLocalPos1Attr(Gf.Vec3f(0.0, 0.0, 0.0))
+    joint.CreateLocalRot1Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
     stage.GetRootLayer().Save()
 
 

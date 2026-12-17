@@ -41,13 +41,11 @@ def apply_whiteboard_cfg(env_cfg, params: dict, log=print):
     for asset, mass in ((task.held_asset, float(params["eraser_mass"])), (task.fixed_asset, float(params["board_mass"]))):
         if getattr(asset.spawn, "mass_props", None) is not None:           # FORGE read the *_asset_cfg.mass when its class was defined: set the spawn's copy too
             asset.spawn.mass_props.mass = mass
-    # The board must NOT move. FORGE's FixedAsset is a dynamic body (gravity on, 0.05 kg, no fixed root): its own USD keeps it in place, ours did not (first probe,
-    # 16 Dec: the board fell 25 mm during the first control step, then to the table, and no force ever reached the eraser). Fixed root + no gravity.
-    import isaaclab.sim as sim_utils
+    # The board must NOT move. FORGE's FixedAsset is a dynamic body (gravity on, 0.05 kg): its own USD keeps it in place, ours did not (first probe, 16 Dec: the board
+    # fell onto the table and no force ever reached the eraser). The board USD now carries a fixed joint to the world (whiteboard_assets.py). Do NOT use Isaac Lab's
+    # `fix_root_link` here: the second probe showed "Nested articulation roots are not allowed" and the robot and the eraser were no longer found
+    # (probable cause: it moves the articulation root to the parent prim, which is the environment prim that contains the robot and the eraser).
     spawn = task.fixed_asset.spawn
-    props = spawn.articulation_props if getattr(spawn, "articulation_props", None) is not None else sim_utils.ArticulationRootPropertiesCfg()
-    props.fix_root_link = True
-    spawn.articulation_props = props
     if getattr(spawn, "rigid_props", None) is not None:
         spawn.rigid_props.disable_gravity = True
     x, y, _ = task.fixed_asset.init_state.pos
