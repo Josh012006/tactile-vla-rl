@@ -43,8 +43,10 @@ class FakeEnv:
 
     spec = FakeSpec()
 
-    def __init__(self, success_at):
+    def __init__(self, success_at, progress_rate=None):
+        """`progress_rate`: the server also sends `StepResult.progress` (the whiteboard's share erased), min(1, progress_rate * t); None: it sends none."""
         self.success_at = list(success_at)
+        self.progress_rate = progress_rate
         self.num_envs = len(success_at)
         self.received = []
         self.resets = []
@@ -68,7 +70,8 @@ class FakeEnv:
         done = np.flatnonzero(term | trunc)
         return P.StepResult(obs=obs, reward=term.astype(np.float32), terminated=term, truncated=trunc, acting=acting, inserted=term, success=self.succeeded.copy() if hasattr(self, "succeeded") else np.zeros(n, bool),
                             t=np.full(n, self.t, np.int32), round_id=np.zeros(n, np.int64), final_obs={k: v[done] for k, v in obs.items()}, final_ids=done.astype(np.int64),
-                            all_done=bool(self.ended.all()))
+                            all_done=bool(self.ended.all()),
+                            progress=None if self.progress_rate is None else np.full(n, min(1.0, self.progress_rate * self.t), np.float32))
 
     def step(self, actions, auto_reset=False):
         self.received.append(np.array(actions))

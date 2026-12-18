@@ -45,13 +45,17 @@ class SimAdapter(Protocol):
 
     # OPTIONAL: `start_report() -> Optional[Dict[str, np.ndarray]]`, called once after every real reset, READ ONLY (no step, nothing written). Arrays with the environment index first; the manager
     # sends them to the client with the answer that opens the round (`StepResult.start`). GearMesh: where the gear sits in the fingers and whether that start is valid. A simulator without it says nothing.
+    # OPTIONAL: `progress() -> Optional[np.ndarray]`, (N,) float, READ ONLY: the task's continuous progress now (whiteboard: the share of the writing erased, 0 to 1). The manager sends it with every answer
+    # (`StepResult.progress`); None (or no method): the task has none and the answers do not carry it.
+    # OPTIONAL: `complete() -> Optional[np.ndarray]`, (N,) bool, READ ONLY: the task is entirely done (whiteboard: no ink left). Only read when the manager was built with end_on_success=False: the episode then ends
+    # (`terminated`) when it is True, see src/envs/episode_tracker.py.
 
 
 class VectorEnvManager:
-    def __init__(self, sim: SimAdapter, max_steps: int, success_hold_steps: int = 1, auto_reset: bool = True, seed: int = 0):
+    def __init__(self, sim: SimAdapter, max_steps: int, success_hold_steps: int = 1, auto_reset: bool = True, seed: int = 0, end_on_success: bool = True):
         self.sim = sim
         self.n = int(sim.num_envs)
-        self.tracker = EpisodeTracker(self.n, max_steps, success_hold_steps)
+        self.tracker = EpisodeTracker(self.n, max_steps, success_hold_steps, end_on_success)
         self.auto_reset = bool(auto_reset)
         self.seed = self._check_seed(seed)
         self.round = -1                         # round of the episodes in flight (-1: nothing started yet)
@@ -84,6 +88,18 @@ class VectorEnvManager:
             self._timings = {}
         return out
 
+    def _progress(self) -> Optional[np.ndarray]:
+        """The task's continuous progress now (optional `progress()` of the simulator), (N,) float32; None when the task has none."""
+        read = getattr(self.sim, "progress", None)
+        value = None if read is None else read()
+        return None if value is None else np.asarray(value, dtype=np.float32).reshape(self.n)
+
+    def _complete(self) -> Optional[np.ndarray]:
+        """Whether the task is entirely done (optional `complete()` of the simulator), (N,) bool; None when it does not say. Only read when the episode does not end on success."""
+        read = getattr(self.sim, "complete", None) if not self.tracker.end_on_success else None
+        value = None if read is None else read()
+        return None if value is None else np.asarray(value, dtype=bool).reshape(self.n)
+
     def _empty_final(self, obs: Obs) -> Obs:
         return {k: v[:0] for k, v in obs.items()}
 
@@ -99,6 +115,9 @@ class VectorEnvManager:
                         inserted=flags.inserted, success=flags.success, t=flags.t, all_done=self.tracker.all_done)
         out = {"obs": obs, "round_id": np.full(n, self.round, dtype=np.int64), "final_obs": final_obs,
                "final_ids": np.asarray(final_ids, dtype=np.int64), **body}
+        progress = self._progress() if flags is None or flags.progress is None else flags.progress      # a reset: the progress now; a step: the one read right after it (what the flags describe)
+        if progress is not None:
+            out["progress"] = progress
         if self._send_start and self._start_info is not None:     # the answer that opens a round (a reset, or the step that ended the last episode and started the next round) says how its starts are
             out["start"] = self._start_info
         self._send_start = False
@@ -148,14 +167,16 @@ class VectorEnvManager:
             zeros = np.zeros(self.n, dtype=bool)
             flags = StepFlags(acting=zeros, inserted=zeros.copy(), reward=np.zeros(self.n, np.float32),
                               terminated=zeros.copy(), truncated=zeros.copy(), success=self.tracker.success.copy(),
-                              t=self.tracker.t.copy(), all_done=True)
+                              t=self.tracker.t.copy(), all_done=True, progress=self._progress())
             return self._wire(obs, flags, self._empty_final(obs), np.zeros(0, np.int64))
 
         running = self.tracker.active
         actions = np.where(running[:, None], actions, self._last_action)     # held environments repeat their last action
         self._last_action = actions.copy()
         self._timed("step_physics", self.sim.step_physics, actions)
-        flags = self.tracker.update(self._timed("inserted", self.sim.inserted))
+        inserted = self._timed("inserted", self.sim.inserted)
+        flags = self.tracker.update(inserted, self._complete())
+        flags.progress = self._progress()
         obs = self._timed("observe", self.sim.observe)
 
         final_ids = np.flatnonzero(flags.terminated | flags.truncated)

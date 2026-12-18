@@ -150,3 +150,7 @@ class WhiteboardEnv(ForgeEnvJointPosPi05):
 
     def erased_fraction(self) -> np.ndarray:
         return self.ink.erased_fraction()
+
+    def board_clean(self) -> np.ndarray:
+        """(N,) bool: no ink left; with `end_on_success: false` the episode ends there (src/envs/episode_tracker.py)."""
+        return self.ink.clean()

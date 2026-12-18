@@ -140,6 +140,9 @@ class StepResult:
     # What the simulator says about the starts of the round this answer OPENS (a reset, or the step that started the next round); None in every other answer and for a task that says nothing.
     # GearMesh: {"start_grasp_mm": (N,) float32, "start_valid": (N,) bool, "start_fingers_mm": (N,) float32} (src/envs/isaaclab/gear_lowering.py; the last one since 7 Dec. 2026). An optional key of the answer: a client that does not know it ignores it.
     start: Optional[Dict[str, np.ndarray]] = None
+    # The task's continuous progress after the step (a reset: now), (N,) float32; None for a task without one. Whiteboard: the share of the writing erased, 0 to 1 (never decreases in an episode).
+    # An optional key of the answer: a client that does not know it ignores it. It describes the same step as `inserted` / `success` (the ended episode on a step that starts the next round).
+    progress: Optional[np.ndarray] = None
 
     @property
     def done(self) -> np.ndarray:
@@ -165,7 +168,8 @@ class StepResult:
             success=np.asarray(d["success"]), t=np.asarray(d["t"]), round_id=np.asarray(d["round_id"]),
             final_obs=dict(d["final_obs"]), final_ids=np.asarray(d["final_ids"], dtype=np.int64),
             all_done=bool(d["all_done"]),
-            start=None if d.get("start") is None else {k: np.asarray(v) for k, v in d["start"].items()})
+            start=None if d.get("start") is None else {k: np.asarray(v) for k, v in d["start"].items()},
+            progress=None if d.get("progress") is None else np.asarray(d["progress"]))
 
 
 def concat_results(parts: Sequence[StepResult], sizes: Sequence[int]) -> StepResult:
@@ -182,4 +186,5 @@ def concat_results(parts: Sequence[StepResult], sizes: Sequence[int]) -> StepRes
         final_ids=np.concatenate([p.final_ids + off for p, off in zip(parts, offsets)]).astype(np.int64),
         all_done=all(p.all_done for p in parts),
         start=({k: np.concatenate([p.start[k] for p in parts], axis=0) for k in parts[0].start}
-               if all(p.start is not None for p in parts) else None))
+               if all(p.start is not None for p in parts) else None),
+        progress=cat("progress") if all(p.progress is not None for p in parts) else None)

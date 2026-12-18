@@ -105,6 +105,8 @@ def save_episodes(path: Path, collected: List[Collected]) -> None:
               "cand_targets": np.concatenate([c.candidates.targets for c in collected])}
     if eps[0].touch is not None:
         arrays["touch"] = np.concatenate([e.touch for e in eps])
+    if eps[0].progress is not None:
+        arrays["progress"] = np.concatenate([e.progress for e in eps])
     _atomic_npz(path, arrays)
 
 
@@ -119,7 +121,7 @@ def load_episodes(path: Path) -> List[Collected]:
     for i in range(len(plans)):
         r, ac, c = slice(rows[i], rows[i + 1]), slice(acts[i], acts[i + 1]), slice(cands[i], cands[i + 1])
         episode = Episode(exterior=a["exterior"][r], wrist=a["wrist"][r], joints=a["joints"][r], gripper=a["gripper"][r], actions=a["actions"][ac], success=bool(a["success"][i]),
-                          prompt=str(a["prompts"][i]), touch=a["touch"][r] if "touch" in a else None)
+                          prompt=str(a["prompts"][i]), touch=a["touch"][r] if "touch" in a else None, progress=a["progress"][r] if "progress" in a else None)
         out.append(Collected(episode=episode, candidates=Candidates(normalized=a["cand_normalized"][c], states=a["cand_states"][c], targets=a["cand_targets"][c], infer_ms=0.0),
                              env=int(a["env"][i]), round_id=int(a["round_id"][i]), steps=int(a["steps"][i])))
     return out

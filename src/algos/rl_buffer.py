@@ -13,6 +13,8 @@ ends without success (the 150-step horizon) is a time-out, NOT terminal: the tar
 V^mu (the reference value of Cal-QL) is the Monte-Carlo return-to-go of the episode's own plans, with the plan-level reward and gamma, of EVERY stored trajectory (warm-up and online).
 The sparse terminal modes (`reward_mode` "sparse_01" / "sparse_pm1", asked for by a reviewer of the 18 Nov. 2026 results, to check that the scale of the reward is not the problem): every plan has reward 0 except the last one of the episode,
 +1 at a success and 0 (sparse_01) or -1 (sparse_pm1) at a time-out; BOTH ends are terminal (the target of the last plan is its reward alone; a time-out keeps its last state's candidates in the cache, they are just not used).
+The continuous mode (`reward_mode` "progress", the whiteboard task, agreed with the group on 17 Dec. 2026): the reward of a plan is the GAIN of the task's progress over it (`Episode.progress`, the share of the writing erased at the states s_0 .. s_T), so the plans' rewards add
+up to the share erased at the end of the episode and nothing is binarised; the success threshold only sets the success flag. The episode does not stop at the threshold: it ends when the board is entirely clean (progress 1: TERMINAL) or at the time-out (NOT terminal: bootstrapped from the last state).
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ CAMERA_KEYS = {"exterior": P.EXTERIOR_IMAGE, "wrist": P.WRIST_IMAGE}
 IMAGE_SHAPE = (224, 224, 3)
 ACTION_DIM = P.ACTION_DIM
 SPARSE_FAILURE_REWARD = {"sparse_01": 0.0, "sparse_pm1": -1.0}      # the reward of a time-out in the sparse terminal modes (success: +1; every other plan: 0)
+COMPLETE_PROGRESS = 1.0 - 1e-6        # `reward_mode` "progress": from this progress the task is entirely done (the board is clean): the episode is terminal
 
 
 @dataclasses.dataclass
@@ -40,6 +43,7 @@ class Episode:
     success: bool                # the last state is a success; otherwise the episode was cut (time-out)
     prompt: str
     touch: Optional[np.ndarray] = None   # (T + 1, touch_dim) float32: the critic's touch vector of each state (TouchSpec.build_batch: already scaled), when the critic sees touch
+    progress: Optional[np.ndarray] = None   # (T + 1,) float32: the task's continuous progress at each state (whiteboard: the share of the writing erased, 0 to 1), when the server sends it (StepResult.progress)
 
     @property
     def plans(self) -> int:
@@ -57,14 +61,16 @@ class Episode:
             raise ValueError(f"episode.touch must be ({t + 1}, {touch_dim}) (the critic sees touch), got {None if self.touch is None else np.shape(self.touch)}")
         if not touch_dim and self.touch is not None:
             raise ValueError("episode.touch is given but the buffer has no touch (touch_dim = 0)")
+        if self.progress is not None and np.shape(self.progress) != (t + 1,):
+            raise ValueError(f"episode.progress must be ({t + 1},), got {np.shape(self.progress)}")
 
 
 class ReplayBuffer:
     def __init__(self, capacity: int, horizon: int, gamma: float, step_reward: float = -1.0, touch_dim: int = 0, reward_mode: str = "step_cost"):
         if capacity < 2 or horizon < 1 or not 0 < gamma <= 1:
             raise ValueError("capacity >= 2, horizon >= 1 and gamma in (0, 1] are needed")
-        if reward_mode != "step_cost" and reward_mode not in SPARSE_FAILURE_REWARD:
-            raise ValueError(f"reward_mode must be 'step_cost' or one of {tuple(SPARSE_FAILURE_REWARD)}, got {reward_mode!r}")
+        if reward_mode not in ("step_cost", "progress") and reward_mode not in SPARSE_FAILURE_REWARD:
+            raise ValueError(f"reward_mode must be 'step_cost', 'progress' or one of {tuple(SPARSE_FAILURE_REWARD)}, got {reward_mode!r}")
         self.capacity, self.horizon, self.gamma, self.step_reward, self.touch_dim, self.reward_mode = capacity, horizon, gamma, step_reward, touch_dim, reward_mode
         self.exterior = np.zeros((capacity, *IMAGE_SHAPE), np.uint8)          # untouched rows cost no memory until written
         self.wrist = np.zeros((capacity, *IMAGE_SHAPE), np.uint8)
@@ -102,11 +108,18 @@ class ReplayBuffer:
         if first + t + 1 > self.capacity:
             raise ValueError(f"the buffer is full: {first} rows of {self.capacity}, an episode of {t} plans needs {t + 1}")
         ids = np.arange(first, first + t + 1)
+        ended = bool(ep.success)                              # the last state is terminal (no candidates needed there): a success, or in "progress" mode a clean board
         if self.reward_mode == "step_cost":
             rewards = np.full(t, self.step_reward, np.float32)
             if ep.success:
                 rewards[-1] = 0.0
             last_terminal = bool(ep.success)                  # a time-out is bootstrapped from
+        elif self.reward_mode == "progress":                  # the gain of the progress over each plan; the success flag (the threshold) plays no part in the reward
+            if ep.progress is None:
+                raise ValueError("reward_mode 'progress' needs episode.progress: the server did not send StepResult.progress (is the task the whiteboard one?)")
+            progress = np.asarray(ep.progress, np.float32)
+            rewards = np.diff(progress).astype(np.float32)
+            ended = last_terminal = bool(progress[-1] >= COMPLETE_PROGRESS)      # a time-out is bootstrapped from, as in step_cost
         else:                                                 # sparse terminal rewards: nothing until the end, +1 at success, the mode's failure reward at a time-out; BOTH ends are terminal
             rewards = np.zeros(t, np.float32)
             rewards[-1] = 1.0 if ep.success else SPARSE_FAILURE_REWARD[self.reward_mode]
@@ -127,7 +140,7 @@ class ReplayBuffer:
         self.terminal[ids[-2]] = last_terminal
         self.vmu[ids[:-1]] = returns
         self.needs_candidates[ids[:-1]] = True
-        self.needs_candidates[ids[-1]] = not ep.success      # a time-out's last state is bootstrapped from; a success is terminal
+        self.needs_candidates[ids[-1]] = not ended           # a time-out's last state is bootstrapped from; a success (a clean board in "progress" mode) is terminal
         self.warmup[ids] = bool(warmup)
         self.episode[ids] = len(self.episodes)
         self.plan_index[ids] = np.arange(t + 1)

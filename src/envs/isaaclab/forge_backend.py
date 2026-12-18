@@ -280,6 +280,16 @@ class ForgeSim:
     def inserted(self) -> np.ndarray:
         return self.env.inserted().cpu().numpy()
 
+    def progress(self):
+        """Whiteboard: the share of the writing erased, per environment (StepResult.progress). None for the other tasks."""
+        read = getattr(self.env, "erased_fraction", None)
+        return None if read is None else np.asarray(read(), dtype=np.float32)
+
+    def complete(self):
+        """Whiteboard: no ink left (read only with `end_on_success: false`). None for the other tasks."""
+        read = getattr(self.env, "board_clean", None)
+        return None if read is None else np.asarray(read(), dtype=bool)
+
     def hold_actions(self) -> np.ndarray:
         return self.env.hold_action().cpu().numpy().astype(np.float32)
 
@@ -595,7 +605,7 @@ def build_backend(cfg: dict, device: str = "cuda:0"):
                    int(cfg.get("reset_grasp_hold", 0)), float(cfg.get("reset_grasp_hold_mm", 16.5)))
     manager = VectorEnvManager(
         sim, max_steps=int(cfg["max_steps_per_episode"]), success_hold_steps=int(cfg.get("success_hold_steps", 1)),
-        auto_reset=bool(cfg.get("auto_reset", True)), seed=int(cfg.get("env_seed", 0)))
+        auto_reset=bool(cfg.get("auto_reset", True)), seed=int(cfg.get("env_seed", 0)), end_on_success=bool(cfg.get("end_on_success", True)))
     obs_spec = P.build_obs_spec(env._camera_size, gripper_effort=env._is_robotiq, tactile=bool(env._tactile_sensors),
                                 tactile_shape=(2, TACTILE_ROWS, TACTILE_COLS))
     robot = {**robot_info(profile), "gripper_can_open": bool(env._gripper_can_open), "task": env.cfg_task.name,      # peg_insert | gear_mesh | nut_thread

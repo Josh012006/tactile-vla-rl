@@ -160,6 +160,7 @@ Measured start-up: 25 to 55 s (N = 1 to 64), plus the USD construction on the ve
 | `camera_size` | 224 | side of the images (square); the VLA input is 224×224 |
 | `max_steps_per_episode`, `control_hz` | 150, 15 | per-environment timeout; `control_hz` is informative (actual: decimation 8 at 120 Hz) |
 | `success_hold_steps` | 1 | consecutive "inserted" steps required to declare success (≥ 1) |
+| `end_on_success` | true | false (whiteboard): reaching the success does not end the episode; it ends `terminated` when the task is complete (the board is clean, the simulator's optional `complete()`), else by timeout; `success` stays "reached at some step" |
 | `gripper_can_open`, `gripper_obs` | false, `normalized` | gripper frozen or not; `gripper_position` = `1 − width/0.04` (0 open, 1 closed, ~0.9 holding the peg), or `closed` / `raw` |
 | `arm_stiffness`, `arm_damping` | 400, 60 | arm PD gains |
 | `disable_sleep` | false | (no measured effect on reproducibility) |
@@ -199,6 +200,7 @@ in place** (`acting = False`) until the others have finished; the next round the
 - A step costs **a single** network round trip. No silent retry: if a call fails, the exception propagates (restart from a checkpoint rather than hide a
   lost episode).
 
+Optional field `progress` ((N,) float32, since 17 Dec. 2026): the task's continuous progress after the step, from the simulator's optional `progress()` (whiteboard: the share of the writing erased, 0 to 1); absent for the other tasks, ignored by a client that does not know it.
 Fields of a `StepResult`: `obs`, `reward`, `terminated` (success), `truncated` (timeout, not a terminal state for bootstrapping), `success`, `t`,
 `acting`, `done`, `all_done`, `round_id`, `final_obs`, `final_ids`, `start`.
 

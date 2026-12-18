@@ -157,6 +157,8 @@ def collect_round(env, actor: RLActor, *, mode: str, params=None, seed: int, rou
     ended = np.zeros(n, bool)
     ep_steps = np.zeros(n, np.int64)
     success = np.zeros(n, bool)
+    terminal = np.zeros(n, bool)                                 # the episode ended by `terminated` (success, or a clean board when the episode does not stop at the success), not by the time-out
+    progress: List[List[float]] = [[] for _ in range(n)]         # the task's continuous progress at the states of each environment (StepResult.progress; stays empty when the server sends none)
     actions = np.zeros((n, P.ACTION_DIM), np.float32)
     model_ms, logs = 0.0, []
     touch = actor.touch
@@ -187,6 +189,9 @@ def collect_round(env, actor: RLActor, *, mode: str, params=None, seed: int, rou
             model_ms += acted.infer_ms
             logs.append(acted.logs)
             record(obs_now, need)
+            if res.progress is not None:
+                for e in need:
+                    progress[e].append(float(res.progress[e]))
             for j, e in enumerate(need):
                 chunks[e].append(acted.normalized[j])
                 cand_parts[e].append(Candidates(normalized=acted.candidates.normalized[j:j + 1], states=acted.candidates.states[j:j + 1], targets=acted.candidates.targets[j:j + 1], infer_ms=0.0))
@@ -202,10 +207,14 @@ def collect_round(env, actor: RLActor, *, mode: str, params=None, seed: int, rou
         if newly:
             record(with_prev(res.next_obs()), newly)
             success[newly] = np.asarray(res.success)[newly]
+            terminal[newly] = np.asarray(res.terminated)[newly]
+            if res.progress is not None:
+                for e in newly:
+                    progress[e].append(float(res.progress[e]))
             ended[newly] = True
     if not ended.all():
         raise RuntimeError(f"{int((~ended).sum())} episodes did not end within {max_steps} steps: is the server's max_steps_per_episode larger than the horizon of the rollout?")
-    timed_out = [e for e in range(n) if not success[e]]
+    timed_out = [e for e in range(n) if not terminal[e]]
     if timed_out:                                                # the last state of a time-out is bootstrapped from: its candidates, in one more call
         last = {k: np.stack([rows[e][k][-1] for e in timed_out]) for k in ("exterior", "wrist", "joints", "gripper")}
         obs_last = {P.EXTERIOR_IMAGE: last["exterior"], P.WRIST_IMAGE: last["wrist"], P.JOINT_POSITION: last["joints"], P.GRIPPER_POSITION: last["gripper"]}
@@ -217,7 +226,8 @@ def collect_round(env, actor: RLActor, *, mode: str, params=None, seed: int, rou
     for e in range(n):
         r = rows[e]
         episode = Episode(exterior=np.stack(r["exterior"]), wrist=np.stack(r["wrist"]), joints=np.stack(r["joints"]).astype(np.float32), gripper=np.stack(r["gripper"]).astype(np.float32),
-                          actions=np.stack(chunks[e]).astype(np.float32), success=bool(success[e]), prompt=prompt, touch=np.stack(r["touch"]).astype(np.float32) if r["touch"] else None)
+                          actions=np.stack(chunks[e]).astype(np.float32), success=bool(success[e]), prompt=prompt, touch=np.stack(r["touch"]).astype(np.float32) if r["touch"] else None,
+                          progress=np.asarray(progress[e], np.float32) if progress[e] else None)
         parts = cand_parts[e]
         cands = Candidates(normalized=np.concatenate([p.normalized for p in parts]), states=np.concatenate([p.states for p in parts]), targets=np.concatenate([p.targets for p in parts]),
                            infer_ms=0.0)

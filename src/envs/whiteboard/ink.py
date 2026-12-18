@@ -100,6 +100,10 @@ class InkBoard:
         """(N,) in [0, 1]: 1 - ink cells left / ink cells at the start. Never decreases between two resets."""
         return 1.0 - self.ink.reshape(self.n, -1).sum(axis=1) / np.maximum(self.initial_cells, 1)
 
+    def clean(self) -> np.ndarray:
+        """(N,) bool: no ink left (the erased fraction is exactly 1)."""
+        return ~self.ink.reshape(self.n, -1).any(axis=1)
+
     def success(self, threshold: float) -> np.ndarray:
         """(N,) bool: the erased fraction reached `threshold` (the criterion of the group; the value is set in the task YAML)."""
         return self.erased_fraction() >= float(threshold)
