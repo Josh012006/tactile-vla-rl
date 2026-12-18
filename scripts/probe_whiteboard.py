@@ -149,7 +149,7 @@ def main():
             print(f"[probe] sweep: {len(path)} control steps, rows {row_pitch(half_y, 0.25) * 1000:.0f} mm apart (eraser yaw {np.degrees(yaw).round(0).tolist()} deg)", flush=True)
             Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_start_env0.png")
             snaps = {len(path) // 4: "3_sweep_25", len(path) // 2: "3_sweep_50", 3 * len(path) // 4: "3_sweep_75"}
-            fractions, forces = [], []
+            fractions, forces, trace = [], [], []                  # trace: per step, the eraser position and the waypoint it aims at, in the board frame (m), for env 0 and 1
             from src.envs.whiteboard.ink import InkBoard
             shadow = InkBoard(env.num_envs, env.ink.board_size, env.ink.cell_m, env.ink.writing_box, env.ink.pen_width_m, env.ink.strokes, env.ink.eraser_half_size, min_force=0.0)
             shadow.ink, shadow.initial_cells = env.ink.ink.copy(), env.ink.initial_cells.copy()          # the same writing, erased by the path alone, whatever the force
@@ -158,6 +158,7 @@ def main():
                 delta = np.zeros((env.num_envs, 3), dtype=np.float32)
                 delta[:, :2] = np.clip(wp[None, :] - pos, -0.012, 0.012)
                 f = np_(env.last_normal_force)
+                trace.append(np.concatenate([pos.ravel(), np.tile(wp, env.num_envs), f]))
                 # Each control step aims at a point BELOW where the fingertip is, and the arm's PD turns that offset into a force. At rest 4 mm gave 5.8 N (about 1.45 N per mm), but while
                 # moving a capped 8 mm offset only gave 1 to 4 N (18 Dec. 2026, probe 7). The offset is proportional to the missing force and may now reach 15 mm.
                 delta[:, 2] = np.clip(-(10.0 - f) * 0.0015, -0.015, 0.004)
@@ -169,12 +170,31 @@ def main():
                 fractions.append(env.erased_fraction().copy())
                 forces.append(np_(env.last_normal_force).copy())
                 if k % 25 == 0:
-                    print(f"[probe]   step {k:4d}  erased {np.round(fractions[-1], 3).tolist()}  force {np.round(forces[-1], 1).tolist()} N", flush=True)
+                    lag = np.linalg.norm(wp[None, :] - pos, axis=1) * 1000
+                    print(f"[probe]   step {k:4d}  erased {np.round(fractions[-1], 3).tolist()}  force {np.round(forces[-1], 1).tolist()} N  eraser {np.round(pos * 1000).tolist()} mm  aims {np.round(wp * 1000).tolist()} mm  lag {np.round(lag, 0).tolist()} mm", flush=True)
                 if k in snaps:
                     save(sim, snaps[k])
             save(sim, "3_sweep_end")
             Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_env0.png")
             final = fractions[-1]
+            tr = np.array(trace)                                    # (steps, 2N pos + 2N waypoints + N forces)
+            n = env.num_envs
+            np.savetxt(out / "3_sweep_trace.csv", tr, delimiter=",", header=",".join([f"{a}{i}_{c}" for a in ("pos", "aim") for i in range(n) for c in "xy"] + [f"force{i}" for i in range(n)]), comments="")
+            try:
+                import matplotlib
+                matplotlib.use("Agg")
+                import matplotlib.pyplot as plt
+                fig, axes = plt.subplots(1, n, figsize=(6 * n, 4.5), squeeze=False)
+                for i, ax in enumerate(axes[0]):
+                    ax.plot(path[:, 0] * 1000, path[:, 1] * 1000, "-", color="0.8", lw=3, label="path to follow")
+                    sc = ax.scatter(tr[:, 2 * i] * 1000, tr[:, 2 * i + 1] * 1000, c=np.arange(len(tr)), cmap="viridis", s=5, label="eraser (colour = time)")
+                    bx = np.array(box) * 1000
+                    ax.plot([bx[0], bx[1], bx[1], bx[0], bx[0]], [bx[2], bx[2], bx[3], bx[3], bx[2]], "r--", lw=1, label="writing box")
+                    ax.set_aspect("equal"); ax.set_title(f"env {i}: eraser against the path (board frame, mm)"); ax.legend(fontsize=7); fig.colorbar(sc, ax=ax, label="step")
+                fig.savefig(out / "3_sweep_trajectory.png", dpi=110, bbox_inches="tight")
+                plt.close(fig)
+            except Exception as exc:                                  # the plot is a help, not a check
+                print(f"[probe] trajectory plot skipped: {exc}", flush=True)
             coverage = shadow.erased_fraction()
             share_pressed = (np.array(forces) >= float(wb["min_force"])).mean(axis=0)
             summary["sweep"] = {"steps": len(path), "erased_start": fraction_start.tolist(), "erased_end": final.tolist(), "mean_force_N": np.mean(forces, axis=0).tolist(),
