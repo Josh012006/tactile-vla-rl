@@ -157,12 +157,12 @@ def main():
             # slowed down by friction to 1 to 3 mm per step against the 6 mm of the path, fell up to 30 cm behind and cut across the rows, skipping half of the writing).
             n_env, last = env.num_envs, len(path) - 1
             idx = np.zeros(n_env, dtype=int)
-            tol, look, budget = 0.012, 3, 1500
+            tol, look, budget = 0.012, 3, 2500
             k = 0
             while k < budget and not (idx >= last).all():
                 pos, _ = env._eraser_pose_in_board()
                 for i in range(n_env):
-                    while idx[i] < last and np.linalg.norm(path[idx[i]] - pos[i]) < tol:
+                    while idx[i] < last and np.linalg.norm(path[min(idx[i] + look, last)] - pos[i]) < tol:          # the eraser reached the point it aims at: aim further
                         idx[i] += 1
                 wp = path[np.minimum(idx + look, last)]                 # (N, 2): one aimed point per environment
                 delta = np.zeros((n_env, 3), dtype=np.float32)
@@ -171,7 +171,7 @@ def main():
                 trace.append(np.concatenate([pos.ravel(), wp.ravel(), f]))
                 # Each control step aims at a point BELOW where the fingertip is, and the arm's PD turns that offset into a force. At rest 4 mm gave 5.8 N (about 1.45 N per mm), but while
                 # moving a capped 8 mm offset only gave 1 to 4 N (probe 7), and 15 mm gave spikes up to 16 N that slowed the hand by friction (probe 9). The offset is proportional to the missing force, capped at 12 mm.
-                delta[:, 2] = np.clip(-(6.0 - f) * 0.0015, -0.012, 0.004)         # aims at 6 N: enough over the 3 N threshold without the friction of 10 N and more
+                delta[:, 2] = np.clip(-(6.0 - f) * 0.0005, -0.012, 0.004)         # aims at 6 N, gain 0.5 mm per missing N (about 1.45 N per mm at rest: a gain of 1.5 mm per N overshot, 0 to 26 N swings in probe 10)
                 ik = sim._ik_joint_target(delta, quat)
                 action = sim.hold_actions().copy()
                 action[:, :7] = ik["q_target"]
