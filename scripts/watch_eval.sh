@@ -225,7 +225,10 @@ fi
 # jobs of the first version of this script (named watch_eval_<mode>_<run>) still queued or running: the run is left to them until they end
 while read -r id jn; do case "$jn" in "watch_eval_${MODE}_"*) LEGACY_OF[${jn#"watch_eval_${MODE}_"}]=$id ;; esac; done < <(squeue -u "${USER:-$(id -un)}" -h -o '%i %j' 2>/dev/null)
 job_alive() { [ -n "$1" ] && [ -n "$(squeue -h -j "$1" -o %i 2>/dev/null)" ]; }      # queued or running
-count_alive() { local k c=0; for k in "${!JOB_OF[@]}"; do job_alive "${JOB_OF[$k]}" && c=$((c + 1)); done; echo "$c"; }
+# MINE: the runs this watcher follows (set at every look). The jobs file is shared by every watcher of the mode, so JOB_OF also holds the jobs of the OTHER watchers' runs: they must not count against
+# THIS watcher's --max-jobs (4 watchers restarted with --max-jobs 8 each saw the 19 jobs of the others, 19 >= 8, and submitted nothing for hours).
+declare -A MINE
+count_alive() { local k c=0; for k in "${!JOB_OF[@]}"; do [ -n "${MINE[${k% *}]:-}" ] && job_alive "${JOB_OF[$k]}" && c=$((c + 1)); done; echo "$c"; }
 count_alive_run() { local k c=0; for k in "${!JOB_OF[@]}"; do [[ "$k" == "$1 "* ]] && job_alive "${JOB_OF[$k]}" && c=$((c + 1)); done; echo "$c"; }     # keys are "<run> <step>"
 
 names="$(list_runs 2>/dev/null | grep -v '^WARNING' | xargs -r -n1 basename | tr '\n' ' ')"
@@ -244,6 +247,7 @@ while :; do
             *) runs+=("$line") ;;
         esac
     done < <(list_runs)
+    MINE=(); for run in "${runs[@]:-}"; do [ -n "$run" ] && MINE["$(basename "$run")"]=1; done
     active=$(count_alive)
     all_done=1
     if [ ${#runs[@]} -eq 0 ]; then all_done=0; log "no run to follow yet (a --glob may match later)"; fi
