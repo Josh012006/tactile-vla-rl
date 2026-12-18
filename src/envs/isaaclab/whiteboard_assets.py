@@ -21,10 +21,11 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUILD_DIR = REPO_ROOT / "third_party" / "whiteboard" / "_build"
-BUILDER_VERSION = 4
+BUILDER_VERSION = 5
 
 PAD_SIZE = (0.06, 0.03, 0.015)          # m, the footprint is what rubs the ink: keep it equal to `eraser_half_size` * 2 of the ink model
 HANDLE_SIZE = (0.025, 0.025, 0.05)      # m, 25 mm: the fingers close on it (FORGE's `held_asset_cfg.diameter` is set to the first value)
+PAD_RGB = (0.60, 0.27, 0.27)      # grey-red: the ink is dark blue, the board white, the handle orange, the gripper black (the pad was blue: it blended with the writing in the wrist camera)
 ERASER_HEIGHT = PAD_SIZE[2] + HANDLE_SIZE[2]
 
 
@@ -75,7 +76,7 @@ def build_board_usd(path: Path, board_size=(0.60, 0.40), thickness=0.02, mass=20
 def build_eraser_usd(path: Path, mass=0.1):
     stage = _new_stage(path)
     _root(stage, "eraser", mass)
-    _box(stage, "/eraser/pad", PAD_SIZE, (0.0, 0.0, PAD_SIZE[2] / 2.0), (0.15, 0.25, 0.55))
+    _box(stage, "/eraser/pad", PAD_SIZE, (0.0, 0.0, PAD_SIZE[2] / 2.0), PAD_RGB)
     _box(stage, "/eraser/handle", HANDLE_SIZE, (0.0, 0.0, PAD_SIZE[2] + HANDLE_SIZE[2] / 2.0), (0.9, 0.5, 0.1))
     stage.GetRootLayer().Save()
 
