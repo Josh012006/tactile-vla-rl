@@ -49,7 +49,7 @@ camera_size: 224          # px, square. The VLA input is 224 x 224: lowering it 
 
 # -- Episodes ------------------------------------------------------------------------------------------------------------
 # Server-side (src/envs/episode_tracker.py), per environment. Isaac Lab's own timeout is disabled.
-max_steps_per_episode: 300       # PROVISIONAL (20 s at 15 Hz): to set from the duration of the scripted sweep
+max_steps_per_episode: 450   # 15 Hz = 30 s. The scripted sweep (probe 12, 18 Dec. 2026) erases 100 % in 359 steps, plus ~18 to go down: 450 leaves room for noisy demos and for a slower policy (nut_thread: 450)
 control_hz: 15            # informational: the real rate is decimation 8 at 120 Hz physics = 15 Hz
 # An episode is a SUCCESS (and ends) once FORGE reports "inserted" (xy < 2.5 mm, z below its threshold) for this many steps in
 # a row. 1 = the first time. Must be >= 1 (the legacy 0 of the old client is not supported).

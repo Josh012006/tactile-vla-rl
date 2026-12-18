@@ -342,6 +342,13 @@ class ForgeSim:
             if not hasattr(env, "erased_fraction"):
                 raise ValueError("erased_fraction: this server does not run the whiteboard task")
             return {"erased_fraction": env.erased_fraction(), "normal_force": env.last_normal_force.detach().cpu().numpy() if env.last_normal_force is not None else None}
+        if kind == "eraser_state":                # whiteboard task only: what the scripted wipe needs each step (scripts/demos/collect_whiteboard_demos.py)
+            if not hasattr(env, "erased_fraction"):
+                raise ValueError("eraser_state: this server does not run the whiteboard task")
+            pos, yaw = env._eraser_pose_in_board()
+            force = env.last_normal_force.detach().cpu().numpy() if env.last_normal_force is not None else np.zeros(env.num_envs, np.float32)
+            return {"pos": pos.astype(np.float64), "yaw": yaw.astype(np.float64), "normal_force": force.astype(np.float64), "erased_fraction": env.erased_fraction().astype(np.float64),
+                    "writing_box": [float(v) for v in env._wb["writing_box"]], "min_force": float(env._wb["min_force"])}
         if kind == "ink_image":                   # whiteboard task only: (N, rows, cols) uint8, 255 clean / 30 ink, row 0 = bottom of the board
             if not hasattr(env, "ink"):
                 raise ValueError("ink_image: this server does not run the whiteboard task")
