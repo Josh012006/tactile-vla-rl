@@ -21,7 +21,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUILD_DIR = REPO_ROOT / "third_party" / "whiteboard" / "_build"
-BUILDER_VERSION = 2
+BUILDER_VERSION = 3
 
 PAD_SIZE = (0.06, 0.03, 0.015)          # m, the footprint is what rubs the ink: keep it equal to `eraser_half_size` * 2 of the ink model
 HANDLE_SIZE = (0.025, 0.025, 0.05)      # m, 25 mm: the fingers close on it (FORGE's `held_asset_cfg.diameter` is set to the first value)
@@ -58,17 +58,18 @@ def _new_stage(path: Path):
     return stage
 
 
-def build_board_usd(path: Path, board_size=(0.60, 0.40), thickness=0.02, mass=5.0):
+def build_board_usd(path: Path, board_size=(0.60, 0.40), thickness=0.02, mass=5.0, world_joint=True):
     stage = _new_stage(path)
     _root(stage, "board", mass)
     _box(stage, "/board/slab", (board_size[0], board_size[1], thickness), (0.0, 0.0, thickness / 2.0), (0.96, 0.96, 0.96))
-    # Fixed to the world: body0 is left empty (= the world), body1 is the board. The articulation root stays on the board's own prim (no move to a parent).
-    joint = UsdPhysics.FixedJoint.Define(stage, "/board/world_joint")
-    joint.CreateBody1Rel().SetTargets([Sdf.Path("/board")])
-    joint.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 0.0))
-    joint.CreateLocalRot0Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
-    joint.CreateLocalPos1Attr(Gf.Vec3f(0.0, 0.0, 0.0))
-    joint.CreateLocalRot1Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+    if world_joint:
+        # Fixed to the world: body0 is left empty (= the world), body1 is the board. The articulation root stays on the board's own prim (no move to a parent).
+        joint = UsdPhysics.FixedJoint.Define(stage, "/board/world_joint")
+        joint.CreateBody1Rel().SetTargets([Sdf.Path("/board")])
+        joint.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 0.0))
+        joint.CreateLocalRot0Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+        joint.CreateLocalPos1Attr(Gf.Vec3f(0.0, 0.0, 0.0))
+        joint.CreateLocalRot1Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
     stage.GetRootLayer().Save()
 
 
@@ -83,12 +84,12 @@ def build_eraser_usd(path: Path, mass=0.1):
 def ensure_whiteboard_usds(params: dict, log=print):
     """(board_usd, eraser_usd). `params`: board_size (m, 2), board_thickness, board_mass, eraser_mass (the `whiteboard:` block of the task YAML)."""
     key = {"v": BUILDER_VERSION, "board": [float(v) for v in params["board_size"]], "thickness": float(params["board_thickness"]),
-           "board_mass": float(params["board_mass"]), "eraser_mass": float(params["eraser_mass"]), "pad": PAD_SIZE, "handle": HANDLE_SIZE}
+           "board_mass": float(params["board_mass"]), "world_joint": bool(params.get("board_world_joint", True)), "eraser_mass": float(params["eraser_mass"]), "pad": PAD_SIZE, "handle": HANDLE_SIZE}
     board, eraser, stamp = BUILD_DIR / "board.usda", BUILD_DIR / "eraser.usda", BUILD_DIR / "stamp.json"
     if board.exists() and eraser.exists() and stamp.exists() and json.loads(stamp.read_text()) == json.loads(json.dumps(key)):
         return board, eraser
     log(f"[whiteboard] building the USD files in {BUILD_DIR}")
-    build_board_usd(board, key["board"], key["thickness"], key["board_mass"])
+    build_board_usd(board, key["board"], key["thickness"], key["board_mass"], key["world_joint"])
     build_eraser_usd(eraser, key["eraser_mass"])
     stamp.write_text(json.dumps(key))
     return board, eraser

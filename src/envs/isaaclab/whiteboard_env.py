@@ -138,6 +138,28 @@ class WhiteboardEnv(ForgeEnvJointPosPi05):
         self._update_ink()
         return out
 
+    IK_MAX_ATTEMPTS = 12
+
+    def randomize_initial_state(self, env_ids):
+        self._ik_attempts = 0
+        return super().randomize_initial_state(env_ids)
+
+    def set_pos_inverse_kinematics(self, ctrl_target_fingertip_midpoint_pos, ctrl_target_fingertip_midpoint_quat, env_ids):
+        """FORGE retries the reset's IK in a `while True` until the hand is within 1 mm of its target above the board: when the target cannot be reached the reset never
+        ends (17 Dec. 2026 probe: 40 minutes, no message). Here the first attempts are described and the 12th stops the run with the numbers that tell why."""
+        pos_error, aa_error = super().set_pos_inverse_kinematics(ctrl_target_fingertip_midpoint_pos, ctrl_target_fingertip_midpoint_quat, env_ids)
+        self._ik_attempts += 1
+        if self._ik_attempts <= 2 or self._ik_attempts >= self.IK_MAX_ATTEMPTS:
+            r = lambda t: np.round(t.detach().cpu().numpy(), 4).tolist()
+            report = (f"reset IK attempt {self._ik_attempts}: envs {env_ids.tolist()}  position error {r(torch.linalg.norm(pos_error, dim=1))} m  angle error {r(torch.norm(aa_error, dim=1))} rad\n"
+                      f"  target fingertip (env frame) {r(ctrl_target_fingertip_midpoint_pos[env_ids])}\n  fingertip now {r(self.fingertip_midpoint_pos[env_ids])}\n"
+                      f"  board (env frame) {r(self._fixed_asset.data.root_pos_w - self.scene.env_origins)}  robot base {r(self._robot.data.root_pos_w - self.scene.env_origins)}\n"
+                      f"  joint positions env {int(env_ids[0])}: {r(self.joint_pos[env_ids[0], :7])}")
+            print(f"[whiteboard] {report}", flush=True)
+            if self._ik_attempts >= self.IK_MAX_ATTEMPTS:
+                raise RuntimeError("the reset's IK does not converge (see the numbers above): the target above the board cannot be reached, or the arm is blocked by the board\n" + report)
+        return pos_error, aa_error
+
     def reset_lockstep(self, seed=None, **kwargs):
         """The writing is drawn FIRST (a function of the seed and of the environment), then FORGE's reset runs: its hold step already shows the new writing."""
         self.ink.reset(0 if seed is None else int(seed))

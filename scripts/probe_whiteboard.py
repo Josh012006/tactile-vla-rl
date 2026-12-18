@@ -47,7 +47,11 @@ def main():
     cfg["num_envs"] = args.num_envs
     for item in args.set:
         key, _, value = item.partition("=")
-        cfg[key.strip()] = yaml.safe_load(value)
+        node, *rest = key.strip().split(".")[::-1]
+        target = cfg
+        for part in rest[::-1]:
+            target = target.setdefault(part, {})
+        target[node] = yaml.safe_load(value)          # `whiteboard.board_world_joint=false` reaches into the whiteboard block
     out = Path("reports/probe_whiteboard") / args.tag
     out.mkdir(parents=True, exist_ok=True)
     summary, checks = {}, {}

@@ -15,6 +15,7 @@ DEFAULTS = {
     "board_z": -0.003,                   # m, height of the board's bottom face (measured: the board came to rest there on the table when it was left free)
     "board_pos_noise": 0.0,              # m: FORGE moves the fixed asset at each reset by up to its `fixed_asset_init_pos_noise`; 0 = the board stays where it is
     "render_ink": True,
+    "board_world_joint": True,           # the board USD carries a fixed joint to the world; False = a free body without gravity (debug: the reset of the 17 Dec. 2026 probe never ended with the joint)
 }
 
 
