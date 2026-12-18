@@ -406,6 +406,15 @@ def draw_mean(ax, c: Curve, color: str, with_seeds: bool, color_by: str = "demos
     ax.plot(steps, 100 * c.mean, color=color, linewidth=2.4, linestyle=linestyle, marker=marker, markersize=4.5 if marker != "o" else 3.5, solid_capstyle="round")
 
 
+def touch_legend_label(curves: Sequence[Curve], t: Optional[str]) -> str:
+    """`--color-by touch` legend label of a touch variant: when the figure has CNN runs (E1/E2) and the runs of this variant are all MLP (E3 has no CNN version), the label says "(MLP)"."""
+    label = TOUCH_LABEL[t]
+    touch = [c for c in curves if c.touch]
+    if t and any(c.encoder == "cnn" for c in touch) and all(c.encoder == "mlp" for c in touch if c.touch == t):
+        label += " (MLP)"
+    return label
+
+
 def touch_handles(curves: Sequence[Curve]) -> list:
     """Legend entries for the patterns that are drawn (no touch / E1 / E2 / E3), empty when no run has touch: then the colours say everything."""
     from matplotlib.lines import Line2D
@@ -462,7 +471,7 @@ def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float], 
         for k in range(len(panels), rows * cols):
             axes[k // cols][k % cols].axis("off")
         if color_by == "touch":
-            handles = [Line2D([0], [0], color=colors[t], linewidth=2.4, linestyle="--" if t is None else "-", marker=TOUCH_STYLE[t][1], markersize=5, label=TOUCH_LABEL[t]) for t in colors]
+            handles = [Line2D([0], [0], color=colors[t], linewidth=2.4, linestyle="--" if t is None else "-", marker=TOUCH_STYLE[t][1], markersize=5, label=touch_legend_label(curves, t)) for t in colors]
         elif color_by == "encoder":
             handles = encoder_handles(curves, colors)
         else:

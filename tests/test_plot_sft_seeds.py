@@ -394,3 +394,13 @@ def test_a_palette_gives_the_touch_variants_shades_of_one_colour_and_the_baselin
         assert (out / "overview.png").stat().st_size > 5000
     with pytest.raises(SystemExit):
         PS.main(["--runs-root", str(encoder_root), "--out", str(tmp_path / "x"), "--palette", "rose"])                    # a palette only goes with --color-by touch
+
+
+def test_touch_legend_says_mlp_for_a_variant_that_has_no_cnn_version_next_to_cnn_curves(encoder_root):
+    for seed, off in ((42, 0), (43, 12), (44, -9)):
+        make_run(encoder_root, f"gear_mesh_pi05_lora_teleop_force_seed{seed}", {0: 0, 400: 150 + off + 3, 800: 300 + off + 3})
+    runs, _ = PS.find_runs(encoder_root, ["*_pi05_lora_teleop_seed*", "*_pi05_lora_teleop_cnn_taxels_force_seed*", "*_pi05_lora_teleop_cnn_taxels_seed*", "*_pi05_lora_teleop_force_seed*"])
+    curves = PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])
+    assert [PS.touch_legend_label(curves, t) for t in (None, "taxels_force", "taxels", "force")] == ["no touch", "E1 taxels + force", "E2 taxels", "E3 force (MLP)"]
+    mlp = [c for c in curves if c.encoder != "cnn"]
+    assert PS.touch_legend_label(mlp, "force") == "E3 force"                                                              # an MLP-only figure keeps the plain label
