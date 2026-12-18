@@ -33,6 +33,9 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--stage", choices=["geometry", "pattern", "contact", "sweep", "episode"], default="sweep", help="last stage to run (pattern: only the orientation check)")
     parser.add_argument("--tag", default="probe")
+    parser.add_argument("--tol", type=float, default=0.025, help="m: the aimed point moves on when the eraser is this close to it (the larger, the faster and the looser the tracking)")
+    parser.add_argument("--look", type=int, default=4, help="path points (6 mm each) between the point the eraser has reached and the one it aims at")
+    parser.add_argument("--target-force", type=float, default=5.0, help="N the pressure loop aims at (the rubbing threshold is min_force)")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     args.headless, args.enable_cameras = True, True
@@ -46,7 +49,7 @@ def main():
     from PIL import Image
     from src.envs import protocol as P
     from src.envs.isaaclab.forge_backend import ForgeSim, build_env
-    from src.envs.whiteboard.sweep import boustrophedon, densify, row_pitch
+    from src.envs.whiteboard.sweep import plan_sweep
 
     cfg = yaml.safe_load(open(args.config))
     cfg["num_envs"] = args.num_envs
@@ -144,9 +147,10 @@ def main():
             box = tuple(wb["writing_box"])
             quat = np_(env.fingertip_midpoint_quat).copy()
             yaw = env._eraser_pose_in_board()[1]
-            half_y = (0.03 * np.abs(np.sin(yaw)) + 0.015 * np.abs(np.cos(yaw))).max()          # widest footprint across the rows, over the environments
-            path = densify(boustrophedon(box, row_pitch(half_y, 0.25), margin=0.03), 0.006)
-            print(f"[probe] sweep: path of {len(path)} points, rows {row_pitch(half_y, 0.25) * 1000:.0f} mm apart (eraser yaw {np.degrees(yaw).round(0).tolist()} deg)", flush=True)
+            plans = [plan_sweep(box, float(y)) for y in yaw]            # one path per environment: the eraser's yaw differs, so the best direction of the rows too
+            paths = [pl[0] for pl in plans]
+            print(f"[probe] sweep: paths of {[len(q) for q in paths]} points, rows along {[pl[1] for pl in plans]}, {[round(pl[2] * 1000) for pl in plans]} mm apart (eraser yaw {np.degrees(yaw).round(0).tolist()} deg)", flush=True)
+            path = paths[0]
             Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_start_env0.png")
             snaps = {0.25: "3_sweep_25", 0.5: "3_sweep_50", 0.75: "3_sweep_75"}               # taken when the slowest environment has done this share of the path
             fractions, forces, trace = [], [], []                  # trace: per step, the eraser position and the waypoint it aims at, in the board frame (m), for env 0 and 1
@@ -155,23 +159,27 @@ def main():
             shadow.ink, shadow.initial_cells = env.ink.ink.copy(), env.ink.initial_cells.copy()          # the same writing, erased by the path alone, whatever the force
             # The aimed point is NOT tied to the clock: it moves along the path only when the eraser has reached the previous one (18 Dec. 2026, probe 9: tied to the clock the eraser,
             # slowed down by friction to 1 to 3 mm per step against the 6 mm of the path, fell up to 30 cm behind and cut across the rows, skipping half of the writing).
-            n_env, last = env.num_envs, len(path) - 1
+            n_env = env.num_envs
+            last = np.array([len(q) - 1 for q in paths])
             idx = np.zeros(n_env, dtype=int)
-            tol, look, budget = 0.012, 3, 2500
+            tol, look, budget = args.tol, args.look, 2500
+            zoff, f_s = np.zeros(n_env), np.zeros(n_env)                 # the pressure loop: an integrator on the vertical offset, fed by the smoothed force
             k = 0
             while k < budget and not (idx >= last).all():
                 pos, _ = env._eraser_pose_in_board()
                 for i in range(n_env):
-                    while idx[i] < last and np.linalg.norm(path[min(idx[i] + look, last)] - pos[i]) < tol:          # the eraser reached the point it aims at: aim further
+                    while idx[i] < last[i] and np.linalg.norm(paths[i][min(idx[i] + look, last[i])] - pos[i]) < tol:          # reached the point it aims at: aim further
                         idx[i] += 1
-                wp = path[np.minimum(idx + look, last)]                 # (N, 2): one aimed point per environment
+                wp = np.array([paths[i][min(idx[i] + look, last[i])] for i in range(n_env)])          # (N, 2): one aimed point per environment
                 delta = np.zeros((n_env, 3), dtype=np.float32)
-                delta[:, :2] = np.clip(wp - pos, -0.02, 0.02)
+                delta[:, :2] = np.clip(wp - pos, -0.04, 0.04)
                 f = np_(env.last_normal_force)
                 trace.append(np.concatenate([pos.ravel(), wp.ravel(), f]))
-                # Each control step aims at a point BELOW where the fingertip is, and the arm's PD turns that offset into a force. At rest 4 mm gave 5.8 N (about 1.45 N per mm), but while
-                # moving a capped 8 mm offset only gave 1 to 4 N (probe 7), and 15 mm gave spikes up to 16 N that slowed the hand by friction (probe 9). The offset is proportional to the missing force, capped at 12 mm.
-                delta[:, 2] = np.clip(-(6.0 - f) * 0.0005, -0.012, 0.004)         # aims at 6 N, gain 0.5 mm per missing N (about 1.45 N per mm at rest: a gain of 1.5 mm per N overshot, 0 to 26 N swings in probe 10)
+                # The arm's PD turns an offset BELOW the fingertip into a force: about 1.45 N per mm at rest but only 0.44 N per mm while sliding. A proportional law therefore settled at 1 N
+                # (probe 11: 6 N aimed, 1 to 2 N obtained, 11 % of the steps over 3 N). The offset is now INTEGRATED: it keeps growing until the smoothed force reaches the target.
+                f_s = 0.5 * f_s + 0.5 * f
+                zoff = np.clip(zoff - 0.0004 * (args.target_force - f_s), -0.02, 0.004)
+                delta[:, 2] = zoff
                 ik = sim._ik_joint_target(delta, quat)
                 action = sim.hold_actions().copy()
                 action[:, :7] = ik["q_target"]
@@ -183,7 +191,7 @@ def main():
                 if (k - 1) % 25 == 0:
                     lag = np.linalg.norm(wp - pos, axis=1) * 1000
                     print(f"[probe]   step {k - 1:4d}  path {np.round(idx / last, 2).tolist()}  erased {np.round(fractions[-1], 3).tolist()}  force {np.round(forces[-1], 1).tolist()} N  eraser {np.round(pos * 1000).tolist()} mm  lag {np.round(lag, 0).tolist()} mm", flush=True)
-                for share in [q for q in snaps if idx.min() / last >= q]:
+                for share in [q for q in snaps if (idx / last).min() >= q]:
                     save(sim, snaps.pop(share))
             save(sim, "3_sweep_end")
             Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_env0.png")
@@ -197,7 +205,7 @@ def main():
                 import matplotlib.pyplot as plt
                 fig, axes = plt.subplots(1, n, figsize=(6 * n, 4.5), squeeze=False)
                 for i, ax in enumerate(axes[0]):
-                    ax.plot(path[:, 0] * 1000, path[:, 1] * 1000, "-", color="0.8", lw=3, label="path to follow")
+                    ax.plot(paths[i][:, 0] * 1000, paths[i][:, 1] * 1000, "-", color="0.8", lw=3, label="path to follow")
                     sc = ax.scatter(tr[:, 2 * i] * 1000, tr[:, 2 * i + 1] * 1000, c=np.arange(len(tr)), cmap="viridis", s=5, label="eraser (colour = time)")
                     bx = np.array(box) * 1000
                     ax.plot([bx[0], bx[1], bx[1], bx[0], bx[0]], [bx[2], bx[2], bx[3], bx[3], bx[2]], "r--", lw=1, label="writing box")
@@ -208,7 +216,7 @@ def main():
                 print(f"[probe] trajectory plot skipped: {exc}", flush=True)
             coverage = shadow.erased_fraction()
             share_pressed = (np.array(forces) >= float(wb["min_force"])).mean(axis=0)
-            summary["sweep"] = {"steps": k, "path_points": len(path), "path_reached": (idx / last).tolist(), "erased_start": fraction_start.tolist(), "erased_end": final.tolist(), "mean_force_N": np.mean(forces, axis=0).tolist(),
+            summary["sweep"] = {"steps": k, "path_points": [len(q) for q in paths], "path_reached": (idx / last).tolist(), "rows_along": [pl[1] for pl in plans], "erased_start": fraction_start.tolist(), "erased_end": final.tolist(), "mean_force_N": np.mean(forces, axis=0).tolist(),
                                 "max_force_N": np.max(forces, axis=0).tolist(), "path_coverage_without_force": coverage.tolist(), "share_of_steps_pressing": share_pressed.tolist()}
             print(f"[probe] path coverage without any force condition {np.round(coverage, 3).tolist()}; share of the steps with force >= {wb['min_force']} N: {np.round(share_pressed, 2).tolist()}", flush=True)
             ok("the eraser follows the path to its end in the step budget", (idx >= last).all(), f"(path done {np.round(idx / last, 2).tolist()} after {k} steps; budget {budget})")

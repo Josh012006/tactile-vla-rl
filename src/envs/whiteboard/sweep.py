@@ -39,3 +39,23 @@ def densify(waypoints: np.ndarray, step: float) -> np.ndarray:
         n = max(int(np.ceil(np.linalg.norm(b - a) / step)), 1)
         out.extend(a + (b - a) * (j / n) for j in range(1, n + 1))
     return np.asarray(out)
+
+
+def plan_sweep(box: Tuple[float, float, float, float], yaw: float, half_size: Tuple[float, float] = (0.03, 0.015), margin: float = 0.015, step: float = 0.006,
+               overlap: float = 0.25) -> Tuple[np.ndarray, str, float]:
+    """The shortest back and forth path for an eraser turned by `yaw` (rad, in the board frame). The rows run along x or along y, whichever leaves the wider footprint across the rows
+    (the pad is 6 x 3 cm: with its long side across the rows a row wipes 6 cm, with the short side 3 cm) and then needs fewer rows. Returns (path (M, 2) m in the board frame,
+    "x" or "y" (the direction of the rows), the pitch between the rows)."""
+    hx, hy = half_size
+    across_x = 2.0 * (hx * abs(np.sin(yaw)) + hy * abs(np.cos(yaw)))          # footprint width in y when the rows run along x
+    across_y = 2.0 * (hx * abs(np.cos(yaw)) + hy * abs(np.sin(yaw)))          # footprint width in x when the rows run along y
+    x0, x1, y0, y1 = box
+    best = []
+    for axis, across in (("x", across_x), ("y", across_y)):
+        pitch = across * (1.0 - overlap)
+        pts = boustrophedon(box if axis == "x" else (y0, y1, x0, x1), pitch, margin)
+        if axis == "y":
+            pts = pts[:, ::-1]                                                  # the rows were planned with x and y swapped
+        best.append((float(np.abs(np.diff(pts, axis=0)).sum()), axis, pitch, pts))
+    length, axis, pitch, pts = min(best, key=lambda b: b[0])
+    return densify(pts, step), axis, pitch
