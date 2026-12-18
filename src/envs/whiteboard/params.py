@@ -3,7 +3,7 @@
 DEFAULTS = {
     "board_size": (0.60, 0.40),          # m (x, y), the board is horizontal on the table: the policy sees it from above and from the side
     "board_thickness": 0.02,
-    "board_mass": 5.0,
+    "board_mass": 20.0,                  # kg: the board is a free body resting on the table (no world joint, see below), heavy so that the eraser's friction (a few N) cannot slide it
     "eraser_mass": 0.1,
     "cell_m": 0.005,                     # side of an ink cell: the resolution of the writing AND of the mesh the cameras see
     "writing_box": (-0.18, 0.18, -0.10, 0.10),     # x0, x1, y0, y1 around the board centre
@@ -15,7 +15,7 @@ DEFAULTS = {
     "board_z": -0.003,                   # m, height of the board's bottom face (measured: the board came to rest there on the table when it was left free)
     "board_pos_noise": 0.0,              # m: FORGE moves the fixed asset at each reset by up to its `fixed_asset_init_pos_noise`; 0 = the board stays where it is
     "render_ink": True,
-    "board_world_joint": True,           # the board USD carries a fixed joint to the world; False = a free body without gravity (debug: the reset of the 17 Dec. 2026 probe never ended with the joint)
+    "board_world_joint": False,          # True = the board USD carries a fixed joint to the world. Measured on 17 Dec. 2026: that joint anchors the board at the WORLD origin in every environment (board at env-frame (-1, 0, 0) and (1, 0, 0)), the reset's IK target is then out of reach and FORGE's `while True` never ends. Keep False
 }
 
 

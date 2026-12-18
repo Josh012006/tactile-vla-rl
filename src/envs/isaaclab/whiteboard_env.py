@@ -42,12 +42,12 @@ def apply_whiteboard_cfg(env_cfg, params: dict, log=print):
         if getattr(asset.spawn, "mass_props", None) is not None:           # FORGE read the *_asset_cfg.mass when its class was defined: set the spawn's copy too
             asset.spawn.mass_props.mass = mass
     # The board must NOT move. FORGE's FixedAsset is a dynamic body (gravity on, 0.05 kg): its own USD keeps it in place, ours did not (first probe, 16 Dec: the board
-    # fell onto the table and no force ever reached the eraser). The board USD now carries a fixed joint to the world (whiteboard_assets.py). Do NOT use Isaac Lab's
+    # fell onto the table and no force ever reached the eraser). The 17 Dec. 2026 probe showed that a world joint in the board USD anchors it at the world origin in every environment, so the board is now a heavy free body resting on the table (`board_world_joint: false`). Do NOT use Isaac Lab's
     # `fix_root_link` here: the second probe showed "Nested articulation roots are not allowed" and the robot and the eraser were no longer found
     # (probable cause: it moves the articulation root to the parent prim, which is the environment prim that contains the robot and the eraser).
     spawn = task.fixed_asset.spawn
-    if getattr(spawn, "rigid_props", None) is not None:
-        spawn.rigid_props.disable_gravity = True
+    if getattr(spawn, "rigid_props", None) is not None and bool(params.get("board_world_joint", False)):
+        spawn.rigid_props.disable_gravity = True            # with the joint only: without it the board rests on the table under its own weight (board_z is where it came to rest)
     x, y, _ = task.fixed_asset.init_state.pos
     task.fixed_asset.init_state.pos = (x, y, float(params["board_z"]))
     noise = float(params["board_pos_noise"])

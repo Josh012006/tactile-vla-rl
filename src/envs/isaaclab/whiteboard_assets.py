@@ -21,7 +21,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUILD_DIR = REPO_ROOT / "third_party" / "whiteboard" / "_build"
-BUILDER_VERSION = 3
+BUILDER_VERSION = 4
 
 PAD_SIZE = (0.06, 0.03, 0.015)          # m, the footprint is what rubs the ink: keep it equal to `eraser_half_size` * 2 of the ink model
 HANDLE_SIZE = (0.025, 0.025, 0.05)      # m, 25 mm: the fingers close on it (FORGE's `held_asset_cfg.diameter` is set to the first value)
@@ -50,15 +50,14 @@ def _root(stage, name, mass):
 
 def _new_stage(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        path.unlink()
+    path.unlink(missing_ok=True)            # two jobs may build the same file at the same time
     stage = Usd.Stage.CreateNew(str(path))
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
     return stage
 
 
-def build_board_usd(path: Path, board_size=(0.60, 0.40), thickness=0.02, mass=5.0, world_joint=True):
+def build_board_usd(path: Path, board_size=(0.60, 0.40), thickness=0.02, mass=20.0, world_joint=False):
     stage = _new_stage(path)
     _root(stage, "board", mass)
     _box(stage, "/board/slab", (board_size[0], board_size[1], thickness), (0.0, 0.0, thickness / 2.0), (0.96, 0.96, 0.96))
@@ -84,7 +83,7 @@ def build_eraser_usd(path: Path, mass=0.1):
 def ensure_whiteboard_usds(params: dict, log=print):
     """(board_usd, eraser_usd). `params`: board_size (m, 2), board_thickness, board_mass, eraser_mass (the `whiteboard:` block of the task YAML)."""
     key = {"v": BUILDER_VERSION, "board": [float(v) for v in params["board_size"]], "thickness": float(params["board_thickness"]),
-           "board_mass": float(params["board_mass"]), "world_joint": bool(params.get("board_world_joint", True)), "eraser_mass": float(params["eraser_mass"]), "pad": PAD_SIZE, "handle": HANDLE_SIZE}
+           "board_mass": float(params["board_mass"]), "world_joint": bool(params.get("board_world_joint", False)), "eraser_mass": float(params["eraser_mass"]), "pad": PAD_SIZE, "handle": HANDLE_SIZE}
     board, eraser, stamp = BUILD_DIR / "board.usda", BUILD_DIR / "eraser.usda", BUILD_DIR / "stamp.json"
     if board.exists() and eraser.exists() and stamp.exists() and json.loads(stamp.read_text()) == json.loads(json.dumps(key)):
         return board, eraser
