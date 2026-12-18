@@ -32,6 +32,8 @@ def main():
     args = parser.parse_args()
     args.headless, args.enable_cameras = True, True
     app = AppLauncher(args).app
+    import faulthandler
+    faulthandler.dump_traceback_later(240, repeat=True, file=sys.__stderr__)          # a stuck run prints where every thread is, every 4 minutes
 
     import numpy as np
     import torch
@@ -68,7 +70,9 @@ def main():
     thickness = float(wb["board_thickness"])
 
     # ---- 1. geometry --------------------------------------------------------------------------------------------------
+    print("[probe] reset ...", flush=True)
     sim.reset(args.seed)
+    print("[probe] reset done", flush=True)
     board = np_(env._fixed_asset.data.root_pos_w - env.scene.env_origins)
     eraser = np_(env._held_asset.data.root_pos_w - env.scene.env_origins)
     tip = np_(env.fingertip_midpoint_pos)
