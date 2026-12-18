@@ -108,7 +108,7 @@ whiteboard:
   strokes: [4, 7]                        # number of strokes per episode (drawn from the seed)
   pen_width_m: 0.012
   cell_m: 0.005                          # resolution of the writing (and of the mesh the cameras see)
-  min_force: 5.0                         # N: normal force from which the eraser rubs  -- PROVISIONAL
+  min_force: 3.0                         # N: normal force from which the eraser rubs (3 N since 18 Dec. 2026: while moving the arm gave 2.4 to 4 N, 5 N erased only in spikes)  -- PROVISIONAL
   success_erased_fraction: 0.90          # share of the writing erased from which an episode counts as a success (agreed with the group on 17 Dec. 2026; the RL signal and the reported share are continuous)
   hand_init_height: 0.07                 # m, fingertip above the board's top face at reset (the pad starts about 3 cm above it)
   board_z: -0.003                        # m, bottom face of the board (where it rested on the table when it was left free)

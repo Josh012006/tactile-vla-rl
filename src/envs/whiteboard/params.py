@@ -9,7 +9,7 @@ DEFAULTS = {
     "writing_box": (-0.18, 0.18, -0.10, 0.10),     # x0, x1, y0, y1 around the board centre
     "pen_width_m": 0.012,
     "strokes": (4, 7),
-    "min_force": 5.0,                    # N, normal force under which the eraser does not rub (PROVISIONAL, to tune with the demos)
+    "min_force": 3.0,                    # N, normal force under which the eraser does not rub (set to 3 N by Josué on 18 Dec. 2026: the arm only gave 2.4 to 4 N while moving; PROVISIONAL, to tune with the demos)
     "success_erased_fraction": 0.90,     # agreed with the group on 17 Dec. 2026: only the success flag (and the success rate); the RL signal and the reported share erased are continuous
     "hand_init_height": 0.07,            # m above the board's top face, the fingertip at reset (FORGE's PegInsert value: 0.047 -> the pad would start 7 mm above the board)
     "board_z": -0.003,                   # m, height of the board's bottom face (measured: the board came to rest there on the table when it was left free)

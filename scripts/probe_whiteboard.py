@@ -8,7 +8,12 @@ Stages (each prints what to look at; the whole run is about 5 minutes after the 
   1. geometry   Reset: where are the board, the eraser, the fingertip? Is the eraser held (finger width, taxel forces)? Does the pad start above the board?
                 Images of the exterior and wrist cameras (does the writing show? does it have the right orientation?).
   2. contact    The fingertip goes down in 4 mm steps until the board pushes back: the normal force appears, the board does not sink, the eraser does not slip.
-  3. sweep      A scripted boustrophedon with a light push: the erased fraction must rise towards 1 and the cameras must show the writing disappearing.
+  3. sweep      A scripted boustrophedon with a push proportional to the missing force: the erased fraction must rise towards 1 and the cameras must show the writing disappearing.
+                A second ink board follows the same path WITHOUT any force condition: it says whether the path covers the writing (geometry) apart from whether the pressure was enough.
+  4. episode    (--stage episode, after 1-3) The same sweep through the VectorEnvManager, the code the env server runs: every answer carries `progress`, the 90 % success only sets the flag
+                (`end_on_success: false`), and the episode ends `terminated` only on a clean board.
+Other stage: --stage pattern  Reset, then an asymmetric "L" is written in place of the strokes (vertical bar on the left, foot to the right, in the BOARD frame): the images say whether the cameras
+                see the writing with the orientation of the ink model (the L must read as an L from the exterior camera, and the wrist camera sees it turned the way the hand is).
 Output: reports/probe_whiteboard/<tag>/*.png and summary.json. The exit code is 0 when the checks printed as OK all hold.
 """
 import argparse
@@ -26,7 +31,7 @@ def main():
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--num-envs", type=int, default=2)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--stage", choices=["geometry", "contact", "sweep"], default="sweep", help="last stage to run")
+    parser.add_argument("--stage", choices=["geometry", "pattern", "contact", "sweep", "episode"], default="sweep", help="last stage to run (pattern: only the orientation check)")
     parser.add_argument("--tag", default="probe")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
@@ -91,7 +96,24 @@ def main():
     ok("the pad starts above the board", (clearance > 0.005).all(), f"(clearance {np.round(clearance * 1000, 1).tolist()} mm)")
     ok("the eraser is in the gripper", (np.abs(eraser[:, :2] - tip[:, :2]).max() < 0.03) and (width < 0.035).all(), f"(xy distance to the fingertip {np.abs(eraser[:, :2] - tip[:, :2]).max() * 1000:.1f} mm)")
     ok("the writing exists", (env.ink.initial_cells > 50).all(), f"({env.ink.initial_cells.tolist()} cells)")
-    if args.stage != "geometry":
+    if args.stage == "pattern":
+        # ---- orientation check: an "L" drawn in the board frame (x right, y up, row 0 at the bottom) ------------------------------------------------------------------
+        mask = (env.ink.cell_x >= -0.12) & (env.ink.cell_x <= -0.10) & (env.ink.cell_y >= -0.08) & (env.ink.cell_y <= 0.08)          # the vertical bar, on the left
+        mask |= (env.ink.cell_y >= -0.08) & (env.ink.cell_y <= -0.06) & (env.ink.cell_x >= -0.12) & (env.ink.cell_x <= 0.02)         # the foot, towards the right
+        env.ink.ink[:] = mask[None]
+        env.ink.initial_cells[:] = int(mask.sum())
+        env._render_ink()
+        for _ in range(3):
+            sim.step_physics(sim.hold_actions())              # the cameras render what was written into the meshes
+        save(sim, "1_pattern_L")
+        Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "1_pattern_L_ink_model.png")
+        print("[probe] pattern: look at 1_pattern_L_ext.png (an L, vertical bar on the LEFT, foot towards the RIGHT, seen from the front of the board) and 1_pattern_L_wrist.png; "
+              "1_pattern_L_ink_model.png is the model's own picture (the same L)", flush=True)
+        (out / "summary.json").write_text(json.dumps({"checks": checks, **summary}, indent=1))
+        print(f"[probe] summary and images in {out}  ({sum(checks.values())}/{len(checks)} checks OK)", flush=True)
+        sys.stdout.flush()
+        os._exit(0 if all(checks.values()) else 1)
+    if args.stage not in ("geometry", "pattern"):
         # ---- 2. contact -------------------------------------------------------------------------------------------------
         def arm_action(delta):
             ik = sim._ik_joint_target(delta, np_(env.fingertip_midpoint_quat))
@@ -116,7 +138,7 @@ def main():
         print(f"[probe] contact after {steps_down} steps: normal force {force_seen.round(2).tolist()} N, board sank {((z_before - board_now[:, 2]) * 1000).round(3).tolist()} mm", flush=True)
         ok("a normal force appears", (force_seen > float(wb["min_force"])).all(), f"({force_seen.round(1).tolist()} N)")
         ok("the board does not sink", np.abs(z_before - board_now[:, 2]).max() < 0.002)
-        if args.stage == "sweep":
+        if args.stage in ("sweep", "episode"):
             # ---- 3. sweep -----------------------------------------------------------------------------------------------
             fraction_start = env.erased_fraction().copy()
             box = tuple(wb["writing_box"])
@@ -128,18 +150,22 @@ def main():
             Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_start_env0.png")
             snaps = {len(path) // 4: "3_sweep_25", len(path) // 2: "3_sweep_50", 3 * len(path) // 4: "3_sweep_75"}
             fractions, forces = [], []
+            from src.envs.whiteboard.ink import InkBoard
+            shadow = InkBoard(env.num_envs, env.ink.board_size, env.ink.cell_m, env.ink.writing_box, env.ink.pen_width_m, env.ink.strokes, env.ink.eraser_half_size, min_force=0.0)
+            shadow.ink, shadow.initial_cells = env.ink.ink.copy(), env.ink.initial_cells.copy()          # the same writing, erased by the path alone, whatever the force
             for k, wp in enumerate(path):
                 pos, _ = env._eraser_pose_in_board()
                 delta = np.zeros((env.num_envs, 3), dtype=np.float32)
                 delta[:, :2] = np.clip(wp[None, :] - pos, -0.012, 0.012)
                 f = np_(env.last_normal_force)
-                # Each control step aims at a point BELOW where the fingertip is, and the arm's PD turns that offset into a force: measured on 17 Dec. 2026, 4 mm below gave 5.8 N
-                # (about 1.45 N per mm), so a fixed 1.5 mm offset only ever gave 1 to 3 N, under the 5 N the eraser needs to rub. The offset is now proportional to the missing force.
-                delta[:, 2] = np.clip(-(12.0 - f) * 0.001, -0.008, 0.004)          # about 7 N at equilibrium
+                # Each control step aims at a point BELOW where the fingertip is, and the arm's PD turns that offset into a force. At rest 4 mm gave 5.8 N (about 1.45 N per mm), but while
+                # moving a capped 8 mm offset only gave 1 to 4 N (18 Dec. 2026, probe 7). The offset is proportional to the missing force and may now reach 15 mm.
+                delta[:, 2] = np.clip(-(10.0 - f) * 0.0015, -0.015, 0.004)
                 ik = sim._ik_joint_target(delta, quat)
                 action = sim.hold_actions().copy()
                 action[:, :7] = ik["q_target"]
                 sim.step_physics(action)
+                shadow.erase(*env._eraser_pose_in_board(), np.full(env.num_envs, 99.0))
                 fractions.append(env.erased_fraction().copy())
                 forces.append(np_(env.last_normal_force).copy())
                 if k % 25 == 0:
@@ -149,12 +175,44 @@ def main():
             save(sim, "3_sweep_end")
             Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_env0.png")
             final = fractions[-1]
+            coverage = shadow.erased_fraction()
+            share_pressed = (np.array(forces) >= float(wb["min_force"])).mean(axis=0)
             summary["sweep"] = {"steps": len(path), "erased_start": fraction_start.tolist(), "erased_end": final.tolist(), "mean_force_N": np.mean(forces, axis=0).tolist(),
-                                "max_force_N": np.max(forces, axis=0).tolist()}
-            ok("the sweep erases most of the writing", (final > 0.8).all(), f"(erased {np.round(final, 3).tolist()}; if low: yaw, pressure or min_force)")
+                                "max_force_N": np.max(forces, axis=0).tolist(), "path_coverage_without_force": coverage.tolist(), "share_of_steps_pressing": share_pressed.tolist()}
+            print(f"[probe] path coverage without any force condition {np.round(coverage, 3).tolist()}; share of the steps with force >= {wb['min_force']} N: {np.round(share_pressed, 2).tolist()}", flush=True)
+            ok("the path covers the writing (geometry, force ignored)", (coverage > 0.95).all(), f"(covered {np.round(coverage, 3).tolist()}; if low: rows, margin, yaw)")
+            ok("the sweep erases most of the writing", (final > 0.8).all(), f"(erased {np.round(final, 3).tolist()}; if low while the path covers it: the pressure)")
             ok("the erased fraction never decreases", all((b >= a - 1e-9).all() for a, b in zip(fractions[:-1], fractions[1:])))
             ok("the board did not move during the sweep", np.abs(np_(env._fixed_asset.data.root_pos_w - env.scene.env_origins) - board).max() < 0.001)
             ok("the pressure stays reasonable", np.max(forces) < 60.0, f"(max {np.max(forces):.1f} N)")
+    if args.stage == "episode":
+        # ---- 4. episode through the manager (what the env server runs) -------------------------------------------------------------------------------------------------
+        from src.envs.episode_manager import VectorEnvManager
+        end_on_success = bool(cfg.get("end_on_success", True))
+        mgr = VectorEnvManager(sim, max_steps=int(cfg["max_steps_per_episode"]), success_hold_steps=int(cfg.get("success_hold_steps", 1)), auto_reset=False, end_on_success=end_on_success)
+        threshold = float(wb["success_erased_fraction"])
+        res = P.StepResult.from_wire(mgr.reset(seed=args.seed))
+        ok("the first answer carries the progress", res.progress is not None and res.progress.shape == (env.num_envs,) and (res.progress == 0).all(), f"({None if res.progress is None else res.progress.tolist()})")
+        res = P.StepResult.from_wire(mgr.step(sim.hold_actions()))
+        ok("an answer carries the progress, equal to the env's erased fraction", res.progress is not None and np.abs(res.progress - env.erased_fraction()).max() < 1e-6)
+        ok("nothing ends or succeeds on an untouched board", not res.terminated.any() and not res.success.any() and res.acting.all())
+        # leave 8 % of the ink in environment 0 and 1 (erased 0.92: past the 90 % threshold, board not clean)
+        for i in range(env.num_envs):
+            cells = np.argwhere(env.ink.ink[i])
+            keep = cells[: max(1, int(0.08 * env.ink.initial_cells[i]))]
+            env.ink.ink[i][:] = False
+            env.ink.ink[i][keep[:, 0], keep[:, 1]] = True
+        res = P.StepResult.from_wire(mgr.step(sim.hold_actions()))
+        print(f"[probe] episode: progress {np.round(res.progress, 3).tolist()} success {res.success.tolist()} terminated {res.terminated.tolist()} acting {res.acting.tolist()}", flush=True)
+        ok(f"past {threshold:.0%} the success flag is set", (res.progress >= threshold).all() and res.success.all(), f"(progress {np.round(res.progress, 3).tolist()})")
+        ok("the episode " + ("does not end there (end_on_success: false)" if not end_on_success else "ends there (end_on_success: true)"), bool(res.terminated.all()) == end_on_success)
+        if not end_on_success:
+            env.ink.ink[0][:] = False                                     # environment 0 becomes clean, environment 1 keeps its 8 %
+            res = P.StepResult.from_wire(mgr.step(sim.hold_actions()))
+            print(f"[probe] episode: progress {np.round(res.progress, 3).tolist()} success {res.success.tolist()} terminated {res.terminated.tolist()} acting {res.acting.tolist()}", flush=True)
+            ok("a clean board ends the episode (terminated) and the other one goes on", res.terminated.tolist() == [True] + [False] * (env.num_envs - 1) and abs(float(res.progress[0]) - 1.0) < 1e-6)
+            res = P.StepResult.from_wire(mgr.step(sim.hold_actions()))
+            ok("the ended environment is held, the other one still acts", res.acting.tolist() == [False] + [True] * (env.num_envs - 1))
     (out / "summary.json").write_text(json.dumps({"checks": checks, **summary}, indent=1))
     print(f"[probe] summary and images in {out}  ({sum(checks.values())}/{len(checks)} checks OK)", flush=True)
     sys.stdout.flush()
