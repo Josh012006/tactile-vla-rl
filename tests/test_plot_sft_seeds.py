@@ -378,3 +378,19 @@ def test_the_default_view_with_a_cnn_only_labels_its_pattern_cnn_and_keeps_the_b
     assert [h.get_label() for h in PS.touch_handles(curves)] == ["no touch", "E1 taxels + force (CNN)"]
     assert PS.main(["--runs-root", str(encoder_root), "--out", str(tmp_path / "o"), "--glob", "gear_mesh_pi05_lora_teleop_seed*", "gear_mesh_pi05_lora_teleop_cnn_taxels_force_seed*",
                     "--formats", "png"]) == 0
+
+
+def test_a_palette_gives_the_touch_variants_shades_of_one_colour_and_the_baseline_stays_grey(encoder_root, tmp_path):
+    runs, _ = PS.find_runs(encoder_root, ["*_pi05_lora_teleop_seed*", "*_pi05_lora_teleop_cnn_taxels_force_seed*", "*_pi05_lora_teleop_cnn_taxels_seed*"])
+    curves = PS.build_curves(runs, [42, 43, 44], "eval_500", N, [])
+    assert PS.colors_for(curves, "touch") == {None: "#525863", "taxels_force": "#1F5FBF", "taxels": "#2A9D8F"}              # default palette: the colours of the slides
+    rose = PS.colors_for(curves, "touch", "rose")
+    assert rose == {None: "#525863", "taxels_force": PS.TOUCH_PALETTES["rose"]["taxels_force"], "taxels": PS.TOUCH_PALETTES["rose"]["taxels"]}
+    assert len({v for p in PS.TOUCH_PALETTES.values() for v in p.values()}) == 1 + 3 * 3                                  # one grey, then 3 colours in each of the 3 palettes
+    for name in ("blue", "rose"):
+        out = tmp_path / name
+        assert PS.main(["--runs-root", str(encoder_root), "--out", str(out), "--color-by", "touch", "--palette", name, "--formats", "png",
+                        "--glob", "*_pi05_lora_teleop_seed*", "*_pi05_lora_teleop_cnn_taxels_force_seed*", "*_pi05_lora_teleop_cnn_taxels_seed*"]) == 0
+        assert (out / "overview.png").stat().st_size > 5000
+    with pytest.raises(SystemExit):
+        PS.main(["--runs-root", str(encoder_root), "--out", str(tmp_path / "x"), "--palette", "rose"])                    # a palette only goes with --color-by touch

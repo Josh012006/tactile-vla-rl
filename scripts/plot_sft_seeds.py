@@ -27,6 +27,7 @@ demos type with and without touch, e.g.
 `--every 400` keeps the checkpoints that are a multiple of 400 (the grid of the touch evaluations), so that every curve has its points at the same iterations.
 `--color-by touch` is the other view, for the runs of ONE demos type (teleop): no touch, E1, E2 and E3 on the same panel, one colour per variant as on the slides (no touch grey dashed, E1 blue, E2 teal,
 E3 orange), e.g. --glob 'nut_thread_pi05_lora_teleop_seed4[234]' 'nut_thread_pi05_lora_teleop_taxels_force_seed4[234]' 'nut_thread_pi05_lora_teleop_taxels_seed4[234]' 'nut_thread_pi05_lora_teleop_force_seed4[234]'.
+With `--palette blue` (MLP runs) or `--palette rose` (CNN runs) E1, E2 and E3 are three shades of that colour (dark to light) instead: the MLP and the CNN each get their own figure in the same colour family.
 
 CNN runs. `<demos>_cnn_<touch>` (e.g. `nut_thread_pi05_lora_teleop_cnn_taxels_force`, scripts/study configs `touch_cnn/`) is the touch run with the CNN encoder; `<demos>_<touch>` is the MLP (the default encoder), `<demos>` has
 no touch. `--color-by encoder` compares them: one panel per (task, model, demos type) holding up to three curves, one colour per encoder (no touch = base grey, MLP blue, CNN red), the touch code (E1/E2/E3) as the
@@ -77,6 +78,10 @@ TOUCH_LABEL = {None: "no touch", "taxels_force": "E1 taxels + force", "taxels": 
 TOUCH_STYLE = {None: ("-", "o", None), "taxels_force": ("--", "s", "///"), "taxels": ("-.", "^", "\\\\\\"), "force": (":", "D", "xxx")}
 # --color-by touch (the runs of ONE demos type, e.g. teleop, with and without each touch variant): one colour per touch variant, as on the slides; no touch is the dashed grey line.
 TOUCH_COLOR = {None: "#525863", "taxels_force": "#1F5FBF", "taxels": "#2A9D8F", "force": "#E27415"}
+# --palette (with --color-by touch): `slides` = TOUCH_COLOR; `blue` = three blues (the MLP runs), `rose` = three roses (the CNN runs, the colour of --color-by encoder), dark -> light for E1, E2, E3. No touch stays grey dashed.
+TOUCH_PALETTES = {"slides": TOUCH_COLOR,
+                  "blue": {None: "#525863", "taxels_force": "#123F8C", "taxels": "#3A7BD5", "force": "#86B6F2"},
+                  "rose": {None: "#525863", "taxels_force": "#9B1F3D", "taxels": "#D1495B", "force": "#F0929F"}}
 # --color-by encoder (the runs of ONE demos type: no touch = "base", touch with the MLP encoder, touch with the CNN encoder): one colour per encoder, the touch code stays a pattern.
 # A run name carries the encoder before the touch code: `<demos>_cnn_<touch>` is the CNN, `<demos>_<touch>` the MLP (the default encoder), `<demos>` has no touch.
 ENCODER_ORDER = [None, "mlp", "cnn"]
@@ -286,12 +291,12 @@ def group_panels(curves: Sequence[Curve], color_by: str = "demos") -> List[Tuple
     return [(k, sorted(panels[k], key=lambda c: order_key_demos(c.demos))) for k in sorted(panels, key=order_key_panel)]
 
 
-def colors_for(curves: Sequence[Curve], color_by: str = "demos") -> Dict[Optional[str], str]:
+def colors_for(curves: Sequence[Curve], color_by: str = "demos", palette: str = "slides") -> Dict[Optional[str], str]:
     """color_by `demos`: demos type (without its touch suffix: a touch run has the colour of its baseline) -> colour: the fixed ones for teleop / noisy / scripted, then the fallbacks in order for any other.
-    color_by `touch`: touch variant (None, taxels_force, taxels, force) -> its colour, for the variants that the curves have.
+    color_by `touch`: touch variant (None, taxels_force, taxels, force) -> its colour (of `palette`: slides, blue or rose), for the variants that the curves have.
     color_by `encoder`: encoder (None = base, mlp, cnn) -> its colour, for the encoders that the curves have."""
     if color_by == "touch":
-        return {t: TOUCH_COLOR[t] for t in TOUCH_ORDER if any(c.touch == t for c in curves)}
+        return {t: TOUCH_PALETTES[palette][t] for t in TOUCH_ORDER if any(c.touch == t for c in curves)}
     if color_by == "encoder":
         return {e: ENCODER_COLOR[e] for e in ENCODER_ORDER if any(c.encoder == e for c in curves)}
     colors: Dict[str, str] = {}
@@ -436,7 +441,7 @@ def default_title(curves: Sequence[Curve], seeds: Sequence[int], n: int) -> str:
             f"band = ±1 SE across seeds, {n} episodes per checkpoint")
 
 
-def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float], color_by: str = "demos"):
+def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float], color_by: str = "demos", palette: str = "slides"):
     """One panel per (task, model), at most 3 per row; one coloured curve per demos type (color_by `touch`: per touch variant): the mean and its band."""
     plt = pyplot()
     from matplotlib.lines import Line2D
@@ -444,7 +449,7 @@ def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float], 
     panels = group_panels(curves, color_by)
     cols = min(3, len(panels))
     rows = math.ceil(len(panels) / cols)
-    colors = colors_for(curves, color_by)
+    colors = colors_for(curves, color_by, palette)
     ylim = y_limit(curves, ymax)
     with rc_context():
         fig, axes = plt.subplots(rows, cols, figsize=(5.4 * cols, 4.3 * rows + 0.9), squeeze=False, sharey=True)
@@ -470,13 +475,13 @@ def figure_overview(curves: Sequence[Curve], title: str, ymax: Optional[float], 
     return fig
 
 
-def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float], color_by: str = "demos"):
+def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float], color_by: str = "demos", palette: str = "slides"):
     """One panel per configuration (rows = (task, model), columns = demos): every seed, the mean and the band."""
     plt = pyplot()
     from matplotlib.lines import Line2D
     panels = group_panels(curves, color_by)
     cols = max(len(g) for _, g in panels)
-    colors = colors_for(curves, color_by)
+    colors = colors_for(curves, color_by, palette)
     ylim = y_limit(curves, ymax)
     with rc_context():
         fig, axes = plt.subplots(len(panels), cols, figsize=(4.4 * cols, 3.5 * len(panels) + 0.9), squeeze=False, sharey=True)
@@ -499,11 +504,11 @@ def figure_per_config(curves: Sequence[Curve], title: str, ymax: Optional[float]
     return fig
 
 
-def figure_anatomy(c: Curve, step: int, color_by: str = "demos"):
+def figure_anatomy(c: Curve, step: int, color_by: str = "demos", palette: str = "slides"):
     """How the point of configuration `c` at checkpoint `step` is made: the seeds' success rates, their mean with +-1 SE, and the 95 % interval."""
     plt = pyplot()
     j = c.steps.index(step)
-    color = color_of(c, colors_for([c], color_by), color_by)
+    color = color_of(c, colors_for([c], color_by, palette), color_by)
     values = 100 * c.p[:, j]
     mean, se, ci = 100 * c.mean[j], 100 * c.se[j], 100 * c.ci95[j]
     with rc_context():
@@ -586,6 +591,8 @@ def main(argv=None) -> int:
     ap.add_argument("--color-by", choices=COLOR_BY, default="demos", help="`demos` (default): one colour per demos type, a touch run with the colour of its baseline and its own pattern; "
                     "`touch`: one colour per touch variant (no touch grey dashed, E1 blue, E2 teal, E3 orange), for the runs of ONE demos type, e.g. teleop; "
                     "`encoder`: one colour per encoder (no touch grey, MLP blue, CNN red), one panel per (task, model, demos type) with its base, MLP and CNN curves, the touch code as a pattern")
+    ap.add_argument("--palette", choices=list(TOUCH_PALETTES), default="slides", help="with `--color-by touch`: `slides` (default: E1 blue, E2 teal, E3 orange), `blue` (three blues, for the MLP runs) "
+                    "or `rose` (three roses, for the CNN runs); E1 is the darkest, E3 the lightest, no touch stays grey dashed")
     ap.add_argument("--every", type=int, metavar="N", help="keep only the checkpoints that are a multiple of N (400: the grid of the touch evaluations; default: all)")
     ap.add_argument("--ymax", type=float, metavar="PERCENT", help="top of the y axis in % (default: the highest value drawn, rounded up to the next 10)")
     ap.add_argument("--anatomy-step", type=int, nargs="+", metavar="STEP", help="also draw how the point of this checkpoint is made, one figure per configuration (anatomy_<config>_<step>)")
@@ -623,6 +630,8 @@ def main(argv=None) -> int:
         print(f"note: {note}")
     if not curves:
         raise SystemExit(f"nothing to plot: no configuration has a checkpoint complete for seeds {seeds} in {args.eval_subdir} with {args.n_episodes} episodes")
+    if args.palette != "slides" and args.color_by != "touch":
+        raise SystemExit("--palette only goes with --color-by touch")
     if args.color_by == "touch":
         check_color_by_touch(curves)
     elif args.color_by == "encoder":
@@ -641,11 +650,11 @@ def main(argv=None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     title = args.title or default_title(curves, seeds, args.n_episodes)
     written: List[Path] = []
-    written += save_figure(figure_overview(curves, title, args.ymax, args.color_by), out_dir, "overview", args.formats)
-    written += save_figure(figure_per_config(curves, title, args.ymax, args.color_by), out_dir, "per_config", args.formats)
+    written += save_figure(figure_overview(curves, title, args.ymax, args.color_by, args.palette), out_dir, "overview", args.formats)
+    written += save_figure(figure_per_config(curves, title, args.ymax, args.color_by, args.palette), out_dir, "per_config", args.formats)
     for c in curves:
         for t in anatomy_steps:
-            written += save_figure(figure_anatomy(c, t, args.color_by), out_dir, f"anatomy_{c.name}_{t}", args.formats)
+            written += save_figure(figure_anatomy(c, t, args.color_by, args.palette), out_dir, f"anatomy_{c.name}_{t}", args.formats)
     (out_dir / "curves.json").write_text(json.dumps(curves_payload(curves, args.eval_subdir, args.n_episodes), indent=2))
     (out_dir / "table.md").write_text(table_markdown(curves))
     written += [out_dir / "curves.json", out_dir / "table.md"]
