@@ -33,7 +33,7 @@ def main():
     args.headless, args.enable_cameras = True, True
     app = AppLauncher(args).app
     import faulthandler
-    faulthandler.dump_traceback_later(240, repeat=True, file=sys.__stderr__)          # a stuck run prints where every thread is, every 4 minutes
+    faulthandler.dump_traceback_later(1200, file=sys.__stderr__)          # a run still going after 20 minutes prints where every thread is (once)
 
     import numpy as np
     import torch
@@ -133,7 +133,9 @@ def main():
                 delta = np.zeros((env.num_envs, 3), dtype=np.float32)
                 delta[:, :2] = np.clip(wp[None, :] - pos, -0.012, 0.012)
                 f = np_(env.last_normal_force)
-                delta[:, 2] = np.where(f < 8.0, -0.0015, np.where(f > 25.0, 0.0015, 0.0))          # a light, bounded push
+                # Each control step aims at a point BELOW where the fingertip is, and the arm's PD turns that offset into a force: measured on 17 Dec. 2026, 4 mm below gave 5.8 N
+                # (about 1.45 N per mm), so a fixed 1.5 mm offset only ever gave 1 to 3 N, under the 5 N the eraser needs to rub. The offset is now proportional to the missing force.
+                delta[:, 2] = np.clip(-(12.0 - f) * 0.001, -0.008, 0.004)          # about 7 N at equilibrium
                 ik = sim._ik_joint_target(delta, quat)
                 action = sim.hold_actions().copy()
                 action[:, :7] = ik["q_target"]
