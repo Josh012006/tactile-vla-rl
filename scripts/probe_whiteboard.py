@@ -146,22 +146,32 @@ def main():
             yaw = env._eraser_pose_in_board()[1]
             half_y = (0.03 * np.abs(np.sin(yaw)) + 0.015 * np.abs(np.cos(yaw))).max()          # widest footprint across the rows, over the environments
             path = densify(boustrophedon(box, row_pitch(half_y, 0.25), margin=0.03), 0.006)
-            print(f"[probe] sweep: {len(path)} control steps, rows {row_pitch(half_y, 0.25) * 1000:.0f} mm apart (eraser yaw {np.degrees(yaw).round(0).tolist()} deg)", flush=True)
+            print(f"[probe] sweep: path of {len(path)} points, rows {row_pitch(half_y, 0.25) * 1000:.0f} mm apart (eraser yaw {np.degrees(yaw).round(0).tolist()} deg)", flush=True)
             Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_start_env0.png")
-            snaps = {len(path) // 4: "3_sweep_25", len(path) // 2: "3_sweep_50", 3 * len(path) // 4: "3_sweep_75"}
+            snaps = {0.25: "3_sweep_25", 0.5: "3_sweep_50", 0.75: "3_sweep_75"}               # taken when the slowest environment has done this share of the path
             fractions, forces, trace = [], [], []                  # trace: per step, the eraser position and the waypoint it aims at, in the board frame (m), for env 0 and 1
             from src.envs.whiteboard.ink import InkBoard
             shadow = InkBoard(env.num_envs, env.ink.board_size, env.ink.cell_m, env.ink.writing_box, env.ink.pen_width_m, env.ink.strokes, env.ink.eraser_half_size, min_force=0.0)
             shadow.ink, shadow.initial_cells = env.ink.ink.copy(), env.ink.initial_cells.copy()          # the same writing, erased by the path alone, whatever the force
-            for k, wp in enumerate(path):
+            # The aimed point is NOT tied to the clock: it moves along the path only when the eraser has reached the previous one (18 Dec. 2026, probe 9: tied to the clock the eraser,
+            # slowed down by friction to 1 to 3 mm per step against the 6 mm of the path, fell up to 30 cm behind and cut across the rows, skipping half of the writing).
+            n_env, last = env.num_envs, len(path) - 1
+            idx = np.zeros(n_env, dtype=int)
+            tol, look, budget = 0.012, 3, 1500
+            k = 0
+            while k < budget and not (idx >= last).all():
                 pos, _ = env._eraser_pose_in_board()
-                delta = np.zeros((env.num_envs, 3), dtype=np.float32)
-                delta[:, :2] = np.clip(wp[None, :] - pos, -0.012, 0.012)
+                for i in range(n_env):
+                    while idx[i] < last and np.linalg.norm(path[idx[i]] - pos[i]) < tol:
+                        idx[i] += 1
+                wp = path[np.minimum(idx + look, last)]                 # (N, 2): one aimed point per environment
+                delta = np.zeros((n_env, 3), dtype=np.float32)
+                delta[:, :2] = np.clip(wp - pos, -0.02, 0.02)
                 f = np_(env.last_normal_force)
-                trace.append(np.concatenate([pos.ravel(), np.tile(wp, env.num_envs), f]))
+                trace.append(np.concatenate([pos.ravel(), wp.ravel(), f]))
                 # Each control step aims at a point BELOW where the fingertip is, and the arm's PD turns that offset into a force. At rest 4 mm gave 5.8 N (about 1.45 N per mm), but while
-                # moving a capped 8 mm offset only gave 1 to 4 N (18 Dec. 2026, probe 7). The offset is proportional to the missing force and may now reach 15 mm.
-                delta[:, 2] = np.clip(-(10.0 - f) * 0.0015, -0.015, 0.004)
+                # moving a capped 8 mm offset only gave 1 to 4 N (probe 7), and 15 mm gave spikes up to 16 N that slowed the hand by friction (probe 9). The offset is proportional to the missing force, capped at 12 mm.
+                delta[:, 2] = np.clip(-(6.0 - f) * 0.0015, -0.012, 0.004)         # aims at 6 N: enough over the 3 N threshold without the friction of 10 N and more
                 ik = sim._ik_joint_target(delta, quat)
                 action = sim.hold_actions().copy()
                 action[:, :7] = ik["q_target"]
@@ -169,11 +179,12 @@ def main():
                 shadow.erase(*env._eraser_pose_in_board(), np.full(env.num_envs, 99.0))
                 fractions.append(env.erased_fraction().copy())
                 forces.append(np_(env.last_normal_force).copy())
-                if k % 25 == 0:
-                    lag = np.linalg.norm(wp[None, :] - pos, axis=1) * 1000
-                    print(f"[probe]   step {k:4d}  erased {np.round(fractions[-1], 3).tolist()}  force {np.round(forces[-1], 1).tolist()} N  eraser {np.round(pos * 1000).tolist()} mm  aims {np.round(wp * 1000).tolist()} mm  lag {np.round(lag, 0).tolist()} mm", flush=True)
-                if k in snaps:
-                    save(sim, snaps[k])
+                k += 1
+                if (k - 1) % 25 == 0:
+                    lag = np.linalg.norm(wp - pos, axis=1) * 1000
+                    print(f"[probe]   step {k - 1:4d}  path {np.round(idx / last, 2).tolist()}  erased {np.round(fractions[-1], 3).tolist()}  force {np.round(forces[-1], 1).tolist()} N  eraser {np.round(pos * 1000).tolist()} mm  lag {np.round(lag, 0).tolist()} mm", flush=True)
+                for share in [q for q in snaps if idx.min() / last >= q]:
+                    save(sim, snaps.pop(share))
             save(sim, "3_sweep_end")
             Image.fromarray(env.ink.image()[0][::-1]).resize((env.ink.cols * 3, env.ink.rows * 3), Image.NEAREST).save(out / "3_ink_model_env0.png")
             final = fractions[-1]
@@ -197,9 +208,11 @@ def main():
                 print(f"[probe] trajectory plot skipped: {exc}", flush=True)
             coverage = shadow.erased_fraction()
             share_pressed = (np.array(forces) >= float(wb["min_force"])).mean(axis=0)
-            summary["sweep"] = {"steps": len(path), "erased_start": fraction_start.tolist(), "erased_end": final.tolist(), "mean_force_N": np.mean(forces, axis=0).tolist(),
+            summary["sweep"] = {"steps": k, "path_points": len(path), "path_reached": (idx / last).tolist(), "erased_start": fraction_start.tolist(), "erased_end": final.tolist(), "mean_force_N": np.mean(forces, axis=0).tolist(),
                                 "max_force_N": np.max(forces, axis=0).tolist(), "path_coverage_without_force": coverage.tolist(), "share_of_steps_pressing": share_pressed.tolist()}
             print(f"[probe] path coverage without any force condition {np.round(coverage, 3).tolist()}; share of the steps with force >= {wb['min_force']} N: {np.round(share_pressed, 2).tolist()}", flush=True)
+            ok("the eraser follows the path to its end in the step budget", (idx >= last).all(), f"(path done {np.round(idx / last, 2).tolist()} after {k} steps; budget {budget})")
+            print(f"[probe] the sweep took {k} control steps ({k / 15.0:.0f} s at 15 Hz); max_steps_per_episode is {cfg['max_steps_per_episode']}", flush=True)
             ok("the path covers the writing (geometry, force ignored)", (coverage > 0.95).all(), f"(covered {np.round(coverage, 3).tolist()}; if low: rows, margin, yaw)")
             ok("the sweep erases most of the writing", (final > 0.8).all(), f"(erased {np.round(final, 3).tolist()}; if low while the path covers it: the pressure)")
             ok("the erased fraction never decreases", all((b >= a - 1e-9).all() for a, b in zip(fractions[:-1], fractions[1:])))
