@@ -322,7 +322,7 @@ class ForgeSim:
         if kind == "joint_names":
             return list(env._robot.data.joint_names)
         if kind == "robot_info":
-            return {**robot_info(self.profile), "gripper_can_open": bool(env._gripper_can_open), "task": env.cfg_task.name,
+            return {**robot_info(self.profile), "gripper_can_open": bool(env._gripper_can_open), "task": env.cfg_task.name, "whiteboard": hasattr(env, "erased_fraction"),
                     "joint_names": list(env._robot.data.joint_names), "gripper_adapter": env.gripper_info()}
         if kind == "finger_width":                # (N,) finger opening (m per finger, FORGE's convention), whatever `gripper_obs` is
             return env.gripper_width().detach().cpu().numpy().astype(np.float32)

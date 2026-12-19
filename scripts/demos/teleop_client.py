@@ -20,6 +20,13 @@ the nut has to be screwed on; the other tasks never need it), and the gripper st
 server turns your move into 7 joint targets (FORGE's own IK), applies them and answers with the new observation:
 one round trip per step (debug op "teleop_step" of src/envs/backend.py).
 
+WHITEBOARD (the server runs configs/task/whiteboard_wipe.yaml: `sbatch jobs/job_teleop_server.sh --task whiteboard_wipe`, which sets success_hold_steps=1). The client sees it by itself:
+you hold the eraser and wipe the writing. The pressure is automatic (the integral loop of the scripted demos, --target-force 5 N; --no-press-assist to press with W / S): the
+eraser goes down on its own until it touches, then you only move it in x / y. The HUD shows the share erased, the normal force (green from the 3 N at which the eraser rubs)
+and the eraser's position in the board frame. F = finish when you are done (the demo is kept when >= --min-erased, 95 %, is erased); a clean board or the step limit also
+end it; Enter saves. Press C (AUTO steps) to wipe at a steady pace. The demos go to demos/isaaclab/Whiteboard_Robotiq_teleop, same keys as the scripted ones (+ eraser_pos,
+normal_force, erased_fraction per step), so the conversion and the norm stats work unchanged.
+
 THE SERVER must be started with ONE environment, the 5-step success rule of the scripted demos and a closed gripper:
 
     bash jobs/env_server.sh --set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false
@@ -156,6 +163,13 @@ EXTERIOR_TARGET = (0.57, 0.02, 0.08)
 # (debug op "robot_info", see Session.start), this value is only the fallback for a server that does not know the op.
 WRIST_ROT = (0.6916, -0.1471, -0.1471, 0.6916)
 HOLD_AFTER_SUCCESS = 5      # same as the scripted demos: the episode ends this many steps after "inserted"
+# Whiteboard task (a server whose robot_info says "whiteboard"): same numbers as src/envs/whiteboard/controller.py and scripts/demos/collect_whiteboard_demos.py
+# (this file imports nothing from the repo; tests/test_whiteboard_collector.py checks they are equal).
+WB_DESCEND_STEP = 0.004     # m per step while the eraser goes down to the board (before the first contact)
+WB_ZOFF_RANGE = (-0.02, 0.004)
+WB_PRESS_GAIN = 0.0004      # m per N of force error and per step
+WB_FORCE_SMOOTHING = 0.5
+WB_SOFT_LIMIT_FRACTION = 0.85   # a scripted wipe takes 359 of the 450 steps: the orange warning of the other tasks (60 %) would nag all the time
 # observation key -> array name in the .npz (same as RECORDED of collect_waypoint_demos.py)
 RECORDED = {
     "observation/exterior_image_1_left": "exterior_image",
@@ -225,16 +239,16 @@ class RemoteEnv:
     def check_server(self):
         """The server must run ONE environment, end an episode after HOLD_AFTER_SUCCESS 'inserted' steps in a row and keep the gripper closed."""
         spec, problems = self.spec, []
+        hold = 1 if getattr(self, "whiteboard", False) else HOLD_AFTER_SUCCESS      # whiteboard: the episode ends on a clean board, not on a run of 'inserted' steps
         if spec["num_envs"] != 1:
             problems.append(f"it runs {spec['num_envs']} environments: --set num_envs=1")
-        if spec["success_hold_steps"] != HOLD_AFTER_SUCCESS:
-            problems.append(f"its success_hold_steps is {spec['success_hold_steps']}, not {HOLD_AFTER_SUCCESS} (as in the scripted demos): "
-                            f"--set success_hold_steps={HOLD_AFTER_SUCCESS}")
+        if spec["success_hold_steps"] != hold:
+            problems.append(f"its success_hold_steps is {spec['success_hold_steps']}, not {hold}" + ("" if hold == 1 else " (as in the scripted demos)") + f": --set success_hold_steps={hold}")
         if spec["robot"].get("gripper_can_open", True):
             problems.append("its gripper can open (the demos keep it closed on the peg): --set gripper_can_open=false")
         if problems:
             raise SystemExit("the env server is not set up for teleoperation:\n  - " + "\n  - ".join(problems)
-                             + "\nRestart it:  bash jobs/env_server.sh --set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false")
+                             + f"\nRestart it:  bash jobs/env_server.sh --set num_envs=1 --set success_hold_steps={hold} --set gripper_can_open=false")
 
     @property
     def prompt(self):
@@ -260,13 +274,20 @@ class RemoteEnv:
             raise RuntimeError(result["error"] + hint)
         return result
 
-    def teleop_step(self, delta_pos, target_quat, cmd_gain, max_joint_step, ik_iterations=1):
+    def detect_whiteboard(self):
+        """True when the server runs the whiteboard task (its robot_info says so; an older server does not: False)."""
+        info = self.debug("robot_info")
+        self.whiteboard = bool(isinstance(info, dict) and info.get("whiteboard"))
+        return self.whiteboard
+
+    def teleop_step(self, delta_pos, target_quat, cmd_gain, max_joint_step, ik_iterations=1, with_eraser=False):
         """One control step in ONE round trip: IK + step + observation + flags (ManagerBackend._teleop_step). Returns
         obs (the observation after the step, {key: array}), action (8,), clipped, the step's flags, and pose = (fingertip position (3,), quaternion (4,)) after the step.
         ik_iterations: damped solves of the IK (1 = FORGE's single one; more = the hand no longer drifts when it turns, see src/envs/backend.py refined_dq)."""
         r = self._call("teleop_step", "debug", kind="teleop_step", delta_pos=np.asarray(delta_pos, dtype=np.float32).reshape(1, 3),
                        target_quat=np.asarray(target_quat, dtype=np.float32).reshape(1, 4), cmd_gain=float(cmd_gain),
-                       max_joint_step=float(max_joint_step), ik_iterations=int(ik_iterations), with_pose=True)["result"]
+                       max_joint_step=float(max_joint_step), ik_iterations=int(ik_iterations), with_pose=True,
+                       **({"with_eraser": True} if with_eraser else {}))["result"]
         if isinstance(r, dict) and "error" in r and len(r) == 1:
             raise RuntimeError(r["error"])
         out = {"obs": {k: np.array(v[0]) for k, v in r["obs"].items()}, "action": np.asarray(r["action"])[0],
@@ -274,6 +295,8 @@ class RemoteEnv:
                "truncated": bool(r["truncated"][0])}
         if "fingertip_pos" in r:                      # a server older than the yaw guards does not send it: the client then has neither guard
             out["pose"] = (np.asarray(r["fingertip_pos"][0], dtype=np.float64), np.asarray(r["fingertip_quat"][0], dtype=np.float64))
+        if with_eraser:
+            out["eraser"] = (np.asarray(r["eraser_pos"][0], dtype=np.float64), float(r["normal_force"][0]), float(r["erased_fraction"][0]))
         return out
 
     def save_demo(self, out_dir, npz_bytes, seed, info, success, on_send=None):
@@ -402,9 +425,12 @@ def forge_yaw(q):
     return yaw - 2.0 * np.pi if yaw > FORGE_YAW_WRAP else yaw
 
 
-def default_out_dir(task):
+def default_out_dir(task, whiteboard=False):
     """Where the demos of a task go on the cluster: Forge<Task>_Robotiq_teleop (peg_insert -> ForgePegInsert, gear_mesh -> ForgeGearMesh, nut_thread -> ForgeNutThread).
-    A server that does not say its task (older than this client) is the PegInsert one."""
+    A server that does not say its task (older than this client) is the PegInsert one. The whiteboard server (its robot_info task is the PegInsert one it is built on)
+    goes to demos/isaaclab/Whiteboard_Robotiq_teleop."""
+    if whiteboard:
+        return "demos/isaaclab/Whiteboard_Robotiq_teleop"
     camel = "".join(part.capitalize() for part in str(task or "peg_insert").split("_"))
     return f"demos/isaaclab/Forge{camel}_Robotiq_teleop"
 
@@ -463,6 +489,7 @@ class Session:
         self.quat0 = None
         self.yaw = 0.0                 # rad turned about the vertical since the start of the episode (Q / E)
         self.prompt = ""
+        self.whiteboard = bool(getattr(env, "whiteboard", False))
 
     def start(self, seed):
         self.seed = seed
@@ -497,6 +524,34 @@ class Session:
         self.t_first = None                                         # wall clock of the first / last step
         self.t_last = None
         self.saved = False
+        if self.whiteboard:                                         # the eraser's state BEFORE the next action: recorded with it, like the images
+            st = self.env.debug("eraser_state")
+            self.eraser = (np.asarray(st["pos"], dtype=np.float64).reshape(2), float(st["normal_force"]), float(st["erased_fraction"]))
+            self.min_force = float(st["min_force"])
+            self.eraser_log = []
+            self.contact, self.zoff, self.f_s = False, 0.0, 0.0     # pressure assist: no contact yet / the integrated vertical offset / the smoothed force
+            self.finished_by_operator = False
+
+    def assist_dz(self):
+        """Whiteboard pressure assist: the vertical move of this step (m). Down by WB_DESCEND_STEP until the eraser presses (force >= min_force) for the first time, then the
+        integral pressure loop of the scripted demos (the offset below the fingertip keeps growing until the smoothed force reaches --target-force)."""
+        force = self.eraser[1]
+        self.contact = self.contact or force >= self.min_force
+        if not self.contact:
+            return -WB_DESCEND_STEP
+        self.f_s = WB_FORCE_SMOOTHING * self.f_s + (1.0 - WB_FORCE_SMOOTHING) * force
+        self.zoff = float(np.clip(self.zoff - WB_PRESS_GAIN * (self.args.target_force - self.f_s), *WB_ZOFF_RANGE))
+        return self.zoff
+
+    def finish(self):
+        """Whiteboard: the operator says the board is done (F). Success when enough is erased (--min-erased)."""
+        if not self.whiteboard or self.over or not self.actions:
+            return False
+        self.finished_by_operator = True
+        self.over = True
+        self.success = self.eraser[2] >= self.args.min_erased
+        self.timed_out = not self.success
+        return True
 
     def step(self, delta, dyaw=0.0):
         """One control step: move the held object by `delta` (m, env frame) and turn the hand by `dyaw` (rad, about the vertical)."""
@@ -505,6 +560,10 @@ class Session:
         # the observation the action is computed from (the one on screen), like the scripted demos
         for key, name in self.recorded.items():
             self.frames[name].append(np.asarray(self.obs[key]))
+        if self.whiteboard:
+            self.eraser_log.append(self.eraser)
+            if getattr(self.args, "press_assist", True):            # the operator moves the eraser in x / y, the loop presses (W / S do nothing)
+                delta = np.array([delta[0], delta[1], self.assist_dz()], dtype=np.float64)
         if dyaw:
             self.yaw += float(dyaw)
             lead = np.deg2rad(getattr(self.args, "yaw_lead_deg", 0.0))
@@ -528,7 +587,10 @@ class Session:
         if self.pos is not None:
             self.ref_xy = self.pos[:2] + sent[:2]
             self.ref_z = float(self.pos[2] + sent[2])
-        r = self.env.teleop_step(sent, target_quat, self.args.cmd_gain, self.args.max_joint_step, getattr(self.args, "ik_iterations", 1))
+        r = self.env.teleop_step(sent, target_quat, self.args.cmd_gain, self.args.max_joint_step, getattr(self.args, "ik_iterations", 1),
+                                 **({"with_eraser": True} if self.whiteboard else {}))
+        if self.whiteboard:
+            self.eraser = r["eraser"]
         if r.get("pose") is not None:
             self.pos, self.quat = r["pose"]
         else:
@@ -543,6 +605,12 @@ class Session:
         self.clipped_steps += int(self.last_clipped)
         self.step_count += 1
         self.obs = r["obs"]          # the server never auto-resets here: after the last step it is still this episode's real last observation
+        if self.whiteboard:                                         # over on a clean board (terminated), at the step limit (truncated) or when the operator says so (F); kept when enough is erased
+            if r["terminated"] or r["truncated"] or self.step_count >= self.args.max_steps:
+                self.over = True
+                self.success = self.eraser[2] >= self.args.min_erased
+                self.timed_out = not self.success
+            return
         self.success_run = self.success_run + 1 if r["inserted"] else 0
         if r["terminated"] or self.success_run >= HOLD_AFTER_SUCCESS:
             self.success, self.over = True, True
@@ -562,12 +630,18 @@ class Session:
     def arrays(self):
         out = {name: np.stack(values) for name, values in self.frames.items()}
         out["actions"] = np.stack(self.actions)
+        if self.whiteboard:                                         # the eraser's state before each action (not read by the SFT, useful to look at a demo)
+            out["eraser_pos"] = np.stack([e[0] for e in self.eraser_log]).astype(np.float32)
+            out["normal_force"] = np.array([e[1] for e in self.eraser_log], dtype=np.float32)
+            out["erased_fraction"] = np.array([e[2] for e in self.eraser_log], dtype=np.float32)
         return out
 
     def info(self):
         """One line of index.jsonl (plain python types: it is sent to the server and written as JSON)."""
         final = np.asarray(self.obs["extra/peg_socket_offset"], dtype=np.float64) * 1000.0
-        return {"seed": int(self.seed), "success": bool(self.success), "teleop": True, "steps": len(self.actions),
+        wb = {"erased_fraction": round(float(self.eraser[2]), 4), "press_assist": bool(getattr(self.args, "press_assist", True)),
+              "finished_by_operator": bool(self.finished_by_operator), "task": "whiteboard_wipe"} if self.whiteboard else {}
+        return {**wb, "seed": int(self.seed), "success": bool(self.success), "teleop": True, "steps": len(self.actions),
                 "idle_steps": int(self.idle_steps), "clipped_steps": int(self.clipped_steps),
                 "wall_seconds": round(float(self.t_last - self.t_first), 1) if self.t_first else 0.0,
                 "final_offset_mm": [round(float(v), 2) for v in final], "max_force_N": round(self.max_force, 2),
@@ -840,6 +914,9 @@ def main():
     p.add_argument("--tactile-vmax", type=float, default=5.0,
                    help="Force (N) at the top of the colour scale (tactile_vmax of the YAML, so that this panel and the "
                         "videos compare). Display only.")
+    p.add_argument("--min-erased", type=float, default=0.95, help="Whiteboard: a demo is kept when this share of the writing is erased at its end (F, a clean board or the step limit).")
+    p.add_argument("--target-force", type=float, default=5.0, help="Whiteboard: N, what the pressure assist aims at (the scripted demos use 5).")
+    p.add_argument("--no-press-assist", dest="press_assist", action="store_false", help="Whiteboard: no automatic pressure; W / S press by hand (the demos then differ from the scripted ones).")
     p.add_argument("--max-steps", type=int, default=0, help="Episode length (0 = max_steps_per_episode of the server, 150 in the YAML).")
     p.add_argument("--max-seconds", type=float, default=0.0,
                    help="Quit by itself after this time and print the latency summary (0 = no limit).")
@@ -883,6 +960,7 @@ def main():
     p.add_argument("--flip-y", action="store_true", help="Mouse forward moves the peg towards the camera.")
     p.add_argument("--rotate-deg", type=float, default=0.0, help="Rotate the mouse directions in the table plane.")
     args = p.parse_args()
+    args.soft_limit_steps_given = bool(args.soft_limit_steps)
 
     import pygame
     pygame.init()
@@ -899,19 +977,29 @@ def main():
     clock = pygame.time.Clock()
 
     env = RemoteEnv(args.host, args.port)
+    wb = env.detect_whiteboard()
     env.check_server()
-    task_name = env.spec["robot"].get("task")
+    task_name = "whiteboard_wipe" if wb else env.spec["robot"].get("task")
     if args.out_dir is None:
-        args.out_dir = default_out_dir(task_name)
+        args.out_dir = default_out_dir(task_name, whiteboard=wb)
     pygame.display.set_caption(f"FORGE {task_name or 'PegInsert'} -- teleop client (step 3)")
     prompt = env.prompt
     args.max_steps = args.max_steps or int(env.spec["max_steps"])
     args.soft_limit_steps = args.soft_limit_steps or int(round(SOFT_LIMIT_FRACTION * args.max_steps))
-    geom = env.debug("task_geometry")
+    soft_fraction = SOFT_LIMIT_FRACTION
+    if wb and not args.soft_limit_steps_given:
+        soft_fraction = WB_SOFT_LIMIT_FRACTION
+        args.soft_limit_steps = int(round(WB_SOFT_LIMIT_FRACTION * args.max_steps))
+    geom = {} if wb else env.debug("task_geometry")
     print(f"connected to {env.uri}   task: {task_name or '(not told by the server: PegInsert assumed)'}   prompt: {prompt!r}")
-    print(f"hole depth {geom['hole_depth'] * 1000:.0f} mm   success: xy < {geom['success_xy'] * 1000:.1f} mm, "
-          f"z < {geom['success_z'] * 1000:.1f} mm" + (f", and the hand's FORGE yaw below {np.rad2deg(geom['success_yaw']):.0f} deg (it starts near 105: turn it clockwise, E)"
-                                                       if geom.get("success_yaw") is not None else ""))
+    if wb:
+        print(f"whiteboard: move the eraser over the writing with the mouse / arrows; the pressure is automatic ({args.target_force:g} N, W / S do nothing"
+              f"{'' if args.press_assist else ' -- OFF: press with W / S'}); the eraser goes down by itself on the first steps (press C for AUTO steps). "
+              f"F = finish (kept when >= {args.min_erased:.0%} erased), Enter saves.")
+    else:
+        print(f"hole depth {geom['hole_depth'] * 1000:.0f} mm   success: xy < {geom['success_xy'] * 1000:.1f} mm, "
+              f"z < {geom['success_z'] * 1000:.1f} mm" + (f", and the hand's FORGE yaw below {np.rad2deg(geom['success_yaw']):.0f} deg (it starts near 105: turn it clockwise, E)"
+                                                           if geom.get("success_yaw") is not None else ""))
     env.measure_rtt()
     print(f"network round trip (empty call): {env.mean_ms('rtt'):.1f} ms")
 
@@ -931,7 +1019,7 @@ def main():
     print(describe_axes())
     print(f"observation keys: {sorted(session.obs.keys())}")
     print("episode", session.seed, "started.  Tab = capture the mouse, M = steer with the mouse (locked until then, M again locks it), R = next seed, B = previous seed, Z = same seed, Esc = quit.")
-    print(f"long-demo warning: after {args.soft_limit_steps} of the {args.max_steps} steps ({SOFT_LIMIT_FRACTION:.0%} of the episode unless --soft-limit-steps is given)")
+    print(f"long-demo warning: after {args.soft_limit_steps} of the {args.max_steps} steps ({soft_fraction:.0%} of the episode unless --soft-limit-steps is given)")
 
     grabbed = False
     mouse_on = False                          # M toggles: the mouse is LOCKED at start-up (its movements are dropped, only the keys move the peg)
@@ -991,6 +1079,10 @@ def main():
                     pygame.mouse.get_rel()                   # forget the movement made while it was locked (no jump)
                     acc[:] = 0
                     print(f"step {session.step_count}: mouse control {'ON (M locks it again)' if mouse_on else 'LOCKED (M unlocks it)'}")
+                elif event.key == pygame.K_f and session.whiteboard:
+                    if session.finish():
+                        print(f"episode {session.seed}: finished by the operator after {session.step_count} steps, {session.eraser[2]:.1%} erased -- "
+                              + ("SUCCESS" if session.success else f"not kept (below {args.min_erased:.0%})"))
                 elif event.key == pygame.K_c:
                     auto = not auto
                     print(f"step {session.step_count}: {'AUTO mode (steps counted continuously)' if auto else 'slow motion (steps only on input)'}")
@@ -1035,7 +1127,7 @@ def main():
             acc[:] = 0
             latched.clear()
             if session.success:
-                print(f"episode {session.seed}: SUCCESS after {session.step_count} steps")
+                print(f"episode {session.seed}: SUCCESS after {session.step_count} steps" + (f", {session.eraser[2]:.1%} erased" if session.whiteboard else ""))
             elif session.timed_out:
                 print(f"episode {session.seed}: over after {session.step_count} steps (no success)")
 
@@ -1052,13 +1144,19 @@ def main():
                     gripper_effort=None if effort is None else float(np.asarray(effort, dtype=np.float64).reshape(-1)[0]))
                 panel_obs = session.obs
             screen.blit(panel_surface, (2 * size, 0))
-        offset_mm = session.offset_mm()
-        xy = float(np.hypot(offset_mm[0], offset_mm[1]))
-        xy_colour = GOOD if xy < geom["success_xy"] * 1000 else TEXT
+        if session.whiteboard:
+            pos, f_n, frac = session.eraser
+            hud = ((f"erased {100 * frac:5.1f} %", GOOD if frac >= args.min_erased else TEXT),
+                   (f"press {f_n:4.1f} N", GOOD if f_n >= session.min_force else (WARN if session.contact else DIM)),
+                   (f"x {pos[0] * 1000:+6.0f}  y {pos[1] * 1000:+6.0f} mm", DIM))
+        else:
+            offset_mm = session.offset_mm()
+            xy = float(np.hypot(offset_mm[0], offset_mm[1]))
+            xy_colour = GOOD if xy < geom["success_xy"] * 1000 else TEXT
+            hud = ((f"xy {xy:6.2f} mm", xy_colour), (f"z {offset_mm[2]:5.1f} mm", TEXT), (f"x {offset_mm[0]:+6.2f}  y {offset_mm[1]:+6.2f}", DIM))
         y = size + 6
         x = 10
-        for text, colour in ((f"xy {xy:6.2f} mm", xy_colour), (f"z {offset_mm[2]:5.1f} mm", TEXT),
-                             (f"x {offset_mm[0]:+6.2f}  y {offset_mm[1]:+6.2f}", DIM)):
+        for text, colour in hud:
             rendered = big_font.render(text, True, colour)
             screen.blit(rendered, (x, y))
             x += rendered.get_width() + 30
@@ -1100,7 +1198,7 @@ def main():
         y = draw_text(screen, font, 10, y, yaw_text, yaw_colour)
         total = env.mean_ms("teleop_step")
         y = draw_text(screen, font, 10, y,
-                      f"saved this run: {saved_count}   (success hold {session.success_run}/{HOLD_AFTER_SUCCESS})"
+                      f"saved this run: {saved_count}   " + ("(F = finish the demo)" if session.whiteboard else f"(success hold {session.success_run}/{HOLD_AFTER_SUCCESS})")
                       + ("   -- long demo, try to be quicker" if over_soft else ""), WARN if over_soft else DIM)
         y = draw_text(screen, font, 10, y,
                       f"ms mean/p95:  teleop_step {total:.0f}/{env.p95_ms('teleop_step'):.0f}   "
@@ -1122,7 +1220,7 @@ def main():
         y = draw_text(screen, font, 10, y,
                       "Tab capture  mouse/arrows = xy (wrist)  W/S up/down  Q/E turn hand  Shift fine  Ctrl fast  Space wait", DIM)
         draw_text(screen, font, 10, y,
-                  "C auto steps  M mouse on/off  Enter save (after SUCCESS)  Z same seed  R next  B previous  Esc quit", DIM)
+                  "C auto steps  M mouse on/off  " + ("F finish  " if session.whiteboard else "") + "Enter save (after SUCCESS)  Z same seed  R next  B previous  Esc quit", DIM)
         pygame.display.flip()
 
         # -- pace the loop --

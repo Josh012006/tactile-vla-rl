@@ -125,3 +125,138 @@ def test_a_noisy_demo_keeps_clean_labels_and_records_the_noise_it_sent():
     assert info["noisy"] and info["noise_steps"] > 0 and arrays["noise"].shape == (len(arrays["actions"]), 7) and (arrays["noise"] != 0).any()
     assert bool(arrays["noisy"]) and not bool(clean_arrays["noisy"]) and not (clean_arrays["noise"] != 0).any()
     json.dumps(info)                                                  # index.jsonl lines must serialise
+
+
+# ------------------------------------------------------------------------------------------------------------ teleop
+from argparse import Namespace  # noqa: E402
+
+import pytest  # noqa: E402
+
+from scripts.demos import teleop_client as tc  # noqa: E402
+from src.envs import protocol as P  # noqa: E402
+from src.envs.whiteboard import controller as wc  # noqa: E402
+
+
+def test_the_teleop_client_uses_the_numbers_of_the_scripted_controller():
+    assert tc.WB_DESCEND_STEP == cw.DESCEND_STEP
+    assert (tc.WB_ZOFF_RANGE, tc.WB_PRESS_GAIN, tc.WB_FORCE_SMOOTHING) == (wc.ZOFF_RANGE, wc.PRESS_GAIN, wc.FORCE_SMOOTHING)
+
+
+class FakeWhiteboardRemote:
+    """What Session needs of RemoteEnv, for the whiteboard: the Plant behind teleop_step, which also returns the eraser state."""
+    whiteboard = True
+
+    def __init__(self, clean_after=None):
+        self.plant, self.height, self.n, self.clean_after, self.saved, self.calls = Plant(), 0.02, 0, clean_after, [], []
+
+    def _obs(self):
+        return {P.EXTERIOR_IMAGE: np.zeros((8, 8, 3), np.uint8), P.WRIST_IMAGE: np.zeros((8, 8, 3), np.uint8), P.JOINT_POSITION: np.zeros(7, np.float32),
+                P.GRIPPER_POSITION: np.array([0.9], np.float32), P.FT_FORCE: np.zeros(3, np.float32), P.PEG_SOCKET_OFFSET: np.zeros(3, np.float32)}
+
+    def reset(self, seed):
+        self.plant, self.height, self.n = Plant(), 0.02, 0
+        return self._obs()
+
+    def debug(self, kind, **kw):
+        if kind == "eraser_state":
+            return {"pos": self.plant.pos.copy(), "yaw": self.plant.yaw, "normal_force": self.plant.force, "erased_fraction": float(self.plant.board.erased_fraction()[0]),
+                    "writing_box": list(BOX), "min_force": MIN_FORCE}
+        if kind == "fingertip_pose":
+            return {"quat": np.array([0.0, 1.0, 0.0, 0.0], np.float32)}
+        return {"name": "fake", "wrist_rot_ros_in_fingertip": [0.6916, -0.1471, -0.1471, 0.6916]}
+
+    def teleop_step(self, delta, quat, gain, max_step, ik_iterations=1, with_eraser=False):
+        assert with_eraser
+        self.calls.append(np.array(delta))
+        if np.isclose(delta[2], -tc.WB_DESCEND_STEP):
+            self.height = max(0.0, self.height - tc.WB_DESCEND_STEP)
+            self.plant.force = 6.0 if self.height <= 0.0 else 0.0
+        else:
+            self.plant.step(np.asarray(delta, float))
+        self.n += 1
+        frac = float(self.plant.board.erased_fraction()[0])
+        return {"obs": self._obs(), "action": np.zeros(8, np.float32), "clipped": False, "inserted": frac >= 0.9, "truncated": False,
+                "terminated": self.clean_after is not None and self.n >= self.clean_after, "eraser": (self.plant.pos.copy(), self.plant.force, frac)}
+
+    def save_demo(self, out_dir, data, seed, info, success):
+        self.saved.append((out_dir, data, seed, info, success))
+        return {"file": "ep_0000_seed1.npz", "path": "/x/ep_0000_seed1.npz", "count": 1}
+
+
+def wb_session(env, **kw):
+    args = Namespace(view="wrist", flip_x=False, flip_y=False, rotate_deg=0.0, cmd_gain=1.0, max_joint_step=0.05, max_steps=450, out_dir="demos/isaaclab/Whiteboard_Robotiq_teleop",
+                     min_erased=0.95, target_force=5.0, press_assist=True, **kw)
+    session = tc.Session(env, args)
+    session.prompt = "Wipe the board."
+    session.start(1)
+    return session
+
+
+def test_the_pressure_assist_goes_down_then_holds_the_target_force_while_the_operator_only_moves_in_xy():
+    session = wb_session(FakeWhiteboardRemote())
+    for _ in range(30):
+        session.step(np.array([0.002, 0.0, 0.0]))
+    forces = [e[1] for e in session.eraser_log]
+    assert forces[0] == 0.0 and session.contact and abs(np.mean(forces[-10:]) - 5.0) < 1.0
+    assert session.env.calls[0][2] == pytest.approx(-tc.WB_DESCEND_STEP)               # the operator's z (none here) is replaced by the assist
+
+
+def test_F_ends_a_whiteboard_teleop_demo_and_it_is_kept_only_when_enough_is_erased():
+    session = wb_session(FakeWhiteboardRemote())
+    assert session.finish() is False                                                                 # nothing done yet: F is ignored
+    session.step(np.zeros(3))
+    assert session.finish() and session.over and not session.success and session.timed_out          # almost nothing erased: not kept
+    env = FakeWhiteboardRemote()
+    session = wb_session(env)
+    session.step(np.zeros(3))
+    env.plant.board.ink[:] = False                                                                   # the board is wiped
+    session.step(np.zeros(3))
+    assert session.finish() and session.success and session.finished_by_operator and session.info()["finished_by_operator"]
+
+
+def test_a_saved_whiteboard_teleop_demo_has_the_keys_of_the_other_demos_and_the_eraser_arrays():
+    import io
+    env = FakeWhiteboardRemote(clean_after=4)
+    session = wb_session(env)
+    env.plant.board.ink[:] = False                                                                   # wiped from the start: success at the first step that ends the episode
+    while not session.over:
+        session.step(np.zeros(3))
+    assert session.success and session.step_count == 4
+    assert session.save()
+    out_dir, data, seed, info, ok = env.saved[0]
+    z = np.load(io.BytesIO(data))
+    assert {"exterior_image", "wrist_image", "joint_position", "gripper_position", "ft_force", "peg_socket_offset", "actions", "prompt", "seed", "eraser_pos", "normal_force",
+            "erased_fraction"} <= set(z.files)
+    assert z["eraser_pos"].shape == (4, 2) and z["normal_force"].shape == (4,) and info["task"] == "whiteboard_wipe" and info["press_assist"] and ok
+    assert out_dir.endswith("Whiteboard_Robotiq_teleop")
+
+
+def test_the_client_asks_a_whiteboard_server_for_one_success_step_not_five():
+    env = tc.RemoteEnv.__new__(tc.RemoteEnv)
+    env.whiteboard = True
+    env.spec = {"num_envs": 1, "success_hold_steps": 5, "robot": {"gripper_can_open": False}}
+    with pytest.raises(SystemExit) as e:
+        env.check_server()
+    assert "success_hold_steps=1" in str(e.value)
+    env.spec["success_hold_steps"] = 1
+    env.check_server()
+    assert tc.default_out_dir("peg_insert", whiteboard=True) == "demos/isaaclab/Whiteboard_Robotiq_teleop"
+
+
+def test_teleop_step_returns_the_eraser_state_only_when_asked():
+    from fakes import make_manager
+    from src.envs.backend import ManagerBackend
+    mgr, sim = make_manager(num_envs=1, max_steps=10, hold=1, auto_reset=True)
+
+    def debug(request):
+        if request["kind"] == "eraser_state":
+            return {"pos": np.array([[0.1, -0.05]]), "yaw": np.array([0.3]), "normal_force": np.array([4.2]), "erased_fraction": np.array([0.4])}
+        q_now = np.zeros((1, 7), np.float32)
+        return {"q_now": q_now, "q_target": q_now}
+
+    backend = ManagerBackend(mgr, sim.obs_spec(), robot={"name": "fake"}, debug_fn=debug)
+    backend.reset({"seed": 0})
+    request = {"kind": "teleop_step", "delta_pos": np.zeros((1, 3), np.float32), "target_quat": np.zeros((1, 4), np.float32), "cmd_gain": 1.0, "max_joint_step": 0.05}
+    assert "erased_fraction" not in backend.debug(request)
+    out = backend.debug({**request, "with_eraser": True})
+    assert out["eraser_pos"][0].tolist() == pytest.approx([0.1, -0.05]) and out["normal_force"][0] == pytest.approx(4.2) and out["erased_fraction"][0] == pytest.approx(0.4)

@@ -119,7 +119,8 @@ class ManagerBackend:
         Never auto-resets: when the episode ends the operator saves it, then calls `reset`. Returns the usual step response plus
         `action` (N, 8) and `clipped` (N,) bool (max_joint_step was hit). With `with_pose` true it also returns the fingertip's pose AFTER the step,
         `fingertip_pos` (N, 3) m and `fingertip_quat` (N, 4): read on the server (no extra round trip), it is what the client needs to keep the hand where
-        it was while it turns (the position held) and not to command a yaw the wrist cannot follow (anti-windup)."""
+        it was while it turns (the position held) and not to command a yaw the wrist cannot follow (anti-windup). With `with_eraser` true (whiteboard task) it also returns
+        `eraser_pos` (N, 2), `normal_force` (N,) and `erased_fraction` (N,) after the step."""
         if self.debug_fn is None:
             return {"error": "this server has no simulator ops (no ik_joint_target)"}
         ik = self.debug_fn({"kind": "ik_joint_target", "delta_pos": request["delta_pos"], "target_quat": request["target_quat"],
@@ -136,4 +137,9 @@ class ManagerBackend:
             pose = self.debug_fn({"kind": "fingertip_pose"})
             out["fingertip_pos"] = np.asarray(pose["pos"], dtype=np.float32).reshape(len(action), 3)
             out["fingertip_quat"] = np.asarray(pose["quat"], dtype=np.float32).reshape(len(action), 4)
+        if request.get("with_eraser"):                # whiteboard task: what the operator's HUD and pressure assist read after the step (debug op eraser_state)
+            eraser = self.debug_fn({"kind": "eraser_state"})
+            out["eraser_pos"] = np.asarray(eraser["pos"], dtype=np.float32).reshape(len(action), 2)
+            out["normal_force"] = np.asarray(eraser["normal_force"], dtype=np.float32).reshape(len(action))
+            out["erased_fraction"] = np.asarray(eraser["erased_fraction"], dtype=np.float32).reshape(len(action))
         return out
