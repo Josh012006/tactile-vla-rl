@@ -10,7 +10,7 @@ the boustrophedon of plan_sweep with an integral pressure loop. The label of a s
 Noise injection (--noise-fraction > 0, as in collect_waypoint_demos): in a noisy demo, short bursts of random joint noise are SENT on top of the clean target
 (kept within MAX_JOINT_STEP of the measured angles); the recorded label stays the clean target, so the demo shows the policy how to come back to the path. The bursts
 are counted from the START OF THE SWEEP (never in the descent) and repeat through the whole wipe: --noise-bursts of --noise-burst-len steps, a gap of --noise-burst-gap
-clean steps between two (defaults: 8 bursts of 5 steps at 0.04 rad, a gap of 25, so about 250 of the ~360 steps of the sweep are covered; the first version had 3 short bursts of
+clean steps between two (defaults: 8 bursts of 5 steps at 0.03 rad, a gap of 25, so about 250 of the ~360 steps of the sweep are covered; the first version had 3 short bursts of
 0.01 rad, most of them early, and nothing could be seen in the videos). Calibrate --action-noise-sigma in mm with a pilot: `peak_dev_mm` of index.jsonl is the largest
 distance between the eraser and the point it aimed at, once the eraser is on the path (after the first corner); the peak is dominated by the lag at the row turns (~31 mm
 with or without noise), so judge the noise by `mean_dev_noise_mm` (mean distance from the eraser to its path, i.e. the cross-track error, during a burst and the 6 steps after it)
@@ -35,7 +35,7 @@ from scripts.demos.single_env import SingleEnv
 from src.envs.whiteboard.controller import SweepController
 
 DESCEND_STEP = 0.004      # m per step while the eraser goes down to the board (the probe's value)
-NOISE_SIGMA = 0.04        # rad per step, 7 joints: the default of --action-noise-sigma. About 0.5 m of arm: 0.01 rad is ~5 mm of eraser at full follow, 36 % of it per step: 0.01 did not show in the videos
+NOISE_SIGMA = 0.03        # rad per step, 7 joints: the default of --action-noise-sigma. 0.01 did not show in the videos; 0.04 (pilot of 18 Dec. 2026, 5 attempts) left 2 of 5 demos under 95 % erased (0.945, 0.934) and pushed the force to 36 N; 0.03 is a little lower
 NOISE_AFTER = 6           # steps after a burst that still count as "noise" in mean_dev_noise_mm (the eraser needs a few steps to come back)
 DESCEND_MAX_STEPS = 40    # an eraser that does not press after this many steps: the attempt fails
 HOLD_AFTER_DONE = 5       # steps recorded once the path is done (the board is normally clean before)

@@ -104,7 +104,7 @@ class FakeServer:
 
 
 def args_of(**kw):
-    base = dict(max_steps=450, target_force=5.0, tol=0.025, look=4, gripper_tol_mm=1.0, noise_fraction=0.0, action_noise_sigma=0.04, noise_burst_len=5, noise_bursts=8,
+    base = dict(max_steps=450, target_force=5.0, tol=0.025, look=4, gripper_tol_mm=1.0, noise_fraction=0.0, action_noise_sigma=0.03, noise_burst_len=5, noise_bursts=8,
                 noise_burst_gap=25, noise_start_max=20, min_erased=0.95, video_dir=None)
     return types.SimpleNamespace(**{**base, **kw})
 
