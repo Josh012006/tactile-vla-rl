@@ -8,9 +8,13 @@ The controller is src/envs/whiteboard/controller.py (validated by scripts/probe_
 the boustrophedon of plan_sweep with an integral pressure loop. The label of a step is the 7 absolute joint targets that the IK gave for it.
 
 Noise injection (--noise-fraction > 0, as in collect_waypoint_demos): in a noisy demo, short bursts of random joint noise are SENT on top of the clean target
-(kept within MAX_JOINT_STEP of the measured angles); the recorded label stays the clean target, so the demo shows the policy how to come back to the path. Bursts
-fall anywhere in the sweep (--noise-start-max). Calibrate --action-noise-sigma in mm with a pilot: `peak_dev_mm` of index.jsonl is the largest distance between the
-eraser and the point it aimed at, once the eraser is on the path (after the first corner).
+(kept within MAX_JOINT_STEP of the measured angles); the recorded label stays the clean target, so the demo shows the policy how to come back to the path. The bursts
+are counted from the START OF THE SWEEP (never in the descent) and repeat through the whole wipe: --noise-bursts of --noise-burst-len steps, a gap of --noise-burst-gap
+clean steps between two (defaults: 8 bursts of 5 steps at 0.04 rad, a gap of 25, so about 250 of the ~360 steps of the sweep are covered; the first version had 3 short bursts of
+0.01 rad, most of them early, and nothing could be seen in the videos). Calibrate --action-noise-sigma in mm with a pilot: `peak_dev_mm` of index.jsonl is the largest
+distance between the eraser and the point it aimed at, once the eraser is on the path (after the first corner); the peak is dominated by the lag at the row turns (~31 mm
+with or without noise), so judge the noise by `mean_dev_noise_mm` (mean distance from the eraser to its path, i.e. the cross-track error, during a burst and the 6 steps after it)
+against `mean_dev_quiet_mm` (outside the bursts): the difference is what the noise adds.
 
 The server must run ONE environment of the whiteboard task:
     sbatch --time=02:00:00 jobs/job_demos.sh collect_whiteboard --out demos/isaaclab/Whiteboard_Robotiq_scripted --num-episodes 50
@@ -25,12 +29,14 @@ from pathlib import Path
 
 import numpy as np
 
-from scripts.demos.collect_waypoint_demos import (GRIPPER_CLOSED, GRIPPER_TOL, MAX_JOINT_STEP, NOISE_STREAM, RECORDED, RECORDED_OPTIONAL, SIGMA_DEFAULT,
+from scripts.demos.collect_waypoint_demos import (GRIPPER_CLOSED, GRIPPER_TOL, MAX_JOINT_STEP, NOISE_STREAM, RECORDED, RECORDED_OPTIONAL,
                                                   burst_steps, unit_ball, video_frame, write_video)
 from scripts.demos.single_env import SingleEnv
 from src.envs.whiteboard.controller import SweepController
 
 DESCEND_STEP = 0.004      # m per step while the eraser goes down to the board (the probe's value)
+NOISE_SIGMA = 0.04        # rad per step, 7 joints: the default of --action-noise-sigma. About 0.5 m of arm: 0.01 rad is ~5 mm of eraser at full follow, 36 % of it per step: 0.01 did not show in the videos
+NOISE_AFTER = 6           # steps after a burst that still count as "noise" in mean_dev_noise_mm (the eraser needs a few steps to come back)
 DESCEND_MAX_STEPS = 40    # an eraser that does not press after this many steps: the attempt fails
 HOLD_AFTER_DONE = 5       # steps recorded once the path is done (the board is normally clean before)
 PREFIX = "Whiteboard"
@@ -40,7 +46,8 @@ def run_episode(env, seed, args, noisy):
     """One scripted wipe. Returns (arrays, info, video)."""
     debug = env.debug
     noise_rng = np.random.default_rng([seed, NOISE_STREAM])
-    bursts = (burst_steps(noise_rng, args.noise_bursts, args.noise_burst_len, args.noise_burst_gap, args.noise_start_max) if noisy else set())
+    bursts = (burst_steps(noise_rng, args.noise_bursts, args.noise_burst_len, args.noise_burst_gap, args.noise_start_max) if noisy else set())      # counted from the start of the sweep
+    near_burst = {b + k for b in bursts for k in range(NOISE_AFTER + 1)}
     obs = env.reset(seed)
     width0 = float(debug("finger_width"))
     state = debug("eraser_state")
@@ -50,6 +57,7 @@ def run_episode(env, seed, args, noisy):
     frames = {name: [] for name in recorded.values()}
     actions, extras, noise_log, video = [], [], [], []
     clipped, noise_steps, max_drift, peak_dev, pressed, sweep_start = 0, 0, 0.0, 0.0, 0, None
+    dev_noise, dev_quiet = [], []              # distance (m) from the eraser to the nearest point of its path (the cross-track error: the lag along the path does not count), in / outside the bursts
     descending, descend_steps, quat = True, 0, None
     gripper_moved = False
     after_done = 0
@@ -73,6 +81,7 @@ def run_episode(env, seed, args, noisy):
             dev = float(np.linalg.norm(ctrl.aim[0] - pos))
             if ctrl.idx[0] > 0:
                 peak_dev = max(peak_dev, dev)
+                (dev_noise if (t - sweep_start) in near_burst else dev_quiet).append(float(np.min(np.linalg.norm(ctrl.paths[0] - pos, axis=1))))
             pressed += int(force >= min_force)
         q_meas = np.asarray(obs["observation/joint_position"], np.float64)
         q_target = np.asarray(debug("ik_joint_target", delta_pos=delta, target_quat=target_quat)["q_target"], np.float64)
@@ -81,7 +90,7 @@ def run_episode(env, seed, args, noisy):
             raise RuntimeError(f"non-finite action at step {t} (seed {seed}): {action}")
         clipped += int(np.abs(q_target - q_meas).max() > MAX_JOINT_STEP)
         sent, noise = action, np.zeros(7)
-        if t in bursts and not descending:
+        if not descending and (t - sweep_start) in bursts:
             noisy_target = np.clip(q_target + args.action_noise_sigma * unit_ball(noise_rng, 7), q_meas - MAX_JOINT_STEP, q_meas + MAX_JOINT_STEP)
             noise = noisy_target - q_target
             sent = np.concatenate([noisy_target, [GRIPPER_CLOSED]]).astype(np.float32)
@@ -117,7 +126,8 @@ def run_episode(env, seed, args, noisy):
         "seed": seed, "success": erased >= args.min_erased and not gripper_moved, "erased_fraction": round(erased, 4), "gripper_moved": gripper_moved,
         "gripper_drift_mm": round(max_drift * 1000, 3), "steps": len(actions), "descend_steps": descend_steps, "path_done": round(float(ctrl.progress[0]), 3),
         "rows_along": ctrl.rows_along[0], "share_pressing": round(pressed / n_sweep, 3), "max_force_N": float(np.max(arrays["normal_force"])),
-        "peak_dev_mm": round(peak_dev * 1000, 1), "clipped_steps": clipped, "task": "whiteboard_wipe",
+        "peak_dev_mm": round(peak_dev * 1000, 1), "mean_dev_noise_mm": round(float(np.mean(dev_noise or [0.0])) * 1000, 1), "mean_dev_quiet_mm": round(float(np.mean(dev_quiet or [0.0])) * 1000, 1),
+        "clipped_steps": clipped, "task": "whiteboard_wipe",
     }
     if args.noise_fraction > 0:
         info.update({"noisy": bool(noisy), "noise_sigma_rad": args.action_noise_sigma if noisy else 0.0, "noise_steps": noise_steps, "noise_burst_steps": sorted(bursts)})
@@ -140,11 +150,11 @@ def main(argv=None):
     p.add_argument("--look", type=int, default=4, help="Path points between the reached point and the aimed one.")
     p.add_argument("--gripper-tol-mm", type=float, default=GRIPPER_TOL * 1000.0)
     p.add_argument("--noise-fraction", type=float, default=0.0, help="Share of the kept demos recorded with noise injection (0 = none).")
-    p.add_argument("--action-noise-sigma", type=float, default=SIGMA_DEFAULT["burst"], help="Radius (rad per step, 7 joints) of the noise of a burst.")
-    p.add_argument("--noise-burst-len", type=int, default=4)
-    p.add_argument("--noise-bursts", type=int, default=3, help="Bursts per noisy demo.")
-    p.add_argument("--noise-burst-gap", type=int, default=40, help="Clean steps between two bursts (+0..3).")
-    p.add_argument("--noise-start-max", type=int, default=120, help="The first burst starts at a random step in [1, this].")
+    p.add_argument("--action-noise-sigma", type=float, default=NOISE_SIGMA, help="Radius (rad per step, 7 joints) of the noise of a burst.")
+    p.add_argument("--noise-burst-len", type=int, default=5, help="Steps per burst.")
+    p.add_argument("--noise-bursts", type=int, default=8, help="Bursts per noisy demo, spread over the whole sweep.")
+    p.add_argument("--noise-burst-gap", type=int, default=25, help="Clean steps between two bursts (+0..3).")
+    p.add_argument("--noise-start-max", type=int, default=20, help="The first burst starts at a random step of the sweep in [1, this].")
     p.add_argument("--video-dir", default=None)
     p.add_argument("--video-fps", type=int, default=10)
     args = p.parse_args(argv)
@@ -159,7 +169,7 @@ def main(argv=None):
         Path(args.video_dir).mkdir(parents=True, exist_ok=True)
     n_noisy = int(round(args.noise_fraction * args.num_episodes))
     quota = {"clean": args.num_episodes - n_noisy, "noisy": n_noisy}
-    kinds = {k: {"tried": 0, "ok": 0, "steps": [], "dev": []} for k in quota}
+    kinds = {k: {"tried": 0, "ok": 0, "steps": [], "dev": [], "dev_noise": [], "dev_quiet": []} for k in quota}
     max_attempts = args.max_attempts or 2 * args.num_episodes
     prompt, saved, attempts = env.prompt, 0, 0
     print(f"connected: {args.host}:{args.port}  max {args.max_steps} steps  target force {args.target_force:g} N  keep when erased >= {args.min_erased:.0%}")
@@ -185,6 +195,8 @@ def main(argv=None):
                 kinds[kind]["ok"] += 1
                 kinds[kind]["steps"].append(info["steps"])
                 kinds[kind]["dev"].append(info["peak_dev_mm"])
+                kinds[kind]["dev_noise"].append(info["mean_dev_noise_mm"])
+                kinds[kind]["dev_quiet"].append(info["mean_dev_quiet_mm"])
                 np.savez(out / fname, **arrays, prompt=np.array(prompt), seed=np.array(seed))
             if args.video_dir:
                 write_video(Path(args.video_dir) / f"{tag.strip()}_seed{seed}{'_noisy' if noisy else ''}.mp4", video, args.video_fps)
@@ -193,7 +205,7 @@ def main(argv=None):
     print(f"\nkept {saved}/{attempts} attempts as demos  ->  {out}")
     for k, s in kinds.items():
         if s["tried"]:
-            print(f"  {k:5s}: {s['ok']}/{s['tried']} ok" + (f" | mean length {np.mean(s['steps']):.0f} steps | mean peak deviation {np.mean(s['dev']):.0f} mm" if s["ok"] else ""))
+            print(f"  {k:5s}: {s['ok']}/{s['tried']} ok" + (f" | mean length {np.mean(s['steps']):.0f} steps | mean peak deviation {np.mean(s['dev']):.0f} mm | mean distance to the path in the bursts {np.mean(s['dev_noise']):.1f} mm, outside {np.mean(s['dev_quiet']):.1f} mm" if s["ok"] else ""))
 
 
 if __name__ == "__main__":

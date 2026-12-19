@@ -104,8 +104,8 @@ class FakeServer:
 
 
 def args_of(**kw):
-    base = dict(max_steps=450, target_force=5.0, tol=0.025, look=4, gripper_tol_mm=1.0, noise_fraction=0.0, action_noise_sigma=0.01, noise_burst_len=4, noise_bursts=3,
-                noise_burst_gap=40, noise_start_max=120, min_erased=0.95, video_dir=None)
+    base = dict(max_steps=450, target_force=5.0, tol=0.025, look=4, gripper_tol_mm=1.0, noise_fraction=0.0, action_noise_sigma=0.04, noise_burst_len=5, noise_bursts=8,
+                noise_burst_gap=25, noise_start_max=20, min_erased=0.95, video_dir=None)
     return types.SimpleNamespace(**{**base, **kw})
 
 
@@ -120,7 +120,7 @@ def test_a_scripted_demo_goes_down_then_wipes_and_has_the_arrays_of_the_other_ta
 
 
 def test_a_noisy_demo_keeps_clean_labels_and_records_the_noise_it_sent():
-    arrays, info, _ = cw.run_episode(FakeServer(), 3, args_of(noise_fraction=0.5, noise_start_max=60), noisy=True)
+    arrays, info, _ = cw.run_episode(FakeServer(), 3, args_of(noise_fraction=0.5), noisy=True)
     clean_arrays, _, _ = cw.run_episode(FakeServer(), 3, args_of(noise_fraction=0.5), noisy=False)
     assert info["noisy"] and info["noise_steps"] > 0 and arrays["noise"].shape == (len(arrays["actions"]), 7) and (arrays["noise"] != 0).any()
     assert bool(arrays["noisy"]) and not bool(clean_arrays["noisy"]) and not (clean_arrays["noise"] != 0).any()
@@ -260,3 +260,13 @@ def test_teleop_step_returns_the_eraser_state_only_when_asked():
     assert "erased_fraction" not in backend.debug(request)
     out = backend.debug({**request, "with_eraser": True})
     assert out["eraser_pos"][0].tolist() == pytest.approx([0.1, -0.05]) and out["normal_force"][0] == pytest.approx(4.2) and out["erased_fraction"][0] == pytest.approx(0.4)
+
+
+def test_the_noise_repeats_through_the_whole_wipe_never_in_the_descent_and_moves_the_eraser():
+    arrays, info, _ = cw.run_episode(FakeServer(), 3, args_of(noise_fraction=1.0), noisy=True)
+    noise_steps = np.flatnonzero((arrays["noise"] != 0).any(axis=1))
+    first_sweep_step = info["descend_steps"]
+    assert noise_steps.min() > first_sweep_step                                       # nothing while the eraser goes down
+    assert noise_steps.max() > 0.5 * len(arrays["actions"])                           # still noisy in the second half of the wipe
+    assert info["noise_steps"] >= 30 and info["success"]
+    assert "mean_dev_noise_mm" in info and "mean_dev_quiet_mm" in info                  # the noise effect is reported (the fake plant is too forgiving to compare them)
