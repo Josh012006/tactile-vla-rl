@@ -1,7 +1,7 @@
 # SFT of pi0-FAST with LoRA on the WHITEBOARD task (the arm holds the eraser and wipes the writing) noisy scripted demonstrations (35 percent of the demonstrations with noise injection, clean labels; 100 episodes, all of them).
 # Touch is NOT used: cameras, joints, gripper, prompt only (baseline of the touch study). The taxels / force in the demonstrations are ignored.
 # Normalisation statistics: those computed on THE DEMONSTRATIONS OF THIS RUN over 10 steps chunks (assets/norm_stats/whiteboard_wipe/pi0_fast_noisy), BEFORE the run:
-#   python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/Whiteboard_Robotiq_noisy --output-dir assets/norm_stats/whiteboard_wipe --asset-id pi0_fast_noisy --max-episodes 100 --horizon 10 --droid-stats <the PolaRiS checkpoint's norm_stats.json>
+#   python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/Whiteboard_Robotiq_noisy --output-dir assets/norm_stats/whiteboard_wipe --asset-id pi0_fast_noisy --max-episodes 100 --horizon 10 --droid-stats $OPENPI_DATA_HOME/openpi-assets/checkpoints/polaris/pi0_fast_droid_jointpos_polaris/assets/droid/norm_stats.json (OPENPI_DATA_HOME defaults to ~/.cache/openpi)
 # Check the FAST round trip before training: python -m scripts.fast_roundtrip --demos-dir demos/isaaclab/Whiteboard_Robotiq_noisy --stats assets/norm_stats/whiteboard_wipe:pi0_fast_noisy
 # The checkpoints carry them (checkpoints/<step>/assets/); an evaluation or an RL run that loads one of them must use the same `norm_stats` block (model_set below).
 # NOT MEASURED YET for this task: the training length / learning rate of configs/algo/sft.yaml (chosen on PegInsert). The prompt the demonstrations carry is checked against the task YAML below.
