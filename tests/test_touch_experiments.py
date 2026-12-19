@@ -53,7 +53,7 @@ def test_every_config_is_what_the_script_writes_and_the_files_are_all_there():
 
 def test_the_touch_configs_do_not_hide_in_the_folders_of_the_no_touch_ones():
     flat = {p.parent.name: 0 for p in (ROOT / "configs" / "experiment" / "sft").glob("*/*.yaml")}
-    assert set(flat) == set(TE.TASKS)
+    assert set(flat) - {"whiteboard_wipe"} == set(TE.TASKS)          # the whiteboard has its baseline configs (configs/experiment/sft/whiteboard_wipe), not yet the touch ones
     assert not [p for p in (ROOT / "configs" / "experiment" / "sft").glob("*/*.yaml") if "touch" in p.name]       # the glob of the no-touch tests sees none of them
 
 

@@ -1,0 +1,29 @@
+# SFT of pi0-FAST with LoRA on the WHITEBOARD task (the arm holds the eraser and wipes the writing) teleoperated demonstrations (50 episodes, all of them).
+# Touch is NOT used: cameras, joints, gripper, prompt only (baseline of the touch study). The taxels / force in the demonstrations are ignored.
+# Normalisation statistics: those computed on THE DEMONSTRATIONS OF THIS RUN over 10 steps chunks (assets/norm_stats/whiteboard_wipe/pi0_fast_teleop), BEFORE the run:
+#   python -m scripts.demos.compute_demo_norm_stats --demos-dir demos/isaaclab/Whiteboard_Robotiq_teleop --output-dir assets/norm_stats/whiteboard_wipe --asset-id pi0_fast_teleop --max-episodes 50 --horizon 10 --droid-stats <the PolaRiS checkpoint's norm_stats.json>
+# Check the FAST round trip before training: python -m scripts.fast_roundtrip --demos-dir demos/isaaclab/Whiteboard_Robotiq_teleop --stats assets/norm_stats/whiteboard_wipe:pi0_fast_teleop
+# The checkpoints carry them (checkpoints/<step>/assets/); an evaluation or an RL run that loads one of them must use the same `norm_stats` block (model_set below).
+# NOT MEASURED YET for this task: the training length / learning rate of configs/algo/sft.yaml (chosen on PegInsert). The prompt the demonstrations carry is checked against the task YAML below.
+# Everything else (steps, batch, learning rate, checkpoints every 200 steps, resume snapshots, wandb) is configs/algo/sft.yaml; the model is configs/model/pi0_fast.yaml (LoRA).
+#
+#   sbatch jobs/job_sft_lora.sh --experiment configs/experiment/sft/whiteboard_wipe/pi0_fast_lora_teleop.yaml [--set seed=43]      (--set seed=N renames the run ..._seedN)
+#   continue it:  sbatch jobs/job_sft_lora.sh --resume runs/sft/whiteboard_wipe/whiteboard_wipe_pi0_fast_lora_teleop_seed42
+#   evaluate it:  sbatch jobs/job_eval_sft.sh --run runs/sft/whiteboard_wipe/whiteboard_wipe_pi0_fast_lora_teleop_seed42 --n-episodes 50        (the env YAML is the `task` below: nothing else to give)
+# Output: runs/sft/whiteboard_wipe/whiteboard_wipe_pi0_fast_lora_teleop_seed42/
+name: whiteboard_wipe_pi0_fast_lora_teleop_seed42
+description: "pi0-FAST LoRA SFT, whiteboard wipe, teleoperated demonstrations, normalisation statistics of its own demonstrations (10 steps), no touch"
+model: pi0_fast
+full: false
+task: configs/task/whiteboard_wipe.yaml         # recorded in the run's config.json: the evaluation and the RL use this env YAML; also checks the prompt of the demonstrations against it
+demos:
+  - demos/isaaclab/Whiteboard_Robotiq_teleop
+set:
+  output_root: runs/sft/whiteboard_wipe
+  num_demos: 50                   # the first 50 episodes of the folder (all of them), written here so that the file says it; --max-episodes of the norm stats must be the same
+  seed: 42                         # the SFT seed, really used by the training: LoRA initialisation, order of the rows, noise
+model_set:                       # touch off in every component the model has (it is off in the model YAML too: written here so that the file says it)
+  vlm.use_tactile: false
+  vlm.use_force: false
+  norm_stats.dir: assets/norm_stats/whiteboard_wipe            # <dir>/<asset_id>/norm_stats.json
+  norm_stats.asset_id: pi0_fast_teleop
