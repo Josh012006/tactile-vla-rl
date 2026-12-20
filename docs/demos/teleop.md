@@ -198,7 +198,7 @@ Check the new demos on the cluster (`demos/isaaclab/Forge<Task>_Robotiq_teleop`)
 
 ## 9. Whiteboard wipe
 
-Task `whiteboard_wipe` (the eraser is held by the closed gripper; the success is 90 % of the writing erased; a demo is kept from 95 %, `--min-erased`). Server: `sbatch --time=03:00:00 jobs/job_teleop_server.sh --task whiteboard_wipe`
+Task `whiteboard_wipe` (the eraser is held by the closed gripper; the success is 95 % of the writing erased; a demo is kept from the same share, `--min-erased`). Server: `sbatch --time=03:00:00 jobs/job_teleop_server.sh --task whiteboard_wipe`
 (it sets `success_hold_steps=1`; the client refuses another value). Recommended client command:
 
 ```

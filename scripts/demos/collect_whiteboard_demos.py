@@ -144,7 +144,7 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0, help="Attempt i uses reset seed (seed + i).")
     p.add_argument("--index-start", type=int, default=0, help="Number of the first file written (to add to a folder that already has demos).")
     p.add_argument("--max-steps", type=int, default=None, help="Default: the server's max_steps_per_episode.")
-    p.add_argument("--min-erased", type=float, default=0.95, help="A demo is kept when this share of the writing is erased at its end (the task's success is 0.90).")
+    p.add_argument("--min-erased", type=float, default=0.95, help="A demo is kept when this share of the writing is erased at its end (the task's success is 0.95, the same share).")
     p.add_argument("--target-force", type=float, default=5.0, help="N, what the pressure loop aims at.")
     p.add_argument("--tol", type=float, default=0.025, help="m, the eraser has reached the point it aims at within this.")
     p.add_argument("--look", type=int, default=4, help="Path points between the reached point and the aimed one.")
