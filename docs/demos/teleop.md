@@ -65,7 +65,7 @@ Two terminals on the PC.
      record the same episodes twice.
    - `--scale 2` makes the window smaller (default 3: 1792 px wide with the taxel panel); `--no-tactile` removes the taxel panel.
    - The demos go to `demos/isaaclab/Forge<Task>_Robotiq_teleop` on the cluster (`--out-dir` to change it, `--out-dir ''` to record nothing). The whiteboard goes to `demos/isaaclab/Whiteboard_Robotiq_teleop`.
-   - Whiteboard: start the server with `--task whiteboard_wipe` and read section 9 first: `--view exterior` is recommended.
+   - Whiteboard: start the server with `--task whiteboard_wipe` and read section 9 first: `--view table` is recommended.
 
 At start-up the client connects, checks the server, and prints the task, its prompt, the geometry of the success rule, the network round trip, the directions of the mouse and, last, the line
 `long-demo warning: after N of the M steps`. The window opens on the first episode.
@@ -134,9 +134,11 @@ The status line turns orange after 60 % of the episode length (`--soft-limit-ste
 takes 0.3 to 0.4 s through the tunnel). You can stop and look at no cost, and what is recorded is at the policy's 15 Hz, in the same format as the scripted demos. **AUTO mode (C)** steps the simulation
 at every loop even without input: use it to let the 5 success steps pass once the object is in place (or press Space 5 times). `--continuous` starts in AUTO mode.
 
-**Directions.** If a direction is wrong for your window, `--flip-x`, `--flip-y` or `--rotate-deg` fix it; the directions are printed at every reset. `--view wrist` (default) makes the mouse and the arrows follow the
-wrist image, which turns with the hand; `--view exterior` makes them follow the exterior (base) camera, whose directions never change. Only the horizontal moves depend on the view: W / S (up / down) and Q / E (turn about
-the vertical) are in the fixed frame of the world in both.
+**Directions.** If a direction is wrong for your window, `--flip-x`, `--flip-y` or `--rotate-deg` fix it; the directions are printed at every reset. Three views: `--view wrist` (default) makes the mouse and the arrows follow the
+wrist image, which turns with the hand; `--view exterior` makes them follow the exterior (base) camera, whose directions never change but which looks at the table obliquely, so a stroke along the board's edge mixes
+two of the table's axes; `--view table` makes them follow the table seen from straight above, as if the camera looked down along the vertical: the directions are the table's own axes (the env x / y axes, which are the
+board's edges), they never change, and an arrow key moves along one axis only. In `table`, up on the screen is the way the exterior camera looks (towards the robot base for the default camera, env -x) and right is env +y; `--flip-x`, `--flip-y` and
+`--rotate-deg` still apply. Only the horizontal moves depend on the view: W / S (up / down) and Q / E (turn about the vertical) are in the fixed frame of the world in all three. The HUD names the view and its directions.
 
 **Step sizes.** `--xy-gain-mm` (mouse, mm per pixel), `--key-xy-mm` (arrows, mm per step), `--z-rate-mm` (W / S), `--max-xy-mm` and `--max-z-mm` (caps per step), `--max-joint-step` (safety, rad per step) and, on the
 whiteboard, `--descend-mm` (the descent to the board). `--speed S` multiplies every one of them that you do not give yourself (3 on the whiteboard, 1 on the other tasks); a size given by hand is used as it is. The yaw
@@ -200,12 +202,13 @@ Task `whiteboard_wipe` (the eraser is held by the closed gripper; the success is
 (it sets `success_hold_steps=1`; the client refuses another value). Recommended client command:
 
 ```
-python teleop_client.py --host localhost --port 8102 --seed 100 --view exterior
+python teleop_client.py --host localhost --port 8102 --seed 100 --view table
 ```
 
-- **Use `--view exterior`.** By default the mouse and the arrows follow the wrist image, so their directions depend on how the hand is turned: after a turn with Q / E, "left" is no longer the same
-  direction on the board, and a stroke meant to go straight along the board drifts across it. With `--view exterior` the directions are those of the exterior camera and stay the same for the whole episode,
-  whatever the hand does. W / S and Q / E are in the fixed frame in both views, so they do not change. The wrist view is not wrong, it just turns; this was not measured as the cause of any case where the eraser left
+- **Use `--view table`.** By default the mouse and the arrows follow the wrist image, so their directions depend on how the hand is turned: after a turn with Q / E, "left" is no longer the same
+  direction on the board. `--view exterior` fixes that, but the exterior camera is not in the plane of the board (it looks at it obliquely), so its "up" and "right" are mixtures of the board's two axes: a stroke along the board's
+  edge needs both arrow keys. With `--view table` the controls are those of a camera looking straight down at the board: an arrow key moves along one axis of the board only (up = env -x, towards the robot base, right = env +y),
+  for the whole episode, whatever the hand does. W / S and Q / E are in the fixed frame in all views, so they do not change. The wrist view was not measured as the cause of any case where the eraser left
   the board (a stroke that is too fast is another candidate, see below).
 - **The pressure is automatic.** W / S do nothing: the eraser goes down by itself (`--descend-mm`) until it touches, then a force loop keeps `--target-force` (5 N). Press C for AUTO steps. `--no-press-assist` gives W / S back.
 - **Speed.** The step sizes are tripled by default (`--speed 3`): mouse 0.3 mm per pixel, arrows 6 mm per step, at most 30 mm in xy, descent 12 mm per step. A fast stroke can lift the eraser, because the arm follows with a lag and the

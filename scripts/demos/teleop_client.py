@@ -371,6 +371,28 @@ def screen_axes(flip_x=False, flip_y=False, rotate_deg=0.0):
     return right, forward
 
 
+def table_axes(flip_x=False, flip_y=False, rotate_deg=0.0):
+    """Unit vectors (x, y of the env frame) of 'mouse right' and 'mouse forward' for a view from straight above, as if the camera looked down along the vertical (its image plane parallel to the table).
+
+    The directions are those of the table: the env x / y axes, which are also the edges of the board. 'Forward' is the exterior camera's horizontal direction of view snapped to the nearest
+    of these axes (for the default camera: -x, towards the robot base, so the top of the screen is the far side of the left image), and 'right' is to the right of it seen from above
+    (forward x up): +y. They never change during an episode, whatever the hand does, and a stroke along the board's long side is a pure arrow key, with no mixing of the two axes
+    that the oblique exterior camera gives.
+    """
+    f = np.asarray(EXTERIOR_TARGET[:2], dtype=np.float64) - np.asarray(EXTERIOR_EYE[:2], dtype=np.float64)
+    forward = np.zeros(2)
+    forward[int(np.argmax(np.abs(f)))] = np.sign(f[int(np.argmax(np.abs(f)))])
+    right = np.array([forward[1], -forward[0]])
+    a = np.deg2rad(rotate_deg)
+    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    right, forward = rot @ right, rot @ forward
+    if flip_x:
+        right = -right
+    if flip_y:
+        forward = -forward
+    return right, forward
+
+
 def quat_to_matrix(q):
     """3x3 rotation matrix of a quaternion (w, x, y, z)."""
     w, x, y, z = np.asarray(q, dtype=np.float64) / np.linalg.norm(q)
@@ -456,10 +478,17 @@ def wrist_axes(hand_quat, flip_x=False, flip_y=False, rotate_deg=0.0, wrist_rot=
 
 
 def view_axes(args, hand_quat, wrist_rot=WRIST_ROT):
-    """Directions of mouse right / mouse up in the env frame, for the chosen view (wrist or exterior image)."""
+    """Directions of mouse right / mouse up in the env frame, for the chosen view (wrist image, exterior image, or the table seen from above)."""
     if args.view == "exterior":
         return screen_axes(args.flip_x, args.flip_y, args.rotate_deg)
+    if args.view == "table":
+        return table_axes(args.flip_x, args.flip_y, args.rotate_deg)
     return wrist_axes(hand_quat, args.flip_x, args.flip_y, args.rotate_deg, wrist_rot)
+
+
+def view_name(view):
+    """What the HUD calls a view: 'wrist image', 'exterior image', 'table (top view)'."""
+    return "table (top view)" if view == "table" else f"{view} image"
 
 
 def resolve_step_sizes(args, whiteboard=False):
@@ -973,9 +1002,10 @@ def main():
                    help="Multiplies every joint-target change (as --cmd-gain of collect_waypoint_demos.py).")
     p.add_argument("--max-joint-step", type=float, default=None, help="Safety: largest joint-target change (rad) (0.05 x --speed). A move that needs more is scaled down as a whole.")
     # mouse and arrow directions
-    p.add_argument("--view", choices=("wrist", "exterior"), default="wrist",
-                   help="Image the mouse and the arrows refer to: the wrist camera (right image, default) or the "
-                        "exterior camera (left image).")
+    p.add_argument("--view", choices=("wrist", "exterior", "table"), default="wrist",
+                   help="What the mouse and the arrows refer to: the wrist camera (middle image, default; its directions turn with the hand), the exterior camera (left image; fixed, "
+                        "but oblique to the table) or the table seen from straight above (as if the camera looked down along the vertical: the directions are the table's own axes, "
+                        "fixed; 'up' is the way the exterior camera looks). W / S and Q / E do not depend on it. Recommended for the whiteboard: table.")
     p.add_argument("--flip-x", action="store_true", help="Mouse right moves the peg to the left of the image.")
     p.add_argument("--flip-y", action="store_true", help="Mouse forward moves the peg towards the camera.")
     p.add_argument("--rotate-deg", type=float, default=0.0, help="Rotate the mouse directions in the table plane.")
@@ -1037,7 +1067,7 @@ def main():
 
     def describe_axes():
         right, up = session.axes
-        return (f"{args.view} image: right -> env (x, y) = ({right[0]:+.2f}, {right[1]:+.2f})   "
+        return (f"{view_name(args.view)}: right -> env (x, y) = ({right[0]:+.2f}, {right[1]:+.2f})   "
                 f"up -> ({up[0]:+.2f}, {up[1]:+.2f})")
     print(describe_axes())
     print(f"observation keys: {sorted(session.obs.keys())}")
@@ -1236,12 +1266,12 @@ def main():
                       f"inputs: mouse pending ({acc[0]:+4d},{acc[1]:+4d}) px   keys: {' '.join(down_keys) or '-'}   "
                       f"mode: {mode}   mouse {'CAPTURED' if grabbed else 'free'}, {'ON' if mouse_on else 'LOCKED'}", DIM)
         y = draw_text(screen, font, 10, y,
-                      f"{args.view} image: right -> env ({session.axes[0][0]:+.2f},{session.axes[0][1]:+.2f})  up -> "
+                      f"{view_name(args.view)}: right -> env ({session.axes[0][0]:+.2f},{session.axes[0][1]:+.2f})  up -> "
                       f"({session.axes[1][0]:+.2f},{session.axes[1][1]:+.2f})   mouse {args.xy_gain_mm:g} mm/px   "
                       f"arrows {args.key_xy_mm:g} mm/step   "
                       f"W/S {args.z_rate_mm:g} mm/step", DIM)
         y = draw_text(screen, font, 10, y,
-                      "Tab capture  mouse/arrows = xy (wrist)  W/S up/down  Q/E turn hand  Shift fine  Ctrl fast  Space wait", DIM)
+                      f"Tab capture  mouse/arrows = xy ({args.view})  W/S up/down  Q/E turn hand  Shift fine  Ctrl fast  Space wait", DIM)
         draw_text(screen, font, 10, y,
                   "C auto steps  M mouse on/off  " + ("F finish  " if session.whiteboard else "") + "Enter save (after SUCCESS)  Z same seed  R next  B previous  Esc quit", DIM)
         pygame.display.flip()

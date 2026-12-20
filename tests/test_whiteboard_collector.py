@@ -304,3 +304,26 @@ def test_exterior_view_directions_never_turn_with_the_hand_but_the_wrist_ones_do
     for view in (ext, wrist):
         delta = tc.build_delta(inp, tc.view_axes(view, q1), 0.3, 12.0, 30.0, 45.0, 6.0)
         assert delta[0] == 0.0 and delta[1] == 0.0 and delta[2] == pytest.approx(0.012)        # up: the vertical of the world, whatever the view
+
+
+def test_table_view_is_the_table_seen_from_above_fixed_and_aligned_with_the_board():
+    """--view table: right / up are the env axes (the board's edges), 'up' is the exterior camera's direction of view snapped to an axis, right = up x vertical, whatever the hand yaw; flips and rotation apply."""
+    right, up = tc.table_axes()
+    assert np.allclose(right, (0.0, 1.0)) and np.allclose(up, (-1.0, 0.0))                  # default camera: it looks along -x (and -y), so up = -x, right = +y
+    assert np.isclose(np.linalg.norm(right), 1.0) and np.isclose(np.linalg.norm(up), 1.0) and np.isclose(right @ up, 0.0)
+    assert np.allclose(right, (up[1], -up[0]))                                                # right = up x vertical (seen from above, the same handedness as the exterior image)
+    ext_right, ext_up = tc.screen_axes()
+    assert right @ ext_right > 0.7 and up @ ext_up > 0.7                                     # the same sides as the exterior image, only snapped to the board's axes
+    assert np.allclose(tc.table_axes(flip_x=True)[0], -right) and np.allclose(tc.table_axes(flip_y=True)[1], -up)
+    r90, u90 = tc.table_axes(rotate_deg=90.0)
+    assert np.allclose(r90, (-1.0, 0.0)) and np.allclose(u90, (0.0, -1.0))
+    q0 = np.array([0.0, 1.0, 0.0, 0.0])
+    q1 = tc.quat_mul(tc.yaw_quat(np.deg2rad(40.0)), q0)
+    view = Namespace(view="table", flip_x=False, flip_y=False, rotate_deg=0.0)
+    for a, b in zip(tc.view_axes(view, q0), tc.view_axes(view, q1)):
+        assert np.allclose(a, b)
+    assert np.allclose(tc.view_axes(view, q0)[0], right) and np.allclose(tc.view_axes(view, q0)[1], up)
+    inp = Namespace(dx=0, dy=0, fine=False, fast=False, right=True, left=False, forward=False, back=False, up=False, down=False, yaw_left=False, yaw_right=False)
+    delta = tc.build_delta(inp, tc.view_axes(view, q1), 0.3, 12.0, 30.0, 45.0, 6.0)
+    assert np.allclose(delta, (0.0, 0.006, 0.0))                                             # the right arrow moves along +y only, 6 mm
+    assert tc.view_name("table") == "table (top view)" and tc.view_name("wrist") == "wrist image"
