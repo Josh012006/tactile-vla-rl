@@ -270,3 +270,21 @@ def test_the_noise_repeats_through_the_whole_wipe_never_in_the_descent_and_moves
     assert noise_steps.max() > 0.5 * len(arrays["actions"])                           # still noisy in the second half of the wipe
     assert info["noise_steps"] >= 30 and info["success"]
     assert "mean_dev_noise_mm" in info and "mean_dev_quiet_mm" in info                  # the noise effect is reported (the fake plant is too forgiving to compare them)
+
+
+def test_teleop_step_sizes_follow_speed_and_hand_given_sizes_win():
+    """Whiteboard: every step size is tripled by default; --speed rescales them; a size given by hand is kept; the other tasks stay at speed 1; the descent follows --descend-mm."""
+    base = tc.STEP_SIZES
+    a = Namespace(speed=None, **{k: None for k in base})
+    assert tc.resolve_step_sizes(a, whiteboard=True) == tc.WB_SPEED
+    assert all(getattr(a, k) == pytest.approx(v * tc.WB_SPEED) for k, v in base.items())
+    b = Namespace(speed=None, **{k: None for k in base})
+    assert tc.resolve_step_sizes(b, whiteboard=False) == 1.0
+    assert all(getattr(b, k) == pytest.approx(v) for k, v in base.items())
+    c = Namespace(speed=2.5, **{k: None for k in base}); c.key_xy_mm = 9.0
+    tc.resolve_step_sizes(c, whiteboard=True)
+    assert c.key_xy_mm == 9.0 and c.max_xy_mm == pytest.approx(25.0) and c.descend_mm == pytest.approx(10.0)
+    session = tc.Session.__new__(tc.Session)
+    session.args = Namespace(descend_mm=12.0, target_force=5.0)
+    session.eraser, session.min_force, session.contact = (np.zeros(2), 0.0, 0.0), 3.0, False
+    assert session.assist_dz() == pytest.approx(-0.012)

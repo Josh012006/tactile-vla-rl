@@ -100,7 +100,8 @@ until you press M, which hands the peg to the mouse; M again locks it again. M i
     M            mouse control on / off: LOCKED at start-up (moving the mouse does nothing), M unlocks it, M locks it again
     Tab          capture / release the mouse (the window)      Esc  quit
 The caps per step (--max-xy-mm, --max-z-mm) are the same order as the scripted demos; the size of a move is
---xy-gain-mm per mouse pixel and --z-rate-mm per step with W / S. If a direction is wrong for your window, use
+--xy-gain-mm per mouse pixel and --z-rate-mm per step with W / S. --speed S multiplies all the step sizes you do not give yourself (mouse, arrows, W / S, the caps, --max-joint-step and, on the
+whiteboard, the descent --descend-mm): 3 by default on the whiteboard, 1 on the other tasks; a size given by hand is used as it is. The sizes in use are printed at start-up. If a direction is wrong for your window, use
 --flip-x / --flip-y / --rotate-deg (the directions are printed at every reset).
 
 LOADING BARS (the window used to freeze without a word during these two waits; both run in a thread while the window draws the bar, nothing else changes):
@@ -169,6 +170,9 @@ WB_DESCEND_STEP = 0.004     # m per step while the eraser goes down to the board
 WB_ZOFF_RANGE = (-0.02, 0.004)
 WB_PRESS_GAIN = 0.0004      # m per N of force error and per step
 WB_FORCE_SMOOTHING = 0.5
+WB_SPEED = 3.0               # whiteboard: every step size below is tripled unless --speed or the size itself is given (18 Dec. 2026: 50 steps just to go down at 4 mm)
+# the step sizes that --speed scales, with their value at speed 1 (the defaults of the other tasks); the argument of each is None until resolve_step_sizes sets it
+STEP_SIZES = {"xy_gain_mm": 0.1, "key_xy_mm": 2.0, "max_xy_mm": 10.0, "z_rate_mm": 4.0, "max_z_mm": 15.0, "max_joint_step": 0.05, "descend_mm": 4.0}
 WB_SOFT_LIMIT_FRACTION = 0.85   # a scripted wipe takes 359 of the 450 steps: the orange warning of the other tasks (60 %) would nag all the time
 # observation key -> array name in the .npz (same as RECORDED of collect_waypoint_demos.py)
 RECORDED = {
@@ -458,6 +462,17 @@ def view_axes(args, hand_quat, wrist_rot=WRIST_ROT):
     return wrist_axes(hand_quat, args.flip_x, args.flip_y, args.rotate_deg, wrist_rot)
 
 
+def resolve_step_sizes(args, whiteboard=False):
+    """Fill the step sizes the operator did not give: base value x speed (--speed, else WB_SPEED on the whiteboard and 1 elsewhere). A size given by hand is used as it is, whatever the speed.
+    Returns the speed used. The yaw rate is not scaled (the wrist follows badly above 1 degree per step, see --yaw-rate-deg)."""
+    speed = getattr(args, "speed", None)
+    speed = float(speed) if speed is not None else (WB_SPEED if whiteboard else 1.0)
+    for name, base in STEP_SIZES.items():
+        if getattr(args, name, None) is None:
+            setattr(args, name, base * speed)
+    return speed
+
+
 def build_delta(inp, axes, xy_gain_mm, z_rate_mm, max_xy_mm, max_z_mm, key_xy_mm=2.0):
     """The peg translation (m, env frame) of one control step, from the inputs. Capped per step."""
     scale = 0.25 if inp.fine else (2.5 if inp.fast else 1.0)
@@ -538,7 +553,8 @@ class Session:
         force = self.eraser[1]
         self.contact = self.contact or force >= self.min_force
         if not self.contact:
-            return -WB_DESCEND_STEP
+            descend_mm = getattr(self.args, "descend_mm", None)
+            return -(WB_DESCEND_STEP if descend_mm is None else descend_mm * 1e-3)
         self.f_s = WB_FORCE_SMOOTHING * self.f_s + (1.0 - WB_FORCE_SMOOTHING) * force
         self.zoff = float(np.clip(self.zoff - WB_PRESS_GAIN * (self.args.target_force - self.f_s), *WB_ZOFF_RANGE))
         return self.zoff
@@ -928,8 +944,12 @@ def main():
     p.add_argument("--hold", action="store_true",
                    help="Do not move the arm (step 1 behaviour): continuous zero moves, to measure the latency.")
     # size of the moves
-    p.add_argument("--xy-gain-mm", type=float, default=0.1, help="Peg move (mm) per mouse pixel, in the horizontal plane.")
-    p.add_argument("--z-rate-mm", type=float, default=4.0, help="Peg move (mm) per step while W / S is down.")
+    p.add_argument("--speed", type=float, default=None,
+                   help=f"Multiplies the step sizes you do not give yourself (--xy-gain-mm, --key-xy-mm, --max-xy-mm, --z-rate-mm, --max-z-mm, --max-joint-step, --descend-mm; not the yaw). "
+                        f"Default: {WB_SPEED:g} on the whiteboard, 1 on the other tasks. A size given by hand is used as it is.")
+    p.add_argument("--descend-mm", type=float, default=None, help="Whiteboard: move (mm) down per step while the eraser goes to the board, before the first contact (4 x --speed).")
+    p.add_argument("--xy-gain-mm", type=float, default=None, help="Peg move (mm) per mouse pixel, in the horizontal plane (0.1 x --speed).")
+    p.add_argument("--z-rate-mm", type=float, default=None, help="Peg move (mm) per step while W / S is down (4 x --speed).")
     p.add_argument("--yaw-rate-deg", type=float, default=1.0,
                    help="Rotation of the hand about the vertical (degrees) per step while Q / E is down (Shift x0.25, Ctrl x2). NutThread needs it; 0 disables the keys. "
                         "At 3 degrees the wrist turned only 1.1 degrees per step and the hand drifted 18 mm (scripts/demos/yaw_check.py); at 1 it follows with a lag of ~2 degrees.")
@@ -945,13 +965,13 @@ def main():
     p.add_argument("--ik-iterations", type=int, default=1,
                    help="Damped solves of the IK per step (1 = FORGE's single one). A turn of the hand with one solve pushes the fingertip down by 0.2-0.3 mm per step (seen on NutThread: the "
                         "nut went down while turning with no W / S pressed); 3 solves cut it to 0.042 mm per degree and no further: --z-lead-mm is the fix, this option stays at 1.")
-    p.add_argument("--key-xy-mm", type=float, default=2.0,
-                   help="Peg move (mm) per step while an arrow key is down (Shift x0.25, Ctrl x2.5).")
-    p.add_argument("--max-xy-mm", type=float, default=10.0, help="Largest horizontal move per step (mm).")
-    p.add_argument("--max-z-mm", type=float, default=15.0, help="Largest vertical move per step (mm).")
+    p.add_argument("--key-xy-mm", type=float, default=None,
+                   help="Peg move (mm) per step while an arrow key is down (2 x --speed; Shift x0.25, Ctrl x2.5).")
+    p.add_argument("--max-xy-mm", type=float, default=None, help="Largest horizontal move per step (mm) (10 x --speed).")
+    p.add_argument("--max-z-mm", type=float, default=None, help="Largest vertical move per step (mm) (15 x --speed).")
     p.add_argument("--cmd-gain", type=float, default=1.0,
                    help="Multiplies every joint-target change (as --cmd-gain of collect_waypoint_demos.py).")
-    p.add_argument("--max-joint-step", type=float, default=0.05, help="Safety: largest joint-target change (rad).")
+    p.add_argument("--max-joint-step", type=float, default=None, help="Safety: largest joint-target change (rad) (0.05 x --speed). A move that needs more is scaled down as a whole.")
     # mouse and arrow directions
     p.add_argument("--view", choices=("wrist", "exterior"), default="wrist",
                    help="Image the mouse and the arrows refer to: the wrist camera (right image, default) or the "
@@ -979,6 +999,7 @@ def main():
     env = RemoteEnv(args.host, args.port)
     wb = env.detect_whiteboard()
     env.check_server()
+    speed = resolve_step_sizes(args, whiteboard=wb)
     task_name = "whiteboard_wipe" if wb else env.spec["robot"].get("task")
     if args.out_dir is None:
         args.out_dir = default_out_dir(task_name, whiteboard=wb)
@@ -992,6 +1013,8 @@ def main():
         args.soft_limit_steps = int(round(WB_SOFT_LIMIT_FRACTION * args.max_steps))
     geom = {} if wb else env.debug("task_geometry")
     print(f"connected to {env.uri}   task: {task_name or '(not told by the server: PegInsert assumed)'}   prompt: {prompt!r}")
+    print(f"step sizes (speed x{speed:g}): mouse {args.xy_gain_mm:g} mm/px, arrows {args.key_xy_mm:g} mm/step, at most {args.max_xy_mm:g} mm in xy, W / S {args.z_rate_mm:g} mm/step (at most {args.max_z_mm:g}), "
+          f"descent {args.descend_mm:g} mm/step, joint targets at most {args.max_joint_step:g} rad/step, yaw {args.yaw_rate_deg:g} deg/step")
     if wb:
         print(f"whiteboard: move the eraser over the writing with the mouse / arrows; the pressure is automatic ({args.target_force:g} N, W / S do nothing"
               f"{'' if args.press_assist else ' -- OFF: press with W / S'}); the eraser goes down by itself on the first steps (press C for AUTO steps). "
