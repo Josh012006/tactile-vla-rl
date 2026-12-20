@@ -64,7 +64,8 @@ Two terminals on the PC.
    - `--seed` is the reset seed of the first episode; the next one uses `seed + 1`, and so on (**B** goes back to `seed - 1`). The same seed always gives the same start state: use **another `--seed` for every session** so that two sessions do not
      record the same episodes twice.
    - `--scale 2` makes the window smaller (default 3: 1792 px wide with the taxel panel); `--no-tactile` removes the taxel panel.
-   - The demos go to `demos/isaaclab/Forge<Task>_Robotiq_teleop` on the cluster (`--out-dir` to change it, `--out-dir ''` to record nothing).
+   - The demos go to `demos/isaaclab/Forge<Task>_Robotiq_teleop` on the cluster (`--out-dir` to change it, `--out-dir ''` to record nothing). The whiteboard goes to `demos/isaaclab/Whiteboard_Robotiq_teleop`.
+   - Whiteboard: start the server with `--task whiteboard_wipe` and read section 9 first: `--view exterior` is recommended.
 
 At start-up the client connects, checks the server, and prints the task, its prompt, the geometry of the success rule, the network round trip, the directions of the mouse and, last, the line
 `long-demo warning: after N of the M steps`. The window opens on the first episode.
@@ -133,8 +134,13 @@ The status line turns orange after 60 % of the episode length (`--soft-limit-ste
 takes 0.3 to 0.4 s through the tunnel). You can stop and look at no cost, and what is recorded is at the policy's 15 Hz, in the same format as the scripted demos. **AUTO mode (C)** steps the simulation
 at every loop even without input: use it to let the 5 success steps pass once the object is in place (or press Space 5 times). `--continuous` starts in AUTO mode.
 
-**Directions.** If a direction is wrong for your window, `--flip-x`, `--flip-y` or `--rotate-deg` fix it; the directions are printed at every reset. The size of the moves: `--xy-gain-mm` (0.1 mm per mouse
-pixel), `--max-xy-mm` and `--max-z-mm` (caps per step).
+**Directions.** If a direction is wrong for your window, `--flip-x`, `--flip-y` or `--rotate-deg` fix it; the directions are printed at every reset. `--view wrist` (default) makes the mouse and the arrows follow the
+wrist image, which turns with the hand; `--view exterior` makes them follow the exterior (base) camera, whose directions never change. Only the horizontal moves depend on the view: W / S (up / down) and Q / E (turn about
+the vertical) are in the fixed frame of the world in both.
+
+**Step sizes.** `--xy-gain-mm` (mouse, mm per pixel), `--key-xy-mm` (arrows, mm per step), `--z-rate-mm` (W / S), `--max-xy-mm` and `--max-z-mm` (caps per step), `--max-joint-step` (safety, rad per step) and, on the
+whiteboard, `--descend-mm` (the descent to the board). `--speed S` multiplies every one of them that you do not give yourself (3 on the whiteboard, 1 on the other tasks); a size given by hand is used as it is. The yaw
+rate (`--yaw-rate-deg`) is not scaled. The sizes in use are printed at start-up.
 
 **NutThread.** The hand has to turn about 93 degrees clockwise (E) for FORGE's success; the wrist stops at about 53 degrees counter-clockwise (Q), and the hand yaw line turns red from 45. The client holds the
 hand's horizontal position and the fingertip's height while it turns (`--pos-lead-mm`, `--z-lead-mm`, 3 mm), so the nut does not drift or sink with no key pressed; W / S still move what is held. Measurements:
@@ -187,3 +193,23 @@ Check the new demos on the cluster (`demos/isaaclab/Forge<Task>_Robotiq_teleop`)
 | `WRIST NEAR ITS LIMIT` (NutThread) | the hand is turned about 45 degrees counter-clockwise: turn back with E |
 | the long-demo warning shows too early | your copy of the client is older than the repo's, or you passed `--soft-limit-steps`: check the `long-demo warning: after N of the M steps` line printed at start-up |
 | the window is too big for the screen | `--scale 2` (and `--no-tactile`) |
+
+## 9. Whiteboard wipe
+
+Task `whiteboard_wipe` (the eraser is held by the closed gripper; the success is 90 % of the writing erased; a demo is kept from 95 %, `--min-erased`). Server: `sbatch --time=03:00:00 jobs/job_teleop_server.sh --task whiteboard_wipe`
+(it sets `success_hold_steps=1`; the client refuses another value). Recommended client command:
+
+```
+python teleop_client.py --host localhost --port 8102 --seed 100 --view exterior
+```
+
+- **Use `--view exterior`.** By default the mouse and the arrows follow the wrist image, so their directions depend on how the hand is turned: after a turn with Q / E, "left" is no longer the same
+  direction on the board, and a stroke meant to go straight along the board drifts across it. With `--view exterior` the directions are those of the exterior camera and stay the same for the whole episode,
+  whatever the hand does. W / S and Q / E are in the fixed frame in both views, so they do not change. The wrist view is not wrong, it just turns; this was not measured as the cause of any case where the eraser left
+  the board (a stroke that is too fast is another candidate, see below).
+- **The pressure is automatic.** W / S do nothing: the eraser goes down by itself (`--descend-mm`) until it touches, then a force loop keeps `--target-force` (5 N). Press C for AUTO steps. `--no-press-assist` gives W / S back.
+- **Speed.** The step sizes are tripled by default (`--speed 3`): mouse 0.3 mm per pixel, arrows 6 mm per step, at most 30 mm in xy, descent 12 mm per step. A fast stroke can lift the eraser, because the arm follows with a lag and the
+  force loop reacts slowly: if it leaves the board, lower it (`--speed 2`, or `--key-xy-mm 4`), or hold Shift (x 0.25). If the contact force peaks when the eraser arrives, lower `--descend-mm`.
+- **Finishing.** F ends the episode when you judge the board clean (kept when at least `--min-erased` is erased); a clean board or the step limit (450) also ends it. The HUD shows the share erased, the force and the position.
+  The window turns orange after 85 % of the steps.
+- **Format.** The demos are saved like the scripted ones (`ep_NNNN_seedS.npz`, `index.jsonl`), with the eraser position, the normal force and the erased fraction of every step.

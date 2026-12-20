@@ -288,3 +288,19 @@ def test_teleop_step_sizes_follow_speed_and_hand_given_sizes_win():
     session.args = Namespace(descend_mm=12.0, target_force=5.0)
     session.eraser, session.min_force, session.contact = (np.zeros(2), 0.0, 0.0), 3.0, False
     assert session.assist_dz() == pytest.approx(-0.012)
+
+
+def test_exterior_view_directions_never_turn_with_the_hand_but_the_wrist_ones_do():
+    """--view exterior: the mouse / arrow directions are those of the exterior camera whatever the hand yaw; --view wrist: they turn with it. W / S and Q / E do not depend on the view."""
+    q0 = np.array([0.0, 1.0, 0.0, 0.0])                                    # a hand looking down
+    q1 = tc.quat_mul(tc.yaw_quat(np.deg2rad(40.0)), q0)                    # the same hand turned by 40 degrees about the vertical
+    ext = Namespace(view="exterior", flip_x=False, flip_y=False, rotate_deg=0.0)
+    wrist = Namespace(view="wrist", flip_x=False, flip_y=False, rotate_deg=0.0)
+    for a, b in zip(tc.view_axes(ext, q0), tc.view_axes(ext, q1)):
+        assert np.allclose(a, b)
+    right0, right1 = tc.view_axes(wrist, q0)[0], tc.view_axes(wrist, q1)[0]
+    assert np.degrees(np.arccos(np.clip(right0 @ right1, -1.0, 1.0))) == pytest.approx(40.0, abs=1.0)
+    inp = Namespace(dx=0, dy=0, fine=False, fast=False, right=False, left=False, forward=False, back=False, up=True, down=False, yaw_left=False, yaw_right=False)
+    for view in (ext, wrist):
+        delta = tc.build_delta(inp, tc.view_axes(view, q1), 0.3, 12.0, 30.0, 45.0, 6.0)
+        assert delta[0] == 0.0 and delta[1] == 0.0 and delta[2] == pytest.approx(0.012)        # up: the vertical of the world, whatever the view
