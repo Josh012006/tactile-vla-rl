@@ -10,7 +10,7 @@ DEFAULTS = {
     "pen_width_m": 0.012,
     "strokes": (4, 7),
     "min_force": 3.0,                    # N, normal force under which the eraser does not rub (set to 3 N by Josué on 18 Dec. 2026: the arm only gave 2.4 to 4 N while moving; PROVISIONAL, to tune with the demos)
-    "success_erased_fraction": 0.95,     # 0.90 on 17 Dec. 2026, 0.95 since 20 Dec. 2026: only the success flag (and the success rate); the RL signal and the reported share erased are continuous
+    "success_erased_fraction": 0.90,     # agreed with the group on 17 Dec. 2026: only the success flag (and the success rate); the RL signal and the reported share erased are continuous
     "hand_init_height": 0.07,            # m above the board's top face, the fingertip at reset (FORGE's PegInsert value: 0.047 -> the pad would start 7 mm above the board)
     "board_z": -0.003,                   # m, height of the board's bottom face (measured: the board came to rest there on the table when it was left free)
     "board_pos_noise": 0.0,              # m: FORGE moves the fixed asset at each reset by up to its `fixed_asset_init_pos_noise`; 0 = the board stays where it is

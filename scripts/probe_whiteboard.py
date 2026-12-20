@@ -10,7 +10,7 @@ Stages (each prints what to look at; the whole run is about 5 minutes after the 
   2. contact    The fingertip goes down in 4 mm steps until the board pushes back: the normal force appears, the board does not sink, the eraser does not slip.
   3. sweep      A scripted boustrophedon with a push proportional to the missing force: the erased fraction must rise towards 1 and the cameras must show the writing disappearing.
                 A second ink board follows the same path WITHOUT any force condition: it says whether the path covers the writing (geometry) apart from whether the pressure was enough.
-  4. episode    (--stage episode, after 1-3) The same sweep through the VectorEnvManager, the code the env server runs: every answer carries `progress`, the success threshold only sets the flag
+  4. episode    (--stage episode, after 1-3) The same sweep through the VectorEnvManager, the code the env server runs: every answer carries `progress`, the 90 % success only sets the flag
                 (`end_on_success: false`), and the episode ends `terminated` only on a clean board.
 Other stage: --stage pattern  Reset, then an asymmetric "L" is written in place of the strokes (vertical bar on the left, foot to the right, in the BOARD frame): the images say whether the cameras
                 see the writing with the orientation of the ink model (the L must read as an L from the exterior camera, and the wrist camera sees it turned the way the hand is).
@@ -237,11 +237,10 @@ def main():
         res = P.StepResult.from_wire(mgr.step(sim.hold_actions()))
         ok("an answer carries the progress, equal to the env's erased fraction", res.progress is not None and np.abs(res.progress - env.erased_fraction()).max() < 1e-6)
         ok("nothing ends or succeeds on an untouched board", not res.terminated.any() and not res.success.any() and res.acting.all())
-        # leave half of what the threshold allows (5 % of the ink at 0.95: erased 0.975, past the threshold, board not clean) in environment 0 and 1
-        keep_share = 0.5 * (1.0 - threshold)
+        # leave 8 % of the ink in environment 0 and 1 (erased 0.92: past the 90 % threshold, board not clean)
         for i in range(env.num_envs):
             cells = np.argwhere(env.ink.ink[i])
-            keep = cells[: max(1, int(keep_share * env.ink.initial_cells[i]))]
+            keep = cells[: max(1, int(0.08 * env.ink.initial_cells[i]))]
             env.ink.ink[i][:] = False
             env.ink.ink[i][keep[:, 0], keep[:, 1]] = True
         res = P.StepResult.from_wire(mgr.step(sim.hold_actions()))
@@ -249,7 +248,7 @@ def main():
         ok(f"past {threshold:.0%} the success flag is set", (res.progress >= threshold).all() and res.success.all(), f"(progress {np.round(res.progress, 3).tolist()})")
         ok("the episode " + ("does not end there (end_on_success: false)" if not end_on_success else "ends there (end_on_success: true)"), bool(res.terminated.all()) == end_on_success)
         if not end_on_success:
-            env.ink.ink[0][:] = False                                     # environment 0 becomes clean, environment 1 keeps what it had left
+            env.ink.ink[0][:] = False                                     # environment 0 becomes clean, environment 1 keeps its 8 %
             res = P.StepResult.from_wire(mgr.step(sim.hold_actions()))
             print(f"[probe] episode: progress {np.round(res.progress, 3).tolist()} success {res.success.tolist()} terminated {res.terminated.tolist()} acting {res.acting.tolist()}", flush=True)
             ok("a clean board ends the episode (terminated) and the other one goes on", res.terminated.tolist() == [True] + [False] * (env.num_envs - 1) and abs(float(res.progress[0]) - 1.0) < 1e-6)

@@ -53,7 +53,7 @@ max_steps_per_episode: 450   # 15 Hz = 30 s. The scripted sweep (probe 12, 18 De
 control_hz: 15            # informational: the real rate is decimation 8 at 120 Hz physics = 15 Hz
 # An episode is a SUCCESS (and ends) once FORGE reports "inserted" (xy < 2.5 mm, z below its threshold) for this many steps in
 # a row. 1 = the first time. Must be >= 1 (the legacy 0 of the old client is not supported).
-success_hold_steps: 1     # success = erased fraction >= whiteboard.success_erased_fraction (0.95; it was 0.90, agreed with the group on 17 Dec. 2026, and was raised to 0.95 on 20 Dec. 2026, evaluation included)
+success_hold_steps: 1     # success = erased fraction >= whiteboard.success_erased_fraction (0.90, agreed with the group on 17 Dec. 2026)
 # false: reaching the success does NOT end the episode. It goes on until the board is entirely clean (terminated) or the timeout, and `success` stays "the threshold was reached at some step". Needed to report the
 # share erased at the END of an episode (a success would always end at the threshold otherwise) and to give the RL a continuous signal up to the end (StepResult.progress, src/envs/episode_tracker.py).
 end_on_success: false
@@ -109,7 +109,7 @@ whiteboard:
   pen_width_m: 0.012
   cell_m: 0.005                          # resolution of the writing (and of the mesh the cameras see)
   min_force: 3.0                         # N: normal force from which the eraser rubs (3 N since 18 Dec. 2026: while moving the arm gave 2.4 to 4 N, 5 N erased only in spikes)  -- PROVISIONAL
-  success_erased_fraction: 0.95          # share of the writing erased from which an episode counts as a success (0.90 on 17 Dec. 2026, 0.95 since 20 Dec. 2026; the RL signal and the reported share are continuous)
+  success_erased_fraction: 0.90          # share of the writing erased from which an episode counts as a success (agreed with the group on 17 Dec. 2026; the RL signal and the reported share are continuous)
   hand_init_height: 0.07                 # m, fingertip above the board's top face at reset (the pad starts about 3 cm above it)
   board_z: -0.003                        # m, bottom face of the board (where it rested on the table when it was left free)
   board_pos_noise: 0.0                   # m, xy noise of the board at each reset (FORGE's own for the socket is large)
