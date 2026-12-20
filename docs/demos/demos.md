@@ -152,6 +152,7 @@ below do it themselves.
 | noisy demonstrations | `sbatch jobs/job_demos.sh collect --out demos/isaaclab/ForgePegInsert_Robotiq_noisy --num-episodes 50 --noise-fraction 0.35 --action-noise-sigma 0.06` |
 | videos of the collection | add `--video-dir reports/demo_videos` (exterior, wrist, taxel panel, banner) |
 | replay demonstrations, with videos | `sbatch jobs/job_demos.sh replay --demos-dir <folder> --save-videos --video-first 20 --video-dir reports/replay_videos --report reports/replay_report.json` |
+| replay whiteboard demonstrations as an evaluation would show them (success, share erased, board picture, video) | `sbatch --time=01:00:00 jobs/job_demos.sh replay_whiteboard --demos-dir demos/isaaclab/Whiteboard_Robotiq_teleop --limit 10 --out-dir demos/isaaclab/Whiteboard_Robotiq_teleop/videos` (`scripts/demos/replay_whiteboard_demos.py`: `<demo>.mp4`, `<demo>_board.png` and `replay_report.json` in `--out-dir`; the replay stops where the demo stopped, an evaluation would go on to the clean board or the step limit) |
 | robot: images per phase and taxel video | `sbatch jobs/job_demos.sh robot_check --out reports/robot_check_tsf` |
 | teleoperation | `sbatch jobs/job_teleop_server.sh --task peg_insert`, then the two commands it prints (tunnel, `teleop_client.py` on your PC); the whole procedure and the controls: `docs/demos/teleop.md` |
 | LeRobot conversion | `python -m scripts.demos.convert_waypoint_demos_to_lerobot --demos-dir <folder> --output-dir demos/isaaclab/lerobot --repo-name expo_ft/<name>` (`.venv`, needs `lerobot`) |

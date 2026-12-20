@@ -6,6 +6,7 @@
 #   sbatch jobs/job_demos.sh collect    --task nut_thread --out reports/pilot_nut --num-episodes 3 --max-attempts 5 --seed 100 --video-dir reports/pilot_nut/videos     # a pilot: 3 to 5 seeds
 #   sbatch jobs/job_demos.sh collect_whiteboard --out demos/isaaclab/Whiteboard_Robotiq_scripted --num-episodes 50     # the whiteboard task (configs/task/whiteboard_wipe.yaml, scripts/demos/collect_whiteboard_demos.py)
 #   sbatch jobs/job_demos.sh replay     --demos-dir demos/isaaclab/ForgePegInsert_Robotiq_teleop --save-videos --video-first 20
+#   sbatch jobs/job_demos.sh replay_whiteboard --demos-dir demos/isaaclab/Whiteboard_Robotiq_teleop --limit 10 --out-dir demos/isaaclab/Whiteboard_Robotiq_teleop/videos   # success, share erased, board picture and video, as an evaluation gives them
 #   sbatch jobs/job_demos.sh robot_check --out reports/robot_check_tsf
 #   sbatch jobs/job_demos.sh yaw_check   --out logs/yaw_check_nut_thread        # turns the hand as the teleop client's Q / E do and measures it (scripts/demos/yaw_check.py)
 #   sbatch jobs/job_demos.sh gear_probe  --task gear_mesh --seeds 100,101,102,103,104   # GearMesh: yaw of the gears at reset, and an episode that turns the gear into the window of its teeth (scripts/demos/gear_geometry.py --probe)
@@ -42,7 +43,7 @@
 set -u
 cd "${SLURM_SUBMIT_DIR:-$HOME/projects/tactile-vla-rl}" || exit 1
 mkdir -p logs/slurm reports
-[ $# -ge 1 ] || { echo "usage: sbatch jobs/job_demos.sh <collect|collect_whiteboard|replay|robot_check|yaw_check|gear_probe|grasp_tilt|gear_lowering|eval_starts|closing_trace> [tool arguments]" >&2; exit 1; }
+[ $# -ge 1 ] || { echo "usage: sbatch jobs/job_demos.sh <collect|collect_whiteboard|replay|replay_whiteboard|robot_check|yaw_check|gear_probe|grasp_tilt|gear_lowering|eval_starts|closing_trace> [tool arguments]" >&2; exit 1; }
 TOOL="$1"; shift
 TASK=""; ARGS=(); EXTRA=(); ENVS_PER_SERVER=100
 while [ $# -gt 0 ]; do                       # --task is the job's (it picks the server's task YAML); only `collect` gets it too
@@ -62,6 +63,7 @@ fi
 case "$TOOL" in
     collect)     MODULE=collect_waypoint_demos; SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
     collect_whiteboard) MODULE=collect_whiteboard_demos; export ENV_CONFIG="${ENV_CONFIG:-configs/task/whiteboard_wipe.yaml}"; SETS=(--set num_envs=1 --set success_hold_steps=1 --set gripper_can_open=false) ;;
+    replay_whiteboard) MODULE=replay_whiteboard_demos; export ENV_CONFIG="${ENV_CONFIG:-configs/task/whiteboard_wipe.yaml}"; SETS=(--set num_envs=1 --set success_hold_steps=1 --set gripper_can_open=false) ;;
     replay)      MODULE=replay_demos;           SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
     robot_check) MODULE=robot_check;            SETS=(--set num_envs=1 --set gripper_can_open=true) ;;
     yaw_check)   MODULE=yaw_check;              SETS=(--set num_envs=1 --set gripper_can_open=false) ;;
@@ -70,7 +72,7 @@ case "$TOOL" in
     gear_lowering) MODULE=gear_lowering; SETS=(--set num_envs=1 --set success_hold_steps=5 --set gripper_can_open=false) ;;
     closing_trace) MODULE=closing_trace; SETS=(--set num_envs="$ENVS_PER_SERVER") ;;     # same server as eval_starts; the tool sets the hold itself (debug op grasp_hold)
     eval_starts) MODULE=eval_starts;    SETS=(--set num_envs="$ENVS_PER_SERVER") ;;      # the evaluation's server: its task YAML as it is and K environments, nothing else (the starts depend on them)
-    *) echo "unknown tool '$TOOL' (collect | collect_whiteboard | replay | robot_check | yaw_check | gear_probe | grasp_tilt | gear_lowering | eval_starts | closing_trace)" >&2; exit 1 ;;
+    *) echo "unknown tool '$TOOL' (collect | collect_whiteboard | replay | replay_whiteboard | robot_check | yaw_check | gear_probe | grasp_tilt | gear_lowering | eval_starts | closing_trace)" >&2; exit 1 ;;
 esac
 PORT="${DEMO_PORT:-0}"      # 0 (the default): the OS picks a free port when the server opens its socket, so that another job on the same node (its own server, an evaluation, an RL run) can never be in the way; the port is read below from the `ready` line (as the evaluations do). DEMO_PORT=<n> forces one.
 nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader
