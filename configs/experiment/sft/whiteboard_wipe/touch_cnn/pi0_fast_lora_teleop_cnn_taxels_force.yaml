@@ -1,0 +1,37 @@
+# E1 (full use of touch with a CNN encoder): SFT of pi0-FAST with LoRA on the WHITEBOARD task teleoperated demonstrations (100 episodes, all of them), WITH TOUCH.
+# What this run does: the 56 taxels AND the measured force (wrist force sensor, 3 values, and gripper effort, 1 value) are given to the action head. The taxels go through a small CNN (the 56 taxels read as a 7x4 image, one channel per finger, two 3x3 convolutions of 16 and 32 channels, src/models/touch_encoder.py), the 4 force values are concatenated to its features, then linear -> swish -> linear.
+# Compared with: the no-touch whiteboard SFT of the same model and demonstration type (the total benefit of touch), and E2 / E3 (which signal brings it). The MLP encoder is not run on this task for E1 / E2 (the study of the encoder is made on the other three tasks).
+# Everything but touch is the no-touch whiteboard SFT configs/experiment/sft/whiteboard_wipe/pi0_fast_lora_teleop.yaml: same demonstrations, same normalisation statistics, same recipe (configs/algo/sft.yaml), same seed. Touch enters the action head only
+# (tokens between the prompt and `Action:`, docs/touch/touch.md); the model is configs/model/pi0_fast.yaml, loaded with `load: weight_loader` (the touch encoder is new).
+# ONE DIFFERENCE with the no-touch whiteboard runs besides touch: CHECKPOINTS EVERY 400 STEPS (`save_interval: 400` below): 400, 800, ..., 4000, i.e. 10 checkpoints of 1.7 GiB instead of 21 (the disk).
+# Normalisation statistics: those of THIS run's demonstrations over 10-step chunks (assets/norm_stats/whiteboard_wipe/pi0_fast_teleop), the file the no-touch run uses: a touch run does not change the
+# normalisation of the actions (docs/algos/sft.md, section 2b). The checkpoints carry them; an evaluation or an RL run that loads one must use the same `norm_stats` block (model_set below).
+# NOT MEASURED YET with touch on this task: the time of a run (without touch: 4001 steps, about 10 h on an L40S) nor of the evaluation of a checkpoint (450 steps, 500 episodes).
+#
+#   sbatch --time=14:00:00 jobs/job_sft_lora.sh --experiment configs/experiment/sft/whiteboard_wipe/touch_cnn/pi0_fast_lora_teleop_cnn_taxels_force.yaml                   [--set seed=43 | --set seed=44 for the other seeds]
+#   continue it:  sbatch --time=14:00:00 jobs/job_sft_lora.sh --resume runs/sft/whiteboard_wipe/whiteboard_wipe_pi0_fast_lora_teleop_cnn_taxels_force_seed42
+#   evaluate it (one job, the ten checkpoints one after the other, started when the training ends well):
+#     SFT=$(sbatch --parsable --time=14:00:00 jobs/job_sft_lora.sh --experiment configs/experiment/sft/whiteboard_wipe/touch_cnn/pi0_fast_lora_teleop_cnn_taxels_force.yaml)
+#     sbatch --dependency=afterok:$SFT --time=96:00:00 jobs/job_eval_sft.sh --run runs/sft/whiteboard_wipe/whiteboard_wipe_pi0_fast_lora_teleop_cnn_taxels_force_seed42 --steps 400 800 1200 1600 2000 2400 2800 3200 3600 4000 --n-episodes 500 --seed 42 --output-dir runs/sft/whiteboard_wipe/whiteboard_wipe_pi0_fast_lora_teleop_cnn_taxels_force_seed42/eval_500_traj --save-trajectories --save-videos --video-episodes 2 --save-boards --board-episodes 2
+# Output: runs/sft/whiteboard_wipe/whiteboard_wipe_pi0_fast_lora_teleop_cnn_taxels_force_seed42/
+name: whiteboard_wipe_pi0_fast_lora_teleop_cnn_taxels_force_seed42
+description: "pi0-FAST LoRA SFT, whiteboard wipe, teleoperated demonstrations, full use of touch with a CNN encoder, normalisation statistics of its own demonstrations (10 steps), checkpoints every 400 steps"
+model: pi0_fast
+full: false
+task: configs/task/whiteboard_wipe.yaml         # recorded in the run's config.json: the evaluation and the RL use this env YAML; also checks the prompt of the demonstrations against it
+demos:
+  - demos/isaaclab/Whiteboard_Robotiq_teleop
+set:
+  output_root: runs/sft/whiteboard_wipe
+  num_demos: 100                   # the first 100 episodes of the folder (all of them), as the no-touch run (the normalisation statistics are computed on the same 100), written here so that the file says it
+  seed: 42                         # the SFT seed, really used by the training: LoRA initialisation, order of the rows, noise; the other seeds are `--set seed=43` / `--set seed=44`
+  save_interval: 400               # a checkpoint every 400 steps (the default of configs/algo/sft.yaml is 200): 10 per run, the grid of the touch study
+model_set:                       # touch: the taxels, the measured force; written for both components so that the file says what each one gets
+  vlm.use_tactile: false
+  vlm.use_force: false
+  action_head.use_tactile: true
+  action_head.use_force: true
+  action_head.force_mode: measured               # the wrist force sensor and the gripper effort, not the proxy of the encoders
+  action_head.encoder: cnn                       # CNN over the taxels (default cnn_channels [16, 32], cnn_kernel 3); the MLP is the default and stays available
+  norm_stats.dir: assets/norm_stats/whiteboard_wipe            # <dir>/<asset_id>/norm_stats.json
+  norm_stats.asset_id: pi0_fast_teleop

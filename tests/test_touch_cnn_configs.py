@@ -29,7 +29,7 @@ def load(file):
 
 
 def test_there_is_one_per_task_model_and_variant_and_the_study_folder_is_untouched():
-    found = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "configs" / "experiment" / "sft").glob("*/touch_cnn/*.yaml"))
+    found = sorted(str(p.relative_to(ROOT)) for task in TE.TASKS for p in (ROOT / "configs" / "experiment" / "sft" / task).glob("touch_cnn/*.yaml"))          # the whiteboard has its own (tests/test_whiteboard_touch_configs.py)
     assert found == sorted(str(path(*cell).relative_to(ROOT)) for cell in CELLS) and len(found) == 3 * 2 * 4 == 24                 # 18 runs of E1 (3 demos types), 6 of E2, per seed
     assert not [p for p in (ROOT / "configs" / "experiment" / "sft").glob("*/touch/*.yaml") if "cnn" in p.name]      # the 48 files of the study keep the MLP
     for task in TE.TASKS:                                                                                              # the globs of the launch commands

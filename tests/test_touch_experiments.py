@@ -46,14 +46,14 @@ def test_there_are_16_configs_per_task_of_seed_42_and_48_in_all():
 
 def test_every_config_is_what_the_script_writes_and_the_files_are_all_there():
     assert TE.check_all() == []
-    on_disk = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "configs" / "experiment" / "sft").glob("*/touch/*.yaml"))
+    on_disk = sorted(str(p.relative_to(ROOT)) for task in TE.TASKS for p in (ROOT / "configs" / "experiment" / "sft" / task).glob("touch/*.yaml"))          # the whiteboard has its own (tests/test_whiteboard_touch_configs.py)
     assert on_disk == sorted(TE.expected_files())                                                         # no stray file: a rename would leave one behind
     assert TE.main(["--check"]) == 0
 
 
 def test_the_touch_configs_do_not_hide_in_the_folders_of_the_no_touch_ones():
     flat = {p.parent.name: 0 for p in (ROOT / "configs" / "experiment" / "sft").glob("*/*.yaml")}
-    assert set(flat) - {"whiteboard_wipe"} == set(TE.TASKS)          # the whiteboard has its baseline configs (configs/experiment/sft/whiteboard_wipe), not yet the touch ones
+    assert set(flat) - {"whiteboard_wipe"} == set(TE.TASKS)          # the whiteboard has its baseline configs (configs/experiment/sft/whiteboard_wipe); its touch ones are in its touch/ and touch_cnn/ subfolders
     assert not [p for p in (ROOT / "configs" / "experiment" / "sft").glob("*/*.yaml") if "touch" in p.name]       # the glob of the no-touch tests sees none of them
 
 
