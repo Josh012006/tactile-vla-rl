@@ -5,7 +5,8 @@
 
 What it reads. The run folders `<runs-root>/<task>/<task>_<model>_lora_<demos>_seed<N>` (seeds --seeds, default 42 43 44) and, in each, the first of the --eval-subdir folders (default
 `eval_500_traj`, then `eval_500`) that holds complete results (`results/<step>.json` with at least --n-episodes episodes; more are cut to the first n). Only the checkpoints of the grid of the touch
-study are used: a multiple of --every (400) up to --last (4000); step 0 is left out (scripts/study/copy_step0.py puts it back in the results later).
+study are used: a multiple of --every (400) up to --last (4000); and step 0 (the initial state). The step 0 of a touch run is the one of its no-touch run (the touch output layer starts at zero), so the report FIRST copies it there with
+scripts/study/copy_step0.py: the only thing it writes besides its own files; a destination that already has a step 0 is never touched; --no-copy-step0 turns it off.
 
 The variant of a run comes from the end of its demos type:  <demos>  no touch;  <demos>_taxels_force / _taxels / _force  E1 / E2 / E3 with the MLP encoder;  <demos>_cnn_<touch>  with the CNN
 encoder;  <demos>_features  E7, the extracted touch features (docs/touch/features.md).
@@ -14,7 +15,8 @@ What a number is. The primary outcome of a run is the mean success rate (%) of i
 primary outcome and is counted as incomplete. A cell (task, model, demos type, variant) shows the mean of its complete runs +- the SD between runs (n runs). A difference between two variants is
 taken seed by seed (same seed, same task, model and demos type) and shown as mean +- SE of the n paired differences, in points of success rate.
 
-What it writes in --out: report.md (everything), runs.csv (one row per run: variant, checkpoints done, primary outcome, rate at --last). It prints sections 0 to 2.
+What it writes in --out: report.md (everything), runs.csv (one row per run: variant, results done, primary outcome, rate at --last) and checkpoints.csv (one row per run and checkpoint,
+step 0 included: successes, episodes, success rate: what every curve is made from). It prints and mails sections 0 to 2 and 4; section 4 holds the successes of every run at every step, enough to draw any curve.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from scripts.study import copy_step0 as C0  # noqa: E402
 from src.analysis import results as R  # noqa: E402
 
 TASKS = ("peg_insert", "gear_mesh", "nut_thread", "whiteboard_wipe")
@@ -60,11 +63,11 @@ def grid(window: Tuple[int, int], every: int) -> List[int]:
 
 
 def load_run(run: R.Run, subdirs: Sequence[str], n_episodes: int, every: int, last: int) -> Dict[int, Tuple[int, int]]:
-    """step -> (successes, episodes) of the first folder of `subdirs` that holds complete results, on the grid of `every` up to `last`."""
+    """step -> (successes, episodes) of the first folder of `subdirs` that holds complete results, on the grid of `every` up to `last`, step 0 included."""
     for sub in subdirs:
         results, _ = R.load_checkpoints(run.path, sub, n_episodes)
         if results:
-            return {s: (int(v.sum()), int(len(v))) for s, v in results.items() if 0 < s <= last and s % every == 0}
+            return {s: (int(v.sum()), int(len(v))) for s, v in results.items() if 0 <= s <= last and s % every == 0}
     return {}
 
 
@@ -79,7 +82,7 @@ def collect(runs_root: Path, tasks: Sequence[str], seeds: Sequence[int], subdirs
             rates = {s: 100.0 * k / n for s, (k, n) in done.items()}
             complete = bool(need) and all(s in rates for s in need)
             rows.append({"run": run.name, "task": run.task, "model": run.model, "demos": base, "variant": variant, "seed": run.seed, "n_done": len(done),
-                         "rates": rates, "complete": complete, "primary": float(np.mean([rates[s] for s in need])) if complete else None, "final": rates.get(last)})
+                         "rates": rates, "counts": done, "complete": complete, "primary": float(np.mean([rates[s] for s in need])) if complete else None, "final": rates.get(last)})
     return rows
 
 
@@ -115,7 +118,7 @@ def paired(rows: Sequence[dict], task: str, model: str, demos: str, a: str, b: s
     return [pick[a][s] - pick[b][s] for s in sorted(set(pick[a]) & set(pick[b]))]
 
 
-def section_status(rows: Sequence[dict], tasks: Sequence[str], variants: Sequence[str]) -> str:
+def section_status(rows: Sequence[dict], tasks: Sequence[str], variants: Sequence[str], step0: str = "") -> str:
     out = ["## 0. Status of the evaluations", "", "Runs with every checkpoint of the window evaluated / runs found, by task and variant (all models and demos types together).", ""]
     body = []
     for task in tasks:
@@ -125,9 +128,11 @@ def section_status(rows: Sequence[dict], tasks: Sequence[str], variants: Sequenc
             cols.append(f"{sum(r['complete'] for r in mine)}/{len(mine)}" if mine else "-")
         body.append([task] + cols)
     out.append(table(["task"] + list(variants), body))
+    if step0:
+        out += [step0, ""]
     missing = [r for r in rows if not r["complete"] and r["variant"] == E7]
     if missing:
-        out.append(f"E7 runs not complete yet ({len(missing)}): " + ", ".join(f"{r['run']} ({r['n_done']} checkpoints)" for r in missing[:40]) + (" ..." if len(missing) > 40 else ""))
+        out.append(f"E7 runs not complete yet ({len(missing)}): " + ", ".join(f"{r['run']} ({r['n_done']} results)" for r in missing[:40]) + (" ..." if len(missing) > 40 else ""))
         out.append("")
     return "\n".join(out)
 
@@ -185,7 +190,7 @@ def section_e7(rows: Sequence[dict], tasks: Sequence[str]) -> str:
 
 def section_curves(rows: Sequence[dict], tasks: Sequence[str], variants: Sequence[str], window: Tuple[int, int], every: int, last: int) -> str:
     out = ["## 3. Curves: success rate (%) by checkpoint", "", "Mean over the seeds that have the checkpoint; (n) is how many do.", ""]
-    steps = list(range(every, last + 1, every))
+    steps = list(range(0, last + 1, every))
     for task in tasks:
         mine = [r for r in rows if r["task"] == task]
         for model in sorted({r["model"] for r in mine}):
@@ -204,13 +209,25 @@ def section_curves(rows: Sequence[dict], tasks: Sequence[str], variants: Sequenc
     return "\n".join(out)
 
 
-def build(rows: Sequence[dict], tasks: Sequence[str], window: Tuple[int, int], every: int, last: int, n_episodes: int, seeds: Sequence[int]) -> Tuple[str, str]:
-    """(the sections 0 to 2, the whole report)."""
+def section_data(rows: Sequence[dict], every: int, last: int) -> str:
+    """One line per run: its number of episodes per checkpoint and the successes at every step (empty = not evaluated): what any curve is drawn from."""
+    steps = list(range(0, last + 1, every))
+    out = ["## 4. Data for the curves", "", "One line per run: `run,n` (episodes per checkpoint), then the number of successes at each step (empty = not evaluated). Success rate = successes / n.", "", "```",
+           "run,n," + ",".join(str(s) for s in steps)]
+    for r in sorted(rows, key=lambda r: r["run"]):
+        n = max((v[1] for v in r["counts"].values()), default="")
+        out.append(f"{r['run']},{n}," + ",".join(str(r["counts"][s][0]) if s in r["counts"] else "" for s in steps))
+    return "\n".join(out + ["```", ""])
+
+
+def build(rows: Sequence[dict], tasks: Sequence[str], window: Tuple[int, int], every: int, last: int, n_episodes: int, seeds: Sequence[int], step0: str = "") -> Tuple[str, str]:
+    """(the sections 0 to 2 and 4: the mail, the whole report)."""
     variants = [v for v in VARIANT_ORDER if any(r["variant"] == v for r in rows)]
     head = (f"# SFT evaluations: baselines, touch (MLP, CNN) and extracted features\n\nGenerated {time.strftime('%Y-%m-%d %H:%M')}. Seeds {' '.join(map(str, seeds))}; {n_episodes} episodes per "
             f"checkpoint; checkpoints every {every} up to {last}; primary outcome = mean over {window[0]}-{window[1]}. {len(rows)} runs found.\n")
-    short = "\n".join([head, section_status(rows, tasks, variants), section_cells(rows, tasks, variants, window, last), section_e7(rows, tasks)])
-    return short, short + "\n" + section_curves(rows, tasks, variants, window, every, last)
+    main_part = "\n".join([head, section_status(rows, tasks, variants, step0), section_cells(rows, tasks, variants, window, last), section_e7(rows, tasks)])
+    data = section_data(rows, every, last)
+    return main_part + "\n" + data, main_part + "\n" + section_curves(rows, tasks, variants, window, every, last) + "\n" + data
 
 
 def send_mail(to: str, subject: str, body: str) -> str:
@@ -245,12 +262,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--every", type=int, default=400, help="grid of the checkpoints (default 400)")
     ap.add_argument("--last", type=int, default=4000)
     ap.add_argument("--window", nargs=2, type=int, default=list(R.DEFAULT_WINDOW), metavar=("FIRST", "LAST"))
-    ap.add_argument("--mail-to", metavar="ADDRESS", help="send sections 0 to 2 to this address")
+    ap.add_argument("--no-copy-step0", action="store_true", help="do not copy the step 0 of the no-touch runs to the touch runs first")
+    ap.add_argument("--mail-to", metavar="ADDRESS", help="send sections 0 to 2 and 4 (the data of the curves) to this address")
     args = ap.parse_args(argv)
     window = (args.window[0], args.window[1])
 
+    step0 = ""
+    if not args.no_copy_step0:
+        count = C0.copy_step0(args.runs_root, args.tasks, "*_seed*", args.eval_subdir[0], args.eval_subdir, args.n_episodes, apply=True)
+        step0 = (f"Step 0 copied from the no-touch runs to the touch runs: {count['copy']} copied, {count['have']} already there, {count['no source']} without a source (no complete step 0 on the "
+                 f"no-touch run), {count['partial dest']} partial destinations left alone.")
+        print(step0)
     rows = collect(Path(args.runs_root), args.tasks, args.seeds, args.eval_subdir, args.n_episodes, args.every, args.last, window)
-    short, full = build(rows, args.tasks, window, args.every, args.last, args.n_episodes, args.seeds)
+    short, full = build(rows, args.tasks, window, args.every, args.last, args.n_episodes, args.seeds, step0)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.md").write_text(full)
@@ -260,8 +284,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         for r in rows:
             w.writerow([r["run"], r["task"], r["model"], r["demos"], r["variant"], r["seed"], r["n_done"], r["complete"],
                         "" if r["primary"] is None else round(r["primary"], 3), "" if r["final"] is None else round(r["final"], 3)])
+    with open(out / "checkpoints.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["run", "task", "model", "demos", "variant", "seed", "step", "n_success", "n_episodes", "success_pct"])
+        for r in rows:
+            for s in sorted(r["counts"]):
+                k, n = r["counts"][s]
+                w.writerow([r["run"], r["task"], r["model"], r["demos"], r["variant"], r["seed"], s, k, n, round(100.0 * k / n, 3)])
     print(short)
-    print(f"\nWritten: {out / 'report.md'} (with the curves), {out / 'runs.csv'}")
+    print(f"\nWritten: {out / 'report.md'} (with the curves), {out / 'runs.csv'}, {out / 'checkpoints.csv'}")
     if args.mail_to:
         body = short + f"\n\nThe full report (with the curves) is in {out.resolve() / 'report.md'}\n"
         print("mail:", send_mail(args.mail_to, f"SFT final report ({time.strftime('%Y-%m-%d')})", body))
