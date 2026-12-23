@@ -57,6 +57,12 @@ robots), demonstrations recorded without them, and, for the proxy, a rollout loo
 that needs it says so with `uses_previous_target`, src/eval/rollout.py and src/algos/rl_rollout.py add it for such a policy).
 The `zeros` and `constant` controls are the deliberate exceptions: they ask for no signal.
 
+Extracted features (`features: extracted`, docs/touch/features.md): the vector is then NOT the log-mapped raw signals above but the features of src/touch/extract.py (a contrast between two steps,
+a difference, window statistics, centre of pressure, ...), computed from the last `feature_window` (8) steps of the wrist force and the taxels and scaled with the statistics of the
+demonstrations (`feature_stats`, src/touch/feature_stats.py). They need a window of the signals, which the observation does not carry: the rollout loops add it
+(`client/touch_window/*`, src/touch/history.py) for a policy with `uses_touch_window`, and the training set serves it. The gripper effort has no feature (it is constant in every task), so
+`force_signals` must be [wrist_force]; the force proxy and the `constant` control are not defined for them.
+
 What a component does with the vector (the injection) is not decided here: src/touch/injection/.
 """
 from __future__ import annotations
@@ -67,6 +73,7 @@ from typing import Dict, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from src.envs import protocol as P
+from src.touch import extract as X
 
 FT_FORCE_SHAPE = (3,)
 GRIPPER_EFFORT_SHAPE = (1,)
@@ -83,7 +90,9 @@ IMPLEMENTED_FORCE_MODES = ("measured", "proxy")
 FORCE_SIGNALS = ("wrist_force", "grip_effort")                                     # the measured force signals, in the order of the vector
 INPUT_MODES = ("real", "zeros", "shuffled", "constant")
 NO_SIGNAL_MODES = ("zeros", "constant")                                            # the controls that are given no signal from the observation
-FIELDS = ("use_tactile", "use_force", "force_mode", "force_signals", "input", "touch_stats")      # the keys of a component's YAML block
+FIELDS = ("use_tactile", "use_force", "force_mode", "force_signals", "input", "touch_stats", "features", "feature_stats", "feature_window")      # the keys of a component's YAML block
+FEATURE_MODES = ("raw", "extracted")
+DEFAULT_FEATURE_WINDOW = X.WINDOW
 
 
 def _signals(value, where: str) -> Tuple[str, ...]:
@@ -106,6 +115,9 @@ class TouchSpec:
     force_signals: Tuple[str, ...] = FORCE_SIGNALS
     input: str = "real"
     touch_stats: Optional[str] = None       # input: constant only: the touch statistics file (src/touch/stats.py), repository-relative or absolute
+    features: str = "raw"                   # "raw": the log-mapped signals; "extracted": the features of src/touch/extract.py
+    feature_stats: Optional[str] = None     # features: extracted: the statistics file of the demonstrations (src/touch/feature_stats.py), repository-relative or absolute
+    feature_window: int = DEFAULT_FEATURE_WINDOW      # features: extracted: steps of history the features read (the current one included)
     where: str = "touch"                    # the YAML path, for error messages (not part of the comparison)
 
     def __post_init__(self):
@@ -133,9 +145,33 @@ class TouchSpec:
                 raise ValueError(f"{self.where}.input: constant is not defined for the force proxy (it has no statistics file entry); use force_mode: measured")
         elif self.touch_stats is not None:
             raise ValueError(f"{self.where}.touch_stats has no effect unless input is constant: remove it")
+        self._check_features()
+
+    def _check_features(self) -> None:
+        if self.features not in FEATURE_MODES:
+            raise ValueError(f"{self.where}.features must be one of {FEATURE_MODES}, got {self.features!r}")
+        if self.features == "raw":
+            if self.feature_stats is not None or self.feature_window != DEFAULT_FEATURE_WINDOW:
+                raise ValueError(f"{self.where}.feature_stats / feature_window have no effect unless features is extracted: remove them or set features: extracted")
+            return
+        if not self.enabled:
+            raise ValueError(f"{self.where}.features: extracted has no effect while no signal is switched on: switch use_tactile / use_force on, or remove it")
+        if isinstance(self.feature_window, bool) or not isinstance(self.feature_window, int) or self.feature_window < 2:
+            raise ValueError(f"{self.where}.feature_window must be an integer >= 2 (the current step and at least one before), got {self.feature_window!r}")
+        if self.use_force and self.force_mode != "measured":
+            raise ValueError(f"{self.where}.features: extracted reads the measured wrist force: the force proxy ({self.force_mode!r}) has no features")
+        if self.use_force and self.force_signals != ("wrist_force",):
+            raise ValueError(f"{self.where}.force_signals: extracted features are made of the wrist force only (the gripper effort is constant in every task, it has no feature): "
+                             f"write force_signals: [wrist_force]")
+        if self.input == "constant":
+            raise ValueError(f"{self.where}.input: constant is not defined for extracted features: use input: zeros or shuffled, or features: raw")
+        if self.input in ("real", "shuffled") and (not isinstance(self.feature_stats, str) or not self.feature_stats):
+            raise ValueError(f"{self.where}.features: extracted needs `feature_stats`, the statistics file of the demonstrations (python -m scripts.demos.compute_touch_features)")
+        if self.input == "zeros" and self.feature_stats is not None:
+            raise ValueError(f"{self.where}.feature_stats has no effect with input: zeros: remove it")
 
     def _key(self):
-        return (self.use_tactile, self.use_force, self.force_mode, self.force_signals, self.input, self.touch_stats)
+        return (self.use_tactile, self.use_force, self.force_mode, self.force_signals, self.input, self.touch_stats, self.features, self.feature_stats, self.feature_window)
 
     def __eq__(self, other):
         return isinstance(other, TouchSpec) and self._key() == other._key()
@@ -149,7 +185,8 @@ class TouchSpec:
         block = block or {}
         return cls(use_tactile=block.get("use_tactile", False), use_force=block.get("use_force", False),
                    force_mode=block.get("force_mode", "measured"), force_signals=block.get("force_signals", FORCE_SIGNALS),
-                   input=block.get("input", "real"), touch_stats=block.get("touch_stats"), where=where)
+                   input=block.get("input", "real"), touch_stats=block.get("touch_stats"), features=block.get("features", "raw"),
+                   feature_stats=block.get("feature_stats"), feature_window=block.get("feature_window", DEFAULT_FEATURE_WINDOW), where=where)
 
     # -- description --------------------------------------------------------------------------------------------------------
     @property
@@ -162,7 +199,42 @@ class TouchSpec:
         return self.use_force and self.force_mode == "proxy" and self.input not in NO_SIGNAL_MODES
 
     @property
+    def extracted(self) -> bool:
+        return self.features == "extracted"
+
+    @property
+    def needs_touch_window(self) -> bool:
+        """The vector is made of extracted features that read a window of the signals: the rollout loops must add `client/touch_window/*` to the observation (src/touch/history.py)."""
+        return self.extracted and self.input not in NO_SIGNAL_MODES
+
+    @property
+    def window(self) -> int:
+        """Steps of the signals this spec reads (the current one included): `feature_window` for extracted features, 1 otherwise."""
+        return self.feature_window if self.needs_touch_window else 1
+
+    @property
+    def window_keys(self) -> Tuple[str, ...]:
+        """The observation keys of the windows `build_batch` reads (extracted features only)."""
+        if not self.needs_touch_window:
+            return ()
+        return ((P.TOUCH_WINDOW_FORCE,) if self.use_force else ()) + ((P.TOUCH_WINDOW_TACTILE,) if self.use_tactile else ())
+
+    @property
+    def grid_dim(self) -> int:
+        """The entries at the END of the vector that are taxel images: 56 raw (2 fingers), 112 extracted (taxel force and contrast of 2 fingers); 0 without taxels."""
+        if not self.use_tactile:
+            return 0
+        return X.GRID_DIM if self.extracted else TACTILE_DIM
+
+    @property
+    def grid_channels(self) -> int:
+        """Channels of the 7 x 4 image the convolutional encoder reads: 2 raw, 4 extracted (0 without taxels)."""
+        return self.grid_dim // X.CELLS
+
+    @property
     def force_dim(self) -> int:
+        if self.extracted:
+            return X.vector_dim(self.use_force, self.use_tactile)
         if not self.use_force:
             return 0
         if self.force_mode == "proxy":
@@ -171,6 +243,8 @@ class TouchSpec:
 
     @property
     def dim(self) -> int:
+        if self.extracted:
+            return X.dim(self.use_force, self.use_tactile)
         return self.force_dim + (TACTILE_DIM if self.use_tactile else 0)
 
     @property
@@ -179,6 +253,8 @@ class TouchSpec:
         Nothing for the `zeros` and `constant` controls: they need no signal."""
         if self.input in NO_SIGNAL_MODES:
             return ()
+        if self.extracted:                                                     # the raw signals the windows are made of (what the data must carry); the windows themselves are `window_keys`
+            return ((P.FT_FORCE,) if self.use_force else ()) + ((P.TACTILE,) if self.use_tactile else ())
         if not self.use_force:
             force: Tuple[str, ...] = ()
         elif self.force_mode == "proxy":
@@ -196,6 +272,10 @@ class TouchSpec:
     def describe(self) -> str:
         if not self.enabled:
             return "none (task only)"
+        if self.extracted:
+            text = (f"extracted features ({'wrist force ' if self.use_force else ''}{'+ ' if self.use_force and self.use_tactile else ''}{'taxels ' if self.use_tactile else ''}"
+                    f"over {self.feature_window} steps) = {self.dim} values")
+            return text if self.input == "real" else f"{text}, input: {self.input}"
         parts = []
         if self.use_force:
             if self.force_mode == "proxy":
@@ -231,6 +311,8 @@ class TouchSpec:
             return np.zeros((n, self.dim), np.float32)
         if self.input == "constant":
             return np.tile(self.constant_vector()[None, :], (n, 1))
+        if self.extracted:
+            return self._build_extracted(obs, n)
         missing = [k for k in self.keys if k not in obs]
         if missing:
             raise KeyError(f"{self.where}: {self.describe()} is enabled but the observation has no {missing}. Robot 'robotiq_2f85_tsf' is "
@@ -260,6 +342,27 @@ class TouchSpec:
         if not np.all(np.isfinite(raw)):
             raise ValueError(f"{self.where}: non-finite value in the tactile / force observation")
         return (np.sign(raw) * np.log1p(np.abs(raw))).astype(np.float32)
+
+
+    def _build_extracted(self, obs: Dict[str, np.ndarray], n: int) -> np.ndarray:
+        """The extracted features of the windows in the observation (N, L, ...): the last frame is the current step. `shuffled` is applied by the training batch, not here."""
+        missing = [k for k in self.window_keys if k not in obs]
+        if missing:
+            raise KeyError(f"{self.where}: {self.describe()} needs the windows {missing} in the observation. The rollout loops add them for a policy with `touch_window` (src/eval/rollout.py, "
+                           f"src/algos/rl_rollout.py), the training set serves them when its `touch_window` is set (src/algos/demos.py); the demonstrations and the robot must hold the signals "
+                           f"({', '.join(self.keys)}).")
+        length = self.feature_window
+        tactile = force = None
+        if self.use_tactile:
+            tactile = np.asarray(obs[P.TOUCH_WINDOW_TACTILE], dtype=np.float32)
+            _check(P.TOUCH_WINDOW_TACTILE, tactile, (n, length) + TACTILE_SHAPE)
+        if self.use_force:
+            force = np.asarray(obs[P.TOUCH_WINDOW_FORCE], dtype=np.float32)
+            _check(P.TOUCH_WINDOW_FORCE, force, (n, length) + FT_FORCE_SHAPE)
+        from src.touch import feature_stats
+        stats = feature_stats.load(self.feature_stats, f"{self.where}.feature_stats")
+        stats.require(self.use_force, self.use_tactile, f"{self.where}.feature_stats")
+        return X.extract(tactile, force, stats, self.use_force, self.use_tactile)
 
 
 def _check(name: str, value: np.ndarray, shape: Tuple[int, ...]) -> None:

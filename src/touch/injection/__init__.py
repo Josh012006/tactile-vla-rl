@@ -102,8 +102,13 @@ class TokenInjection:
 
     @property
     def force_dim(self) -> int:
-        """The entries of the vector before the taxels (the force part: 4 measured, 7 proxy, 0 without force); the taxels are the TACTILE_DIM last ones when they are on."""
-        return self.in_dim - (TACTILE_DIM if self.spec.use_tactile else 0)
+        """The entries of the vector before the taxel images (the force part: 4 measured, 7 proxy, 0 without force; 21 / 11 / 10 for the extracted features); the images are the last `spec.grid_dim` entries."""
+        return self.in_dim - self.spec.grid_dim
+
+    @property
+    def grid_channels(self) -> int:
+        """Channels of the taxel image the cnn reads: 2 (the raw taxels) or 4 (extracted: force and contrast per finger); 2 without taxels (unused)."""
+        return self.spec.grid_channels or TACTILE_SHAPE[0]
 
     def n_params(self, width: int) -> int:
         """Parameters of the encoder for tokens of `width` (the width of the model that reads them), weights and biases."""
@@ -114,7 +119,7 @@ class TokenInjection:
         features = self.in_dim
         conv = 0
         if s.encoder == "cnn":
-            previous = TACTILE_SHAPE[0]
+            previous = self.grid_channels
             for c in s.cnn_channels:
                 conv += s.cnn_kernel * s.cnn_kernel * previous * c + c
                 previous = c

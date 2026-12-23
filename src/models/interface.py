@@ -227,6 +227,12 @@ class VLAPolicy(abc.ABC):
         """A component of this policy has the force proxy: the rollout loop (src/eval/rollout.py) must add `client/previous_joint_target` to the observation it gives `plan`."""
         return any(spec.needs_previous_target for spec in self.touch.values())
 
+    @property
+    def touch_window(self) -> int:
+        """Steps of the touch signals a component of this policy reads (extracted features, src/touch/extract.py): the rollout loops must add the windows `client/touch_window/*` to the observation
+        they give `plan` (src/touch/history.py) when this is > 1, and the training set serves them (DemoSet.touch_window). 1: the policy needs the current reading only."""
+        return max([spec.window for spec in self.touch.values()] + [1])
+
     @abc.abstractmethod
     def raw_chunks(self, rows: List[dict], num_samples: int, row_seeds: Optional[Sequence[int]] = None, pad_to: Optional[int] = None) -> Tuple[np.ndarray, float]:
         """`rows`: one openpi-format observation per environment (`rows_of`: `to_openpi_obs` + the touch vectors). Returns the model's own chunks (N, S, H, D >= 8)

@@ -124,6 +124,6 @@ def make_manager(num_envs=4, max_steps=10, hold=1, auto_reset=True, seed=0, with
     return mgr, sim
 
 
-def make_backend(num_envs=4, max_steps=10, hold=1, auto_reset=True, seed=0, reports_starts=False):
-    mgr, sim = make_manager(num_envs, max_steps, hold, auto_reset, seed, reports_starts=reports_starts)
+def make_backend(num_envs=4, max_steps=10, hold=1, auto_reset=True, seed=0, reports_starts=False, with_tactile=False):
+    mgr, sim = make_manager(num_envs, max_steps, hold, auto_reset, seed, with_tactile=with_tactile, reports_starts=reports_starts)
     return ManagerBackend(mgr, sim.obs_spec(), prompt="insert the peg", control_hz=15.0, robot={"name": "fake"}), sim

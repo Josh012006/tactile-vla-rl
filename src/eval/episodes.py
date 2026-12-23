@@ -353,7 +353,7 @@ def summarize(label: str, step: int, records: Mapping[int, dict], seeds: Sequenc
 # -- the protocol: what may not change between two runs on the same output folder ---------------------------------------------------------
 PROTOCOL_FILE = "eval_protocol.json"
 FROZEN_PROTOCOL = ("master_seed", "replan", "max_steps", "num_envs", "model_batch", "model_cfg", "norm_stats_sha", "task", "recipe",
-                   "touch_perturb", "touch_stats_sha")            # the last two are only in a protocol that has them (altered taxels, an `input: constant` model): absent = None on both sides
+                   "touch_perturb", "touch_stats_sha", "touch_features_sha")            # the last three are only in a protocol that has them (altered taxels, an `input: constant` model, extracted features): absent = None on both sides
 
 
 def check_protocol(saved: Mapping[str, Any], now: Mapping[str, Any]) -> None:

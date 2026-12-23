@@ -83,6 +83,7 @@ from src.eval.curve import write_curve
 from src.eval.sweep import Job, Sweep, gpu_name, kill_all_servers, make_server_factory
 from src.models.interface import ROOT, norm_stats_source
 from src.models.settings import parse_model_settings
+from src.touch import feature_stats as feature_stats_mod
 from src.touch import perturb as perturb_mod
 from src.touch import stats as touch_stats_mod
 
@@ -191,6 +192,7 @@ def file_sha(path: Path) -> str:
 def touch_setup(args, model_cfg: dict):
     """(entries of the protocol, the TactilePerturber or None) for what the evaluation does with touch (docs/studies/touch_experiments.md):
       * a model with `input: constant` reads its constant from a touch statistics file: its sha256 is in the protocol (`touch_stats_sha`), the file must be there;
+      * a model with `features: extracted` scales its features with the statistics file of its demonstrations: its sha256 is in the protocol (`touch_features_sha`), the file must be there;
       * `--touch-perturb NAME` (a preset of src/touch/perturb.py) alters the taxels the policy is given, per episode, with the standard deviations of `--touch-stats`: the condition, the file
         and the seed are in the protocol (`touch_perturb`), so a folder holds one condition and never a mix. Refused for a model that does not read the taxels as they are (it would
         be a wasted evaluation of an unchanged policy). Without them nothing is added: the protocols of earlier evaluations stay valid."""
@@ -205,6 +207,15 @@ def touch_setup(args, model_cfg: dict):
             constants[name] = file_sha(path)
     if constants:
         extra["touch_stats_sha"] = constants
+    features = {}
+    for name, spec in settings.touch_specs.items():
+        if spec.extracted and spec.input in ("real", "shuffled"):
+            path = feature_stats_mod.resolve(spec.feature_stats)
+            if not path.is_file():
+                raise SystemExit(f"feature statistics not found: {path} ({name}.feature_stats of the run's model YAML)")
+            features[name] = file_sha(path)
+    if features:
+        extra["touch_features_sha"] = features
     perturber = None
     if args.touch_perturb:
         spec = settings.action_head.touch
@@ -476,6 +487,8 @@ def main(argv=None) -> int:
         print(f"touch perturbation: {args.touch_perturb} = {perturber.describe()}")
     if "touch_stats_sha" in touch_extra:
         print(f"touch: constant input from {sorted(touch_extra['touch_stats_sha'])} (statistics file sha256 in the protocol)")
+    if "touch_features_sha" in touch_extra:
+        print(f"touch: extracted features scaled with the statistics file of {sorted(touch_extra['touch_features_sha'])} (sha256 in the protocol)")
     for j in jobs:
         where = "initial state of the run" if j.checkpoint is None else str(j.checkpoint.relative_to(run_dir))
         print(f"  step {j.step:>6}: {done[j.label]:>4}/{len(seeds)} episodes done   ({where})")

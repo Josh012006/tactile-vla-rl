@@ -23,6 +23,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from src.envs import protocol as P
+from src.touch.history import window_rows
 
 IMAGE_SIZE = (224, 224, 3)
 # env observation key -> array of the .npz, and the shape of ONE step. The first four are required, the others are served when the file has them.
@@ -106,6 +107,7 @@ class DemoSet:
         self.obs = {k: np.concatenate([ep.obs[k] for ep in episodes]) for k in sorted(keys)}
         self.actions = np.concatenate([ep.actions for ep in episodes])                    # (N, 8)
         self.prompts = [ep.prompt for ep in episodes]
+        self.touch_window = 0        # > 1: `sample` also serves the last `touch_window` steps of the touch signals (client/touch_window/*), for extracted features (src/touch/extract.py)
 
     def __len__(self) -> int:
         return len(self.actions)
@@ -129,7 +131,28 @@ class DemoSet:
             if P.TACTILE not in obs:
                 raise KeyError(f"the touch perturbation needs the taxels, and these demonstrations hold none ({self.episodes[0].source})")
             obs[P.TACTILE] = perturber.apply(obs[P.TACTILE], self.episode_of[rows], self.step_of[rows], draw)
+        if self.touch_window > 1:
+            obs.update(self.touch_windows(rows, perturber, draw))
         return obs, [self.prompts[e] for e in self.episode_of[rows]], self.actions[self.chunk_rows(rows)]
+
+    def touch_windows(self, rows: np.ndarray, perturber=None, draw: int = 0) -> Dict[str, np.ndarray]:
+        """{window key: (B, touch_window, ...)}: the last `touch_window` steps of the touch signals of each row, from the previous rows of the SAME episode (the first step repeated at the start of
+        an episode, as the rollouts do, src/touch/history.py). The taxels are altered like the current ones: with the same (episode, step) keys, so a step has the same altered value in every
+        window that contains it."""
+        from src.touch.history import SIGNAL_KEYS
+        index = window_rows(rows, self.step_of, self.touch_window)                                  # (B, L)
+        out = {}
+        for key, window_key in SIGNAL_KEYS.items():
+            if key not in self.obs:
+                continue
+            frames = self.obs[key][index]                                                           # (B, L, ...)
+            if key == P.TACTILE and perturber is not None:
+                flat = perturber.apply(frames.reshape(-1, *frames.shape[2:]), self.episode_of[index].reshape(-1), self.step_of[index].reshape(-1), draw)
+                frames = flat.reshape(frames.shape)
+            out[window_key] = frames
+        if not out:
+            raise KeyError(f"extracted touch features need the taxels and / or the wrist force in the demonstrations, and these hold none ({self.episodes[0].source})")
+        return out
 
     def describe(self) -> dict:
         lengths = np.bincount(self.episode_of)

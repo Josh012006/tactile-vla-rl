@@ -106,6 +106,11 @@ class ModelSettings:
         return {name: spec for name, spec in self.touch_specs.items() if spec.enabled}
 
     @property
+    def touch_window(self) -> int:
+        """Steps of touch history the model reads (extracted features, src/touch/extract.py); 1 when every component reads the current step only."""
+        return max([spec.window for spec in self.active_touch.values()] + [1])
+
+    @property
     def required_obs_keys(self) -> Tuple[str, ...]:
         """Env observation keys beyond images / joints / gripper that this model reads: what the data must carry."""
         return required_keys(self.active_touch)

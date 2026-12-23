@@ -32,6 +32,7 @@ from src.algos.rl_config import RLConfig
 from src.envs import protocol as P
 from src.eval.rollout import with_previous_target
 from src.models.interface import Candidates, Plan, num_envs_of, take
+from src.touch.history import TouchHistory, with_touch_window
 
 MODES = ("vla", "softmax", "argmax")
 
@@ -113,6 +114,7 @@ class OptimisingPolicy:
             raise ValueError("an evaluation takes the argmax (or the VLA alone), not a sample")
         self.actor, self.params, self.mode = actor, params, mode
         self.uses_previous_target = actor.touch.needs_previous_target      # the force proxy of the critic: src/eval/rollout.py then adds the last commanded joint targets
+        self.touch_window = max(int(getattr(actor.policy, "touch_window", 1)), actor.touch.window)      # extracted touch features (of the VLA's action head or of the critic): src/eval/rollout.py then adds the windows
         self.info = actor.policy.info
         self.logs: List[Dict[str, float]] = []
 
@@ -162,10 +164,15 @@ def collect_round(env, actor: RLActor, *, mode: str, params=None, seed: int, rou
     actions = np.zeros((n, P.ACTION_DIM), np.float32)
     model_ms, logs = 0.0, []
     touch = actor.touch
+    window = max(int(getattr(actor.policy, "touch_window", 1)), touch.window)
+    history = TouchHistory(n, window) if window > 1 else None          # the last steps of the touch signals, for extracted features (src/touch/history.py): kept after EVERY step
+    if history is not None:
+        history.push(res.obs)
 
     def with_prev(obs):
-        """The observation + the joint targets last commanded (the force proxy of the critic, src/touch/features.py): `actions` holds the last action sent to each environment."""
-        return with_previous_target(obs, actions, ep_steps) if touch.needs_previous_target else obs
+        """The observation + the joint targets last commanded (the force proxy of the critic, src/touch/features.py): `actions` holds the last action sent to each environment; + the touch windows."""
+        obs = with_previous_target(obs, actions, ep_steps) if touch.needs_previous_target else obs
+        return with_touch_window(obs, history)
 
     def record(obs, idx):
         sub = take(obs, idx)
@@ -202,6 +209,8 @@ def collect_round(env, actor: RLActor, *, mode: str, params=None, seed: int, rou
                 used[e] += 1
         ep_steps += ~ended
         res = env.step(actions, auto_reset=False)
+        if history is not None:
+            history.push(res.obs)
         t += 1
         newly = [e for e in range(n) if not ended[e] and bool(res.done[e])]
         if newly:

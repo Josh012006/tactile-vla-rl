@@ -50,6 +50,7 @@ from src.envs import protocol as P
 from src.models.interface import ROOT, apply_overrides, load_model_cfg, norm_stats_source
 from src.models.settings import FAMILIES_WITH_ACTION_HEAD, parse_model_settings
 from src.touch import perturb as perturb_mod
+from src.touch import feature_stats as feature_stats_mod
 from src.touch import stats as touch_stats_mod
 
 
@@ -181,6 +182,20 @@ def check_touch_files(cfg, model_cfg: dict, train) -> List[str]:
             if not path.is_file():
                 raise SystemExit(f"touch statistics not found: {path} ({name}.touch_stats). Write it with python -m scripts.demos.compute_touch_stats --demos-dir <the demonstrations> --output {spec.touch_stats}")
             lines.append(f"touch: {name} gets a constant (the mean of each channel, {path})")
+        if spec.extracted and spec.input in ("real", "shuffled"):
+            path = feature_stats_mod.resolve(spec.feature_stats)
+            if not path.is_file():
+                raise SystemExit(f"feature statistics not found: {path} ({name}.feature_stats). Write it with python -m scripts.demos.compute_touch_features --demos-dir <the demonstrations> --output {spec.feature_stats}")
+            missing = [k for k in spec.keys if k not in train.keys]
+            if missing:
+                raise SystemExit(f"{name}: extracted touch features need {missing} in the demonstrations and these hold {sorted(train.keys)}")
+            stats = feature_stats_mod.load(spec.feature_stats, f"{name}.feature_stats")
+            try:
+                stats.require(spec.use_force, spec.use_tactile, f"{name}.feature_stats")
+            except ValueError as e:
+                raise SystemExit(str(e))
+            lines.append(f"touch: {name} reads extracted features over {spec.feature_window} steps ({spec.describe()}), scaled with {path} "
+                         f"(normal axis of the wrist force: {stats.normal_axis}; computed from {stats.episodes} episodes, {stats.steps} steps of {stats.source})")
     if cfg.touch_perturb is not None:
         spec = settings.action_head.touch
         if not (spec.use_tactile and spec.input == "real"):
@@ -210,7 +225,12 @@ def print_dry_run(train, val, cfg, model_cfg, mode) -> None:
     epochs = cfg.steps * cfg.batch_size / len(train)
     print(f"{cfg.steps} updates of {cfg.batch_size} rows ({cfg.batch_size // cfg.micro_batch_size} micro-batches of {cfg.micro_batch_size}) = {epochs:.1f} epochs; "
           f"checkpoints every {cfg.save_interval} steps, evaluation every {cfg.eval_interval}, wandb {cfg.wandb_mode} (project {cfg.wandb_project})")
+    window = parse_model_settings(model_cfg).touch_window
+    train.touch_window = window if window > 1 else 0                      # extracted touch features read the last steps of the signals
     obs, prompts, target = train.sample([0, len(train) // 2, len(train) - 1])
+    for name, spec in parse_model_settings(model_cfg).active_touch.items():
+        vector = spec.build_batch(obs)
+        print(f"touch vector of {name} ({spec.describe()}): shape {vector.shape}, min {vector.min():.3g}, max {vector.max():.3g}, mean {vector.mean():.3g}")
     print(f"a sample: first chunk target (env space, absolute) {target[0, 0].round(3).tolist()}; last row's chunk repeats the last action: "
           f"{bool((target[2] == target[2, -1]).all())}")
 

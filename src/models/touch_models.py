@@ -104,6 +104,7 @@ class TouchPi0Config(_pi0_config.Pi0Config):
     touch_force_dim: int = 0                                   # cnn only: the entries of the touch vector before the taxels
     touch_cnn_channels: tuple = DEFAULT_CNN_CHANNELS           # cnn only
     touch_cnn_kernel: int = DEFAULT_CNN_KERNEL                 # cnn only
+    touch_grid_channels: int = 2                               # cnn only: channels of the taxel image (2 raw; 4 with the extracted features)
 
     @override
     def create(self, rng: at.KeyArrayLike) -> "TouchPi0":
@@ -122,7 +123,8 @@ class TouchPi0(_pi0.Pi0):
         super().__init__(config, rngs)
         self.touch_encoder = TouchEncoder(config.touch_dim, self.action_in_proj.out_features, encoder=config.touch_encoder,
                                           hidden=config.touch_hidden, num_tokens=config.touch_num_tokens, rngs=rngs,
-                                          force_dim=config.touch_force_dim, cnn_channels=config.touch_cnn_channels, cnn_kernel=config.touch_cnn_kernel)
+                                          force_dim=config.touch_force_dim, cnn_channels=config.touch_cnn_channels, cnn_kernel=config.touch_cnn_kernel,
+                                          grid_channels=config.touch_grid_channels)
 
     @override
     def embed_suffix(self, obs, noisy_actions, timestep):
@@ -146,6 +148,7 @@ class TouchPi0FASTConfig(_pi0_fast.Pi0FASTConfig):
     touch_force_dim: int = 0                                   # cnn only: the entries of the touch vector before the taxels
     touch_cnn_channels: tuple = DEFAULT_CNN_CHANNELS           # cnn only
     touch_cnn_kernel: int = DEFAULT_CNN_KERNEL                 # cnn only
+    touch_grid_channels: int = 2                               # cnn only: channels of the taxel image (2 raw; 4 with the extracted features)
 
     @override
     def create(self, rng: at.KeyArrayLike) -> "TouchPi0FAST":
@@ -190,7 +193,8 @@ class TouchPi0FAST(_pi0_fast.Pi0FAST):
         self.touch_num_tokens = config.touch_num_tokens
         self.touch_encoder = TouchEncoder(config.touch_dim, _gemma.get_config(config.paligemma_variant).width, encoder=config.touch_encoder,
                                           hidden=config.touch_hidden, num_tokens=config.touch_num_tokens, rngs=rngs,
-                                          force_dim=config.touch_force_dim, cnn_channels=config.touch_cnn_channels, cnn_kernel=config.touch_cnn_kernel)
+                                          force_dim=config.touch_force_dim, cnn_channels=config.touch_cnn_channels, cnn_kernel=config.touch_cnn_kernel,
+                                          grid_channels=config.touch_grid_channels)
 
     def _extended(self, observation):
         _require_touch(observation)
@@ -225,7 +229,8 @@ def touch_config(model_cfg, injection):
     fields = {f.name: getattr(model_cfg, f.name) for f in dataclasses.fields(model_cfg) if f.init}
     s = injection.settings
     touch = dict(touch_dim=injection.in_dim, touch_encoder=s.encoder, touch_hidden=s.hidden, touch_num_tokens=s.num_tokens,
-                 touch_force_dim=injection.force_dim, touch_cnn_channels=tuple(s.cnn_channels), touch_cnn_kernel=s.cnn_kernel)
+                 touch_force_dim=injection.force_dim, touch_cnn_channels=tuple(s.cnn_channels), touch_cnn_kernel=s.cnn_kernel,
+                 touch_grid_channels=injection.grid_channels)
     if isinstance(model_cfg, _pi0_fast.Pi0FASTConfig):
         return TouchPi0FASTConfig(**fields, **touch)
     if isinstance(model_cfg, _pi0_config.Pi0Config):

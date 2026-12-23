@@ -504,6 +504,10 @@ def train(policy, train_set: DemoSet, val_set: Optional[DemoSet], cfg: SFTConfig
     A run that fails writes an `error` line (exception, memory) to metrics.jsonl before the exception goes on."""
     if train_set.horizon != policy.info.action_horizon:
         raise ValueError(f"the demonstrations are cut in chunks of {train_set.horizon} steps, the model's action_horizon is {policy.info.action_horizon}")
+    window = int(getattr(policy, "touch_window", 1))                      # extracted touch features read the last steps of the signals: the training set serves them (src/touch/history.py)
+    for dataset in (train_set, val_set):
+        if dataset is not None:
+            dataset.touch_window = window if window > 1 else 0
     run_dir = Path(run_dir)
     meta = {**(meta or {}), "model": policy.info.name, "family": policy.info.family, "action_horizon": policy.info.action_horizon}
     snapshot_found = find_resume(run_dir) if resume else None

@@ -13,6 +13,7 @@ import numpy as np
 from src.envs import protocol as P
 from src.eval.progress import progress_sample, progress_summary
 from src.models.interface import VLAPolicy, take
+from src.touch.history import TouchHistory, with_touch_window
 
 
 def looks_like(raw_chunk: np.ndarray, q_plan: np.ndarray) -> dict:
@@ -61,6 +62,9 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
     observation. Stops at `steps` steps or when every episode has ended. auto_reset is off: nothing starts by itself.
     A policy with `uses_previous_target` (a component with the force proxy) is given `client/previous_joint_target` with every observation (`with_previous_target`); the others see the
     observation as the server sent it.
+    A policy with `touch_window` > 1 (a component that reads extracted touch features, src/touch/extract.py) is given the last `touch_window` steps of the taxels and the wrist force with every
+    observation (`client/touch_window/*`, src/touch/history.py): the loop keeps them after the reset and after EVERY step, not only when the model plans, and the first observation fills the window at
+    the start of an episode, as the training set does. `obs_filter` is applied to every step that enters the window, with the steps the environment has taken at that step.
     `on_step(t, res, plans_per_env)` is called after the reset (t = 0) and after every step: used to record the video.
 
     The round is `reset(seed=seed, round=round_id)`: the start of every environment is a function of those, of the number of environments and of its index.
@@ -91,6 +95,10 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
     plans: List[dict] = []
     track = [[] for _ in range(n)]              # |target - joint state after the step| (rad, max over the 7 joints), per step
     first_q = np.array(res.obs[P.JOINT_POSITION], dtype=np.float32)
+    window = int(getattr(policy, "touch_window", 1) or 1)
+    history = TouchHistory(n, window) if window > 1 else None            # the last `window` steps of the touch signals of each environment, for extracted features
+    if history is not None:
+        history.push(obs_filter(res.obs, [0] * n) if obs_filter is not None else res.obs)
     n_plans = [0] * n
     plan_ms = [[] for _ in range(n)]            # wall time of the model calls that planned for each environment (shared with the others of the batch)
     decoded = [[0, 0] for _ in range(n)]       # pi0-FAST: [chunks, chunks that could not be decoded] per environment
@@ -136,6 +144,7 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
             t_call = time.monotonic()
             seen = obs_filter(res.obs, [len(x) for x in track]) if obs_filter is not None else res.obs
             obs_in = with_previous_target(seen, actions, [len(x) for x in track]) if getattr(policy, "uses_previous_target", False) else seen
+            obs_in = with_touch_window(obs_in, history)
             plan = policy.plan(take(obs_in, need), prompt, **kwargs)
             wall_ms = 1e3 * (time.monotonic() - t_call)           # includes the conversions around the model call
             valid = getattr(policy, "last_valid", None)
@@ -168,6 +177,8 @@ def run_rollout(env, policy: VLAPolicy, steps: int, replan: int, seed: int = 0,
                 progress[e].append({"t": t + 1, **progress_sample(res.obs, e)})
                 if record_series:
                     rec_rows[e].append(series_row(res.obs, e))
+        if history is not None:
+            history.push(obs_filter(res.obs, [len(x) for x in track]) if obs_filter is not None else res.obs)
         newly = [e for e in range(n) if play[e] and not ended[e] and bool(res.done[e])]
         ended = ended | res.done
         t += 1

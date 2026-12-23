@@ -61,6 +61,10 @@ TACTILE = "extra/tactile"                   # robots with taxels only: (2, 7, 4)
 # NOT sent by the server: added by the CLIENT (src/eval/rollout.py, src/algos/rl_rollout.py) for a component whose touch is the force PROXY (src/touch/features.py):
 # (N, 7) the joint targets the arm was last commanded (the first 7 values of the last action sent), the joint positions themselves at the first step of an episode.
 PREVIOUS_TARGET = "client/previous_joint_target"
+# NOT sent by the server either: the last L steps of the raw touch signals, added by the CLIENT for a component that reads extracted features (src/touch/extract.py, src/touch/history.py):
+# oldest first, the LAST frame is the current observation; at the first steps of an episode the first observation is repeated (the same padding as in the training set).
+TOUCH_WINDOW_TACTILE = "client/touch_window/tactile"        # (N, L, 2, 7, 4) N
+TOUCH_WINDOW_FORCE = "client/touch_window/ft_force"          # (N, L, 3) N
 
 ObsSpec = Dict[str, Tuple[Tuple[int, ...], str]]    # key -> (shape of ONE environment, numpy dtype name)
 

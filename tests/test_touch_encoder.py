@@ -86,7 +86,7 @@ def test_the_taxel_image_is_the_last_56_entries_as_7_by_4_with_a_channel_per_fin
             for column in range(4):
                 assert image[1, row, column, finger] == x[1, FORCE + finger * 28 + row * 4 + column]            # C order of (2, 7, 4)
     assert te.taxel_image(jnp.asarray(x[:, FORCE:]), 0).shape == (B, 7, 4, 2)                                 # the taxels alone
-    with pytest.raises(ValueError, match="left for the taxels"):
+    with pytest.raises(ValueError, match="left for the taxel image"):
         te.taxel_image(jnp.asarray(x), 0)
 
 
