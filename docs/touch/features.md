@@ -119,29 +119,29 @@ the real teleoperation statistics (`assets/touch_stats/<task>/teleop.json`) and 
 on the same scale; right: why it helps, what to expect, the definition. The images with taxel grids show the pads at four moments.
 
 **Read them as hypotheses, not as measurements.** The couplings that make a feature informative (the centre of pressure shifting under torque, the load passing from one finger to the other as a nut turns)
-are the physics we expect; the real demonstrations decide. The *expected value* (●●● / ●●○ / ●○○) is our prior for the task; it says which features we bet on and which we expect to be redundant.
-The real profiles come from the survey of section 4 (`*_survey.json`: mean of every channel per tenth of the episode) and, in the end, from the ablations.
+are the physics we expect; the real demonstrations decide. The *expected value* (●●● / ●●○ / ●○○) is our prior for the task, **revised on 22 Dec 2026 with the survey of the real teleoperation demonstrations** (column *Real teleop demos*: std of the feature, and the share of its variance explained by the progress of the episode).
+The survey changed the priors on the taxels: in peg, gear and whiteboard the gripper already holds the object at the start and the pads barely move (std of `taxel_total` 0.04–0.08, `taxel_area` of the whiteboard 0.011, contrast ≤ 0.07), so the taxel features there are expected to add little; the taxels matter in nut threading. The force features depend on the phase of every task. The demonstrations are successful ones: the *problem* runs of the images (jam, slip, skip) do not occur in them, so a feature that only helps there matters at deployment or in RL, not in the SFT. In the end the ablations decide.
 
 ### Peg insertion
 
 Phases of the synthetic episode: 1 close → 2 transport → 3 align → 4 insert → 5 seated.  Problem played in the second run: *jam: the peg slips in the grip and is pushed sideways*.
 
-| Feature | Expected value | Why it helps this task | Image |
-|---|---|---|---|
-| `force_vec` | ●●● high | Once the peg hides the hole the cameras cannot tell a rim contact from a push. The wrist force can: F_x for the rim, F_z for the push. | [png](features/peg_insert/force_vec.png) |
-| `force_norm` | ●●○ medium | One number for 'how hard am I pushing'. The log keeps the 0.2 N of free motion and the 3 N of the push on one scale. | [png](features/peg_insert/force_norm.png) |
-| `force_lat_ratio` | ●●● high | The textbook jam signature: sideways force for little normal force, with no model of the hole and no image. 0 = straight push. | [png](features/peg_insert/force_lat_ratio.png) |
-| `force_delta` | ●○○ low | The level says how much, the step says when: the rim is hit, the peg drops in. Alone it is weak; it times the events. | [png](features/peg_insert/force_delta.png) |
-| `win_force_mean` | ●●○ medium | The same information as |F| smoothed over 0.5 s: a push that has lasted, not a spike. | [png](features/peg_insert/win_force_mean.png) |
-| `win_force_std` | ●○○ low | Tells wiggling from steady. Insertion needs small search motions; a jam is steady. | [png](features/peg_insert/win_force_std.png) |
-| `taxel_total` | ●●○ medium | How firmly the peg is held. If the load on the pads falls, the peg is slipping before the images show it. | [png](features/peg_insert/taxel_total.png) |
-| `taxel_asym` | ●●○ medium | A peg pushed sideways leans on one finger: left-right asymmetry shows the direction of the lean. | [png](features/peg_insert/taxel_asym.png) |
-| `taxel_cop` | ●●● high | Where on the pad the peg is held. When the peg slides, the centre of pressure walks: the first sign of a slip, before any motion is visible. | [png](features/peg_insert/taxel_cop.png) |
-| `taxel_area` | ●○○ low | Share of the pad in contact. Only 16 of 56 taxels carry the peg in the real data, so it moves little. | [png](features/peg_insert/taxel_area.png) |
-| `win_taxel_mean` | ●○○ low | Smoothed grip load, robust to one-step noise. | [png](features/peg_insert/win_taxel_mean.png) |
-| `win_taxel_std` | ●○○ low | Flicker of the load over 0.5 s: only the closing and the slip make the grip change. | [png](features/peg_insert/win_taxel_std.png) |
-| `taxel_force` | ●●● high | The footprint of the peg on the pads: which taxels carry it and how much. A CNN reads the shape, not only the sum. | [png](features/peg_insert/taxel_force.png) |
-| `taxel_contrast` | ●●○ medium | The change of each taxel since the last step. Slip shows as a moving edge even when the total load is large. | [png](features/peg_insert/taxel_contrast.png) |
+| Feature | Expected value | Real teleop demos | Why it helps this task | Image |
+|---|---|---|---|---|
+| `force_vec` | ●●● high | std 0.405, phase explains 12 % of the variance | Once the peg hides the hole the cameras cannot tell a rim contact from a push. The wrist force can: F_x for the rim, F_z for the push. | [png](features/peg_insert/force_vec.png) |
+| `force_norm` | ●●○ medium | std 0.557, phase explains 21 % of the variance | One number for 'how hard am I pushing'. The log keeps the 0.2 N of free motion and the 3 N of the push on one scale. | [png](features/peg_insert/force_norm.png) |
+| `force_lat_ratio` | ●●● high | std 0.0763, phase explains 14 % of the variance | The textbook jam signature: sideways force for little normal force, with no model of the hole and no image. 0 = straight push. | [png](features/peg_insert/force_lat_ratio.png) |
+| `force_delta` | ●○○ low | std 0.211, phase explains 9 % of the variance | The level says how much, the step says when: the rim is hit, the peg drops in. Alone it is weak; it times the events. | [png](features/peg_insert/force_delta.png) |
+| `win_force_mean` | ●●○ medium | std 0.486, phase explains 26 % of the variance | The same information as |F| smoothed over 0.5 s: a push that has lasted, not a spike. | [png](features/peg_insert/win_force_mean.png) |
+| `win_force_std` | ●○○ low | std 0.327, phase explains 25 % of the variance | Tells wiggling from steady. Insertion needs small search motions; a jam is steady. | [png](features/peg_insert/win_force_std.png) |
+| `taxel_total` | ●○○ low | std 0.0621, phase explains 0 % of the variance | How firmly the peg is held. If the load on the pads falls, the peg is slipping before the images show it. | [png](features/peg_insert/taxel_total.png) |
+| `taxel_asym` | ●○○ low | std 0.0411, phase explains 0 % of the variance | A peg pushed sideways leans on one finger: left-right asymmetry shows the direction of the lean. | [png](features/peg_insert/taxel_asym.png) |
+| `taxel_cop` | ●●○ medium | std 0.155, phase explains 0 % of the variance | Where on the pad the peg is held. When the peg slides, the centre of pressure walks: the first sign of a slip, before any motion is visible. | [png](features/peg_insert/taxel_cop.png) |
+| `taxel_area` | ●○○ low | std 0.0725, phase explains 0 % of the variance | Share of the pad in contact. Only 16 of 56 taxels carry the peg in the real data, so it moves little. | [png](features/peg_insert/taxel_area.png) |
+| `win_taxel_mean` | ●○○ low | std 0.0497, phase explains 0 % of the variance | Smoothed grip load, robust to one-step noise. | [png](features/peg_insert/win_taxel_mean.png) |
+| `win_taxel_std` | ●○○ low | std 0.387, phase explains 23 % of the variance | Flicker of the load over 0.5 s: only the closing and the slip make the grip change. | [png](features/peg_insert/win_taxel_std.png) |
+| `taxel_force` | ●●○ medium | std 0.301, phase explains 0 % of the variance | The footprint of the peg on the pads: which taxels carry it and how much. A CNN reads the shape, not only the sum. | [png](features/peg_insert/taxel_force.png) |
+| `taxel_contrast` | ●○○ low | std 0.00552, phase explains 0 % of the variance | The change of each taxel since the last step. Slip shows as a moving edge even when the total load is large. | [png](features/peg_insert/taxel_contrast.png) |
 
 <details><summary>The 14 images of this task</summary>
 
@@ -207,22 +207,22 @@ Phases of the synthetic episode: 1 close → 2 transport → 3 align → 4 inser
 
 Phases of the synthetic episode: 1 close → 2 transport → 3 lower → 4 mesh → 5 seated.  Problem played in the second run: *jam: tooth on tooth, no rocking, no engagement*.
 
-| Feature | Expected value | Why it helps this task | Image |
-|---|---|---|---|
-| `force_vec` | ●●● high | Meshing is a force problem: the teeth rock against each other (F_x swings by several N) before they engage. The axis and sign say which way. | [png](features/gear_mesh/force_vec.png) |
-| `force_norm` | ●●○ medium | The gear task has the largest forces (std 5 N): the log keeps the lowering and the jam on one scale. | [png](features/gear_mesh/force_norm.png) |
-| `force_lat_ratio` | ●●○ medium | Engaged teeth transmit force sideways. A high ratio with rocking is meshing; a constant ratio is the jam. | [png](features/gear_mesh/force_lat_ratio.png) |
-| `force_delta` | ●●○ medium | Engagement is an event: the force drops in one step when the teeth slide in. The level does not show it; the delta does. | [png](features/gear_mesh/force_delta.png) |
-| `win_force_mean` | ●●○ medium | The level of the push over 0.5 s, free of the rocking ripple: am I still pressing too hard? | [png](features/gear_mesh/win_force_mean.png) |
-| `win_force_std` | ●●● high | The rocking is the signal: the std over 0.5 s measures it. Searching has a large std, stuck has a small one. | [png](features/gear_mesh/win_force_std.png) |
-| `taxel_total` | ●●○ medium | Torque shears the gear in the grip, so the grip load follows the meshing force. | [png](features/gear_mesh/taxel_total.png) |
-| `taxel_asym` | ●●○ medium | Torque loads one finger more than the other, with the sign of F_x: asymmetry is a second, independent view of the rocking. | [png](features/gear_mesh/taxel_asym.png) |
-| `taxel_cop` | ●●○ medium | The gear slides on the pad under torque: the centre of pressure follows the rocking, and sits offset when jammed. | [png](features/gear_mesh/taxel_cop.png) |
-| `taxel_area` | ●○○ low | Share of the pad in contact; a gear held by a wide face keeps it nearly constant. | [png](features/gear_mesh/taxel_area.png) |
-| `win_taxel_mean` | ●○○ low | Smoothed grip load, robust to the rocking. | [png](features/gear_mesh/win_taxel_mean.png) |
-| `win_taxel_std` | ●●○ medium | The grip load ripples when the gear rocks in the fingers, and not when it is jammed. | [png](features/gear_mesh/win_taxel_std.png) |
-| `taxel_force` | ●●● high | The grasp pattern: a CNN can tell a gear held by the rim from one held by the hub, and see it shear under torque. | [png](features/gear_mesh/taxel_force.png) |
-| `taxel_contrast` | ●●○ medium | Rocking is a back-and-forth of the load across the pad: the contrast alternates sign with it. | [png](features/gear_mesh/taxel_contrast.png) |
+| Feature | Expected value | Real teleop demos | Why it helps this task | Image |
+|---|---|---|---|---|
+| `force_vec` | ●●● high | std 1.01, phase explains 33 % of the variance | Meshing is a force problem: the teeth rock against each other (F_x swings by several N) before they engage. The axis and sign say which way. | [png](features/gear_mesh/force_vec.png) |
+| `force_norm` | ●●○ medium | std 1.14, phase explains 53 % of the variance | The gear task has the largest forces (std 5 N): the log keeps the lowering and the jam on one scale. | [png](features/gear_mesh/force_norm.png) |
+| `force_lat_ratio` | ●●○ medium | std 0.142, phase explains 52 % of the variance | Engaged teeth transmit force sideways. A high ratio with rocking is meshing; a constant ratio is the jam. | [png](features/gear_mesh/force_lat_ratio.png) |
+| `force_delta` | ●○○ low | std 0.427, phase explains 3 % of the variance | Engagement is an event: the force drops in one step when the teeth slide in. The level does not show it; the delta does. | [png](features/gear_mesh/force_delta.png) |
+| `win_force_mean` | ●●○ medium | std 1.1, phase explains 56 % of the variance | The level of the push over 0.5 s, free of the rocking ripple: am I still pressing too hard? | [png](features/gear_mesh/win_force_mean.png) |
+| `win_force_std` | ●●● high | std 0.564, phase explains 40 % of the variance | The rocking is the signal: the std over 0.5 s measures it. Searching has a large std, stuck has a small one. | [png](features/gear_mesh/win_force_std.png) |
+| `taxel_total` | ●○○ low | std 0.0452, phase explains 7 % of the variance | Torque shears the gear in the grip, so the grip load follows the meshing force. | [png](features/gear_mesh/taxel_total.png) |
+| `taxel_asym` | ●○○ low | std 0.0292, phase explains 5 % of the variance | Torque loads one finger more than the other, with the sign of F_x: asymmetry is a second, independent view of the rocking. | [png](features/gear_mesh/taxel_asym.png) |
+| `taxel_cop` | ●●○ medium | std 0.171, phase explains 0 % of the variance | The gear slides on the pad under torque: the centre of pressure follows the rocking, and sits offset when jammed. | [png](features/gear_mesh/taxel_cop.png) |
+| `taxel_area` | ●○○ low | std 0.0553, phase explains 8 % of the variance | Share of the pad in contact; a gear held by a wide face keeps it nearly constant. | [png](features/gear_mesh/taxel_area.png) |
+| `win_taxel_mean` | ●○○ low | std 0.0242, phase explains 15 % of the variance | Smoothed grip load, robust to the rocking. | [png](features/gear_mesh/win_taxel_mean.png) |
+| `win_taxel_std` | ●●○ medium | std 0.614, phase explains 45 % of the variance | The grip load ripples when the gear rocks in the fingers, and not when it is jammed. | [png](features/gear_mesh/win_taxel_std.png) |
+| `taxel_force` | ●●○ medium | std 0.271, phase explains 0 % of the variance | The grasp pattern: a CNN can tell a gear held by the rim from one held by the hub, and see it shear under torque. | [png](features/gear_mesh/taxel_force.png) |
+| `taxel_contrast` | ●○○ low | std 0.0316, phase explains 0 % of the variance | Rocking is a back-and-forth of the load across the pad: the contrast alternates sign with it. | [png](features/gear_mesh/taxel_contrast.png) |
 
 <details><summary>The 14 images of this task</summary>
 
@@ -288,22 +288,22 @@ Phases of the synthetic episode: 1 close → 2 transport → 3 lower → 4 mesh 
 
 Phases of the synthetic episode: 1 grasp → 2 move → 3 engage → 4 turn → 5 tight.  Problem played in the second run: *cross-threading: the nut does not turn, force piles up*.
 
-| Feature | Expected value | Why it helps this task | Image |
-|---|---|---|---|
-| `force_vec` | ●●● high | Threading turns the nut: F_x and F_y trace a circle, F_z is the push on the thread. The phase of the circle says how far the nut has turned. | [png](features/nut_thread/force_vec.png) |
-| `force_norm` | ●●○ medium | The turn keeps |F| steady while its direction rotates: |F| is the engagement quality, free of the rotation. | [png](features/nut_thread/force_norm.png) |
-| `force_lat_ratio` | ●●○ medium | Threads convert sideways force into progress. A nut pressed down without turning has ratio ≈ 0; a good turn has a high ratio. | [png](features/nut_thread/force_lat_ratio.png) |
-| `force_delta` | ●●○ medium | The F_x/F_y circle has a known derivative: the delta gives the angular speed. A zero delta with high force is a stuck nut. | [png](features/nut_thread/force_delta.png) |
-| `win_force_mean` | ●●○ medium | Threading needs a steady engagement push: not too low (slips off), not too high (cross-thread). | [png](features/nut_thread/win_force_mean.png) |
-| `win_force_std` | ●●○ medium | A turning nut makes the force vary continuously; a stuck one does not: a progress meter without encoder. | [png](features/nut_thread/win_force_std.png) |
-| `taxel_total` | ●●● high | The nut is held lightly: the real taxels read 0 most of the time. Contact only appears at the grasp and with the turn: the events to catch. | [png](features/nut_thread/taxel_total.png) |
-| `taxel_asym` | ●●● high | As the nut turns the load passes from one finger to the other: asymmetry follows the rotation. | [png](features/nut_thread/taxel_asym.png) |
-| `taxel_cop` | ●●● high | The contact stripe travels along the pad as the nut turns in the fingers: its position encodes the rotation angle. | [png](features/nut_thread/taxel_cop.png) |
-| `taxel_area` | ●●○ medium | Share of taxels touching: jumps up at each re-grasp, and is ≈ 0 when the nut is simply hanging. | [png](features/nut_thread/taxel_area.png) |
-| `win_taxel_mean` | ●●○ medium | Bursts are short: averaging 0.5 s turns them into a usable 'am I gripping' level. | [png](features/nut_thread/win_taxel_mean.png) |
-| `win_taxel_std` | ●●● high | The burstiness itself: a turning nut shifts its contact continuously, a stuck one does not. | [png](features/nut_thread/win_taxel_std.png) |
-| `taxel_force` | ●●● high | Sparse and moving: where the nut touches the pad now. A CNN reads the stripe and its position. | [png](features/nut_thread/taxel_force.png) |
-| `taxel_contrast` | ●●● high | With such sparse contacts the contrast is the natural input: it lights only the taxels that just changed. | [png](features/nut_thread/taxel_contrast.png) |
+| Feature | Expected value | Real teleop demos | Why it helps this task | Image |
+|---|---|---|---|---|
+| `force_vec` | ●●● high | std 1.01, phase explains 46 % of the variance | Threading turns the nut: F_x and F_y trace a circle, F_z is the push on the thread. The phase of the circle says how far the nut has turned. | [png](features/nut_thread/force_vec.png) |
+| `force_norm` | ●●○ medium | std 1.07, phase explains 55 % of the variance | The turn keeps |F| steady while its direction rotates: |F| is the engagement quality, free of the rotation. | [png](features/nut_thread/force_norm.png) |
+| `force_lat_ratio` | ●●○ medium | std 0.13, phase explains 37 % of the variance | Threads convert sideways force into progress. A nut pressed down without turning has ratio ≈ 0; a good turn has a high ratio. | [png](features/nut_thread/force_lat_ratio.png) |
+| `force_delta` | ●○○ low | std 0.298, phase explains 2 % of the variance | The F_x/F_y circle has a known derivative: the delta gives the angular speed. A zero delta with high force is a stuck nut. | [png](features/nut_thread/force_delta.png) |
+| `win_force_mean` | ●●○ medium | std 1.05, phase explains 57 % of the variance | Threading needs a steady engagement push: not too low (slips off), not too high (cross-thread). | [png](features/nut_thread/win_force_mean.png) |
+| `win_force_std` | ●●○ medium | std 0.411, phase explains 16 % of the variance | A turning nut makes the force vary continuously; a stuck one does not: a progress meter without encoder. | [png](features/nut_thread/win_force_std.png) |
+| `taxel_total` | ●●● high | std 0.077, phase explains 4 % of the variance | The nut is held lightly: the real taxels read 0 most of the time. Contact only appears at the grasp and with the turn: the events to catch. | [png](features/nut_thread/taxel_total.png) |
+| `taxel_asym` | ●●○ medium | std 0.0422, phase explains 12 % of the variance | As the nut turns the load passes from one finger to the other: asymmetry follows the rotation. | [png](features/nut_thread/taxel_asym.png) |
+| `taxel_cop` | ●●● high | std 0.291, phase explains 2 % of the variance | The contact stripe travels along the pad as the nut turns in the fingers: its position encodes the rotation angle. | [png](features/nut_thread/taxel_cop.png) |
+| `taxel_area` | ●●○ medium | std 0.108, phase explains 11 % of the variance | Share of taxels touching: jumps up at each re-grasp, and is ≈ 0 when the nut is simply hanging. | [png](features/nut_thread/taxel_area.png) |
+| `win_taxel_mean` | ●●○ medium | std 0.0328, phase explains 1 % of the variance | Bursts are short: averaging 0.5 s turns them into a usable 'am I gripping' level. | [png](features/nut_thread/win_taxel_mean.png) |
+| `win_taxel_std` | ●●● high | std 0.867, phase explains 3 % of the variance | The burstiness itself: a turning nut shifts its contact continuously, a stuck one does not. | [png](features/nut_thread/win_taxel_std.png) |
+| `taxel_force` | ●●● high | std 0.604, phase explains 2 % of the variance | Sparse and moving: where the nut touches the pad now. A CNN reads the stripe and its position. | [png](features/nut_thread/taxel_force.png) |
+| `taxel_contrast` | ●●○ medium | std 0.0851, phase explains 0 % of the variance | With such sparse contacts the contrast is the natural input: it lights only the taxels that just changed. | [png](features/nut_thread/taxel_contrast.png) |
 
 <details><summary>The 14 images of this task</summary>
 
@@ -369,22 +369,22 @@ Phases of the synthetic episode: 1 grasp → 2 move → 3 engage → 4 turn → 
 
 Phases of the synthetic episode: 1 approach → 2 press → 3 wipe → 4 lift.  Problem played in the second run: *the eraser tilts and skips: pressure drops, half the pad unloaded*.
 
-| Feature | Expected value | Why it helps this task | Image |
-|---|---|---|---|
-| `force_vec` | ●●● high | Wiping is a friction problem: F_z is the pressing force, F_x/F_y the friction. The sign of F_x gives the direction of the stroke. | [png](features/whiteboard_wipe/force_vec.png) |
-| `force_norm` | ●●○ medium | The magnitude of the load: pressing too lightly leaves ink, too hard stalls the arm. Keep it near the demonstrated 5 N. | [png](features/whiteboard_wipe/force_norm.png) |
-| `force_lat_ratio` | ●●● high | Friction over pressure is the friction coefficient of the stroke: high when the eraser drags, low when it floats. A direct measure of wiping. | [png](features/whiteboard_wipe/force_lat_ratio.png) |
-| `force_delta` | ●○○ low | At each reversal the friction flips: the delta marks the turnaround, which tells when the next stroke starts. | [png](features/whiteboard_wipe/force_delta.png) |
-| `win_force_mean` | ●●○ medium | The pressing force over 0.5 s, free of the stroke's oscillation. | [png](features/whiteboard_wipe/win_force_mean.png) |
-| `win_force_std` | ●○○ low | How much the force varies in 0.5 s: stroking against hovering. | [png](features/whiteboard_wipe/win_force_std.png) |
-| `taxel_total` | ●●○ medium | Both pads are loaded uniformly (≈ 3.6 N per taxel in the real data): the sum is the pressing force as the fingers feel it. | [png](features/whiteboard_wipe/taxel_total.png) |
-| `taxel_asym` | ●○○ low | Left-right asymmetry shows if the eraser is held rotated. | [png](features/whiteboard_wipe/taxel_asym.png) |
-| `taxel_cop` | ●●● high | Friction twists the eraser against the pad: the centre of pressure moves along the rows with the stroke velocity, and jumps when the eraser tilts. | [png](features/whiteboard_wipe/taxel_cop.png) |
-| `taxel_area` | ●●● high | Contact area: a flat eraser loads all 56 taxels, a tilted one loads half. The cheapest 'is it flat?' signal. | [png](features/whiteboard_wipe/taxel_area.png) |
-| `win_taxel_mean` | ●○○ low | A smoothed pressure level for the press phase. | [png](features/whiteboard_wipe/win_taxel_mean.png) |
-| `win_taxel_std` | ●○○ low | Stick-slip makes the load flicker: a high std over 0.5 s means chatter. | [png](features/whiteboard_wipe/win_taxel_std.png) |
-| `taxel_force` | ●●● high | A pressure image of the eraser: flat contact, tilt and edge pressing look different, and so does the stroke direction. | [png](features/whiteboard_wipe/taxel_force.png) |
-| `taxel_contrast` | ●●○ medium | Strokes shift the load between the leading and trailing edges: the contrast image shows the direction of motion. | [png](features/whiteboard_wipe/taxel_contrast.png) |
+| Feature | Expected value | Real teleop demos | Why it helps this task | Image |
+|---|---|---|---|---|
+| `force_vec` | ●●● high | std 0.864, phase explains 15 % of the variance | Wiping is a friction problem: F_z is the pressing force, F_x/F_y the friction. The sign of F_x gives the direction of the stroke. | [png](features/whiteboard_wipe/force_vec.png) |
+| `force_norm` | ●●○ medium | std 0.463, phase explains 42 % of the variance | The magnitude of the load: pressing too lightly leaves ink, too hard stalls the arm. Keep it near the demonstrated 5 N. | [png](features/whiteboard_wipe/force_norm.png) |
+| `force_lat_ratio` | ●●○ medium | std 0.0459, phase explains 22 % of the variance | Friction over pressure is the friction coefficient of the stroke: high when the eraser drags, low when it floats. A direct measure of wiping. | [png](features/whiteboard_wipe/force_lat_ratio.png) |
+| `force_delta` | ●○○ low | std 0.402, phase explains 0 % of the variance | At each reversal the friction flips: the delta marks the turnaround, which tells when the next stroke starts. | [png](features/whiteboard_wipe/force_delta.png) |
+| `win_force_mean` | ●●○ medium | std 0.457, phase explains 59 % of the variance | The pressing force over 0.5 s, free of the stroke's oscillation. | [png](features/whiteboard_wipe/win_force_mean.png) |
+| `win_force_std` | ●○○ low | std 0.366, phase explains 4 % of the variance | How much the force varies in 0.5 s: stroking against hovering. | [png](features/whiteboard_wipe/win_force_std.png) |
+| `taxel_total` | ●○○ low | std 0.0447, phase explains 0 % of the variance | Both pads are loaded uniformly (≈ 3.6 N per taxel in the real data): the sum is the pressing force as the fingers feel it. | [png](features/whiteboard_wipe/taxel_total.png) |
+| `taxel_asym` | ●○○ low | std 0.026, phase explains 1 % of the variance | Left-right asymmetry shows if the eraser is held rotated. | [png](features/whiteboard_wipe/taxel_asym.png) |
+| `taxel_cop` | ●○○ low | std 0.0642, phase explains 1 % of the variance | Friction twists the eraser against the pad: the centre of pressure moves along the rows with the stroke velocity, and jumps when the eraser tilts. | [png](features/whiteboard_wipe/taxel_cop.png) |
+| `taxel_area` | ●○○ low | std 0.011, phase explains 0 % of the variance | Contact area: a flat eraser loads all 56 taxels, a tilted one loads half. The cheapest 'is it flat?' signal. | [png](features/whiteboard_wipe/taxel_area.png) |
+| `win_taxel_mean` | ●○○ low | std 0.00744, phase explains 6 % of the variance | A smoothed pressure level for the press phase. | [png](features/whiteboard_wipe/win_taxel_mean.png) |
+| `win_taxel_std` | ●●○ medium | std 0.853, phase explains 12 % of the variance | Stick-slip makes the load flicker: a high std over 0.5 s means chatter. | [png](features/whiteboard_wipe/win_taxel_std.png) |
+| `taxel_force` | ●○○ low | std 0.107, phase explains 1 % of the variance | A pressure image of the eraser: flat contact, tilt and edge pressing look different, and so does the stroke direction. | [png](features/whiteboard_wipe/taxel_force.png) |
+| `taxel_contrast` | ●○○ low | std 0.0689, phase explains 0 % of the variance | Strokes shift the load between the leading and trailing edges: the contrast image shows the direction of motion. | [png](features/whiteboard_wipe/taxel_contrast.png) |
 
 <details><summary>The 14 images of this task</summary>
 
@@ -446,7 +446,6 @@ Phases of the synthetic episode: 1 approach → 2 press → 3 wipe → 4 lift.  
 
 </details>
 
-
 ## 7. Reading the real data
 
 After the commands of section 4, look at, per task: (1) the normal axis; (2) the features that do not move (`static` near 100 %) — they carry nothing here and can be dropped from a later set;
@@ -456,6 +455,6 @@ does not read it yet: the images stay synthetic until it does.
 
 ## 8. What this does not cover
 
-* One feature set (all 14) for now. The ablations (a family, a feature) come after the first evaluations if a clear effect shows.
+* One feature set (all 14) for now, on purpose: the first goal is to see whether extracted features beat the raw readings. The ablations (a family, a feature) come only if a clear effect shows.
 * The learned geometry factor of the paper (point cloud) is not reproduced.
 * Nothing here is trained yet: no extracted-feature run has been launched; the configs are written once the sets of section 4 exist.

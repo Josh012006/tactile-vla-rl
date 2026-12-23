@@ -231,7 +231,7 @@ FORMULA = {
 }
 
 # (expected value for this task, why it helps, what to expect in the figure). The "expect" lines are checked against the numbers the synthetic episodes give; the "value" is a hypothesis
-# to be confirmed on the real data with `compute_touch_features --survey` and, in the end, by the ablations.
+# to be confirmed on the real data: revised on 22 Dec 2026 with the survey of the teleoperation demonstrations (the `Real teleop demos` line of each figure), and in the end by the ablations.
 WHY: Dict[str, Dict[str, Tuple[str, str, str]]] = {
     "peg_insert": {
         "force_vec": ("high", "Once the peg hides the hole the cameras cannot tell a rim contact from a push. The wrist force can: F_x for the rim, F_z for the push.",
@@ -246,20 +246,20 @@ WHY: Dict[str, Dict[str, Tuple[str, str, str]]] = {
                            "Insert phase 0.85 nominal vs 1.5 jam; seated 1.3 vs 1.85."),
         "win_force_std": ("low", "Tells wiggling from steady. Insertion needs small search motions; a jam is steady.",
                           "≈ 0.2 nominal; the jam peaks (0.34) when the force jumps and then falls to 0.15. A weak, transient cue."),
-        "taxel_total": ("medium", "How firmly the peg is held. If the load on the pads falls, the peg is slipping before the images show it.",
+        "taxel_total": ("low", "How firmly the peg is held. If the load on the pads falls, the peg is slipping before the images show it.",
                         "4.0 → 4.1 nominal (the squeeze grows with the push); the slip falls to 3.5 on one finger (a third less in raw N)."),
-        "taxel_asym": ("medium", "A peg pushed sideways leans on one finger: left-right asymmetry shows the direction of the lean.",
+        "taxel_asym": ("low", "A peg pushed sideways leans on one finger: left-right asymmetry shows the direction of the lean.",
                        "≈ 0.01 nominal; ≈ 0.2 in the jam, with a constant sign."),
-        "taxel_cop": ("high", "Where on the pad the peg is held. When the peg slides, the centre of pressure walks: the first sign of a slip, before any motion is visible.",
+        "taxel_cop": ("medium", "Where on the pad the peg is held. When the peg slides, the centre of pressure walks: the first sign of a slip, before any motion is visible.",
                       "Row coordinate −0.64 while held; nominal drifts to −0.47 (half a row); the slip walks it to ≈ 0. Columns do not move."),
         "taxel_area": ("low", "Share of the pad in contact. Only 16 of 56 taxels carry the peg in the real data, so it moves little.",
                        "0.29 held → 0.36 nominal; 0.29–0.32 in the slip. Probably redundant with the total."),
         "win_taxel_mean": ("low", "Smoothed grip load, robust to one-step noise.", "Mirrors taxel_total: 4.7 nominal, 4.4 in the slip."),
         "win_taxel_std": ("low", "Flicker of the load over 0.5 s: only the closing and the slip make the grip change.",
                           "High while closing (2.0), ≈ 0.6–0.8 afterwards; 1.1 at the slip onset."),
-        "taxel_force": ("high", "The footprint of the peg on the pads: which taxels carry it and how much. A CNN reads the shape, not only the sum.",
+        "taxel_force": ("medium", "The footprint of the peg on the pads: which taxels carry it and how much. A CNN reads the shape, not only the sum.",
                         "The same footprint in transport, align and seated; in the slip it slides down the pad and fades."),
-        "taxel_contrast": ("medium", "The change of each taxel since the last step. Slip shows as a moving edge even when the total load is large.",
+        "taxel_contrast": ("low", "The change of each taxel since the last step. Slip shows as a moving edge even when the total load is large.",
                            "Almost blank (mean |c| ≈ 0.01) in steady holds; structure only while the grip changes."),
     },
     "gear_mesh": {
@@ -269,15 +269,15 @@ WHY: Dict[str, Dict[str, Tuple[str, str, str]]] = {
                        "1.15 lowering, 1.76 meshing, 0.8 once seated; the jam stays at 2.4."),
         "force_lat_ratio": ("medium", "Engaged teeth transmit force sideways. A high ratio with rocking is meshing; a constant ratio is the jam.",
                             "0.05 lowering, 0.10 meshing (oscillating), 0.19–0.20 in the jam (constant)."),
-        "force_delta": ("medium", "Engagement is an event: the force drops in one step when the teeth slide in. The level does not show it; the delta does.",
+        "force_delta": ("low", "Engagement is an event: the force drops in one step when the teeth slide in. The level does not show it; the delta does.",
                         "A negative F_z step at engagement (−0.1 mean in the mesh phase); in the jam the F_z delta is positive and there is no later drop."),
         "win_force_mean": ("medium", "The level of the push over 0.5 s, free of the rocking ripple: am I still pressing too hard?",
                            "1.8 meshing, 0.96 seated; the jam stays at 2.3–2.5."),
         "win_force_std": ("high", "The rocking is the signal: the std over 0.5 s measures it. Searching has a large std, stuck has a small one.",
                           "0.4–0.5 while lowering and meshing with a peak at the engagement drop; in the jam one peak at the onset (force jump), then back to ≈ 0.3."),
-        "taxel_total": ("medium", "Torque shears the gear in the grip, so the grip load follows the meshing force.",
+        "taxel_total": ("low", "Torque shears the gear in the grip, so the grip load follows the meshing force.",
                         "Ripple of ≈ 0.2 at the rocking rate in the mesh phase (nominal); a constant +0.3 on one finger in the jam."),
-        "taxel_asym": ("medium", "Torque loads one finger more than the other, with the sign of F_x: asymmetry is a second, independent view of the rocking.",
+        "taxel_asym": ("low", "Torque loads one finger more than the other, with the sign of F_x: asymmetry is a second, independent view of the rocking.",
                        "Oscillates around 0 (std 0.04) in the nominal mesh; a constant +0.11 in the jam."),
         "taxel_cop": ("medium", "The gear slides on the pad under torque: the centre of pressure follows the rocking, and sits offset when jammed.",
                       "Row −0.84 held; ripple ±0.05 in the nominal mesh; a constant offset to −0.6 in the jam."),
@@ -286,9 +286,9 @@ WHY: Dict[str, Dict[str, Tuple[str, str, str]]] = {
         "win_taxel_mean": ("low", "Smoothed grip load, robust to the rocking.", "4.7 in all phases of the nominal run; 4.9 in the jam."),
         "win_taxel_std": ("medium", "The grip load ripples when the gear rocks in the fingers, and not when it is jammed.",
                           "2.6 in the nominal mesh phase against 1.2 in the jam; 0.9–1.3 elsewhere."),
-        "taxel_force": ("high", "The grasp pattern: a CNN can tell a gear held by the rim from one held by the hub, and see it shear under torque.",
+        "taxel_force": ("medium", "The grasp pattern: a CNN can tell a gear held by the rim from one held by the hub, and see it shear under torque.",
                         "A stable footprint; in the mesh moments the pattern slides by up to a row with the rocking, and sits sheared in the jam."),
-        "taxel_contrast": ("medium", "Rocking is a back-and-forth of the load across the pad: the contrast alternates sign with it.",
+        "taxel_contrast": ("low", "Rocking is a back-and-forth of the load across the pad: the contrast alternates sign with it.",
                            "Near 0 while held; opposite-sign bands in the nominal mesh moments; nothing in the jam (the load does not move)."),
     },
     "nut_thread": {
@@ -298,7 +298,7 @@ WHY: Dict[str, Dict[str, Tuple[str, str, str]]] = {
                        "1.0 engaging, 1.8 turning, 1.2 tight; the cross-thread climbs to 2.3–2.4."),
         "force_lat_ratio": ("medium", "Threads convert sideways force into progress. A nut pressed down without turning has ratio ≈ 0; a good turn has a high ratio.",
                             "0.06 engaging; 0.23 while turning (oscillating); 0.19 in the cross-thread but constant."),
-        "force_delta": ("medium", "The F_x/F_y circle has a known derivative: the delta gives the angular speed. A zero delta with high force is a stuck nut.",
+        "force_delta": ("low", "The F_x/F_y circle has a known derivative: the delta gives the angular speed. A zero delta with high force is a stuck nut.",
                         "Sinusoidal in the nominal turn; close to 0 in the cross-thread; negative F_z step when the nut tightens."),
         "win_force_mean": ("medium", "Threading needs a steady engagement push: not too low (slips off), not too high (cross-thread).",
                            "1.8 turning nominal; 2.25–2.45 in the cross-thread."),
@@ -306,7 +306,7 @@ WHY: Dict[str, Dict[str, Tuple[str, str, str]]] = {
                           "0.27–0.4 turning; 0.59 at the tightening step; the cross-thread peaks at 0.41 at the jam onset then falls."),
         "taxel_total": ("high", "The nut is held lightly: the real taxels read 0 most of the time. Contact only appears at the grasp and with the turn: the events to catch.",
                         "2.1 at the grasp, 0.5–0.8 in transport, 2.5 while turning; the cross-thread keeps one finger at the floor (0.5) and one burst."),
-        "taxel_asym": ("high", "As the nut turns the load passes from one finger to the other: asymmetry follows the rotation.",
+        "taxel_asym": ("medium", "As the nut turns the load passes from one finger to the other: asymmetry follows the rotation.",
                        "0.35 at the grasp; ≈ 0.1 mean with large swings in the turn; 0.84 constant in the cross-thread."),
         "taxel_cop": ("high", "The contact stripe travels along the pad as the nut turns in the fingers: its position encodes the rotation angle.",
                       "Sawtooth along the rows while turning (nominal); a fixed point in the cross-thread."),
@@ -317,7 +317,7 @@ WHY: Dict[str, Dict[str, Tuple[str, str, str]]] = {
                           "1.38 while turning against 0.32 in the cross-thread: the clearest progress signal of the family."),
         "taxel_force": ("high", "Sparse and moving: where the nut touches the pad now. A CNN reads the stripe and its position.",
                         "Mostly empty; a stripe that moves along the rows at the turn moments; one fixed spot in the cross-thread."),
-        "taxel_contrast": ("high", "With such sparse contacts the contrast is the natural input: it lights only the taxels that just changed.",
+        "taxel_contrast": ("medium", "With such sparse contacts the contrast is the natural input: it lights only the taxels that just changed.",
                            "A leading edge (+) and trailing edge (−) of the moving stripe in the nominal turn; strictly blank in the cross-thread."),
     },
     "whiteboard_wipe": {
@@ -325,27 +325,37 @@ WHY: Dict[str, Dict[str, Tuple[str, str, str]]] = {
                       "F_z 1.8 once pressed, F_x flips sign with each stroke (std 0.9); in the skip F_z drops to ≈ 0.9 and F_x shrinks."),
         "force_norm": ("medium", "The magnitude of the load: pressing too lightly leaves ink, too hard stalls the arm. Keep it near the demonstrated 5 N.",
                        "1.1 pressing, 1.8 wiping, 0.7 lifting; 1.55 mean over the phase with a skip."),
-        "force_lat_ratio": ("high", "Friction over pressure is the friction coefficient of the stroke: high when the eraser drags, low when it floats. A direct measure of wiping.",
+        "force_lat_ratio": ("medium", "Friction over pressure is the friction coefficient of the stroke: high when the eraser drags, low when it floats. A direct measure of wiping.",
                             "0.09 wiping (oscillating with the strokes, 0.02–0.14); ≈ 0.02 in the skip (0.01–0.04)."),
         "force_delta": ("low", "At each reversal the friction flips: the delta marks the turnaround, which tells when the next stroke starts.",
                         "Spikes at every reversal, ≈ 0 mean. A timing cue; mostly redundant with the force."),
         "win_force_mean": ("medium", "The pressing force over 0.5 s, free of the stroke's oscillation.", "1.8 while wiping, 1.56 over the phase with a skip (it dips to ≈ 0.9)."),
         "win_force_std": ("low", "How much the force varies in 0.5 s: stroking against hovering.", "0.23 wiping, 0.34 with the skip, 0.42–0.73 at the press and the lift transients."),
-        "taxel_total": ("medium", "Both pads are loaded uniformly (≈ 3.6 N per taxel in the real data): the sum is the pressing force as the fingers feel it.",
+        "taxel_total": ("low", "Both pads are loaded uniformly (≈ 3.6 N per taxel in the real data): the sum is the pressing force as the fingers feel it.",
                         "4.0 while wiping; 2.8 pressing; the skip redistributes the load (the sum changes little)."),
         "taxel_asym": ("low", "Left-right asymmetry shows if the eraser is held rotated.", "≈ 0 in all phases of both runs: only a rotated grip would change it."),
-        "taxel_cop": ("high", "Friction twists the eraser against the pad: the centre of pressure moves along the rows with the stroke velocity, and jumps when the eraser tilts.",
+        "taxel_cop": ("low", "Friction twists the eraser against the pad: the centre of pressure moves along the rows with the stroke velocity, and jumps when the eraser tilts.",
                       "Row coordinate −0.29 with a ±0.1 oscillation at the strokes; in the skip it jumps to ≈ −0.6 and stays."),
-        "taxel_area": ("high", "Contact area: a flat eraser loads all 56 taxels, a tilted one loads half. The cheapest 'is it flat?' signal.",
+        "taxel_area": ("low", "Contact area: a flat eraser loads all 56 taxels, a tilted one loads half. The cheapest 'is it flat?' signal.",
                        "1.0 while wiping; 0.57 during the skip, then back to 1.0."),
         "win_taxel_mean": ("low", "A smoothed pressure level for the press phase.", "2.75 pressing, 4.7 wiping."),
-        "win_taxel_std": ("low", "Stick-slip makes the load flicker: a high std over 0.5 s means chatter.", "1.2 wiping (the strokes modulate the load), 1.46 with the skip."),
-        "taxel_force": ("high", "A pressure image of the eraser: flat contact, tilt and edge pressing look different, and so does the stroke direction.",
+        "win_taxel_std": ("medium", "Stick-slip makes the load flicker: a high std over 0.5 s means chatter.", "1.2 wiping (the strokes modulate the load), 1.46 with the skip."),
+        "taxel_force": ("low", "A pressure image of the eraser: flat contact, tilt and edge pressing look different, and so does the stroke direction.",
                         "Uniform with a gradient along the stroke; in the skip half the pad is empty and the loaded half is brighter."),
-        "taxel_contrast": ("medium", "Strokes shift the load between the leading and trailing edges: the contrast image shows the direction of motion.",
+        "taxel_contrast": ("low", "Strokes shift the load between the leading and trailing edges: the contrast image shows the direction of motion.",
                            "Mean |c| 0.02 wiping, 0.14 at the lift; a sudden large − area at the start of the skip."),
     },
 }
+
+
+def measured(task: str, name: str) -> Optional[str]:
+    """What the survey of the real teleoperation demonstrations says of a feature (`compute_touch_features --survey`): the mean over its channels of the std, and of eta2, the share of its
+    variance explained by the progress of the episode. None without the survey file."""
+    path = ROOT / "assets" / "touch_features" / task / "teleop_survey.json"
+    if not path.is_file():
+        return None
+    f = json.loads(path.read_text())["features"][name]
+    return f"std {np.mean(f['overall_std']):.3g}, phase explains {100 * np.mean(f['eta2']):.0f} % of the variance"
 
 
 # -- drawing -------------------------------------------------------------------------------------------------------------------------
@@ -424,6 +434,11 @@ def text_panel(fig, ax, task: Task, name: str):
         wrapped = textwrap.fill(body, WRAP)
         ax.text(0, y, wrapped, fontsize=FONT[2], va="top", transform=ax.transAxes, linespacing=1.25)
         y -= LINE * (wrapped.count("\n") + 1) + 0.05
+    real = measured(task.key, name)
+    if real:
+        ax.text(0, y, "Real teleop demos", fontsize=FONT[1], fontweight="bold", va="top", transform=ax.transAxes)
+        y -= 0.07
+        ax.text(0, y, textwrap.fill(real, WRAP), fontsize=FONT[2], va="top", transform=ax.transAxes, linespacing=1.25)
     key = "  ".join(f"{i + 1} {p[0]}" for i, p in enumerate(task.phases))
     ax.text(0, 0.0, textwrap.fill("phases: " + key, WRAP + 4), fontsize=FONT[2], va="bottom", color=GREY, transform=ax.transAxes, linespacing=1.25)
 
